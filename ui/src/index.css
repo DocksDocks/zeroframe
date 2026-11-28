@@ -263,6 +263,29 @@
   }
 }
 
+/* Show a deliberate busy symbol when Windows or the browser requests reduced motion. */
+.spinner-arc {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .spinner-arc {
+    display: inline;
+    transform-box: view-box;
+    transform-origin: center;
+    animation: spinner-rotation 1s linear infinite;
+  }
+  .spinner-still {
+    display: none;
+  }
+}
+
+@keyframes spinner-rotation {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
