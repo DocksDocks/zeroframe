@@ -4,10 +4,6 @@ type ResolvedTheme = "dark" | "light"
 
 const COLOR_SCHEME_QUERY = "(prefers-color-scheme: dark)"
 
-const ThemeProviderContext = React.createContext<ResolvedTheme | undefined>(
-  undefined
-)
-
 function getSystemTheme(): ResolvedTheme {
   return window.matchMedia(COLOR_SCHEME_QUERY).matches ? "dark" : "light"
 }
@@ -45,19 +41,5 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     restoreTransitions()
   }, [theme])
 
-  return (
-    <ThemeProviderContext.Provider value={theme}>
-      {children}
-    </ThemeProviderContext.Provider>
-  )
-}
-
-export const useTheme = () => {
-  const context = React.useContext(ThemeProviderContext)
-
-  if (context === undefined) {
-    throw new Error("useTheme must be used within a ThemeProvider")
-  }
-
-  return context
+  return <>{children}</>
 }
