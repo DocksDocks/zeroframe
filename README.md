@@ -314,6 +314,19 @@ app before republishing. If an install move fails the script tries to restore th
 backup location if restoration also fails. After a forced termination, check for the sibling staging and lock
 files before retrying. `-ExecutionPolicy Bypass` lasts only for that PowerShell process.
 
+### Prepare a public Windows ZIP
+
+Build from the exact public revision you intend to tag, using a new output folder. The publisher includes ZeroFrame's
+`LICENSE` and `THIRD_PARTY_NOTICES.md`; those files do not cover all redistributed dependencies. Before uploading,
+collect the license and notice files for the resolved .NET/WPF runtime packs, WebView2 loader and bundled UI packages.
+See [Microsoft's .NET on Windows license information](https://github.com/dotnet/core/blob/main/license-information-windows.md)
+and verify the terms for the files actually shipped. Keep the dependency notices with the release payload.
+
+Extract the final ZIP to a new folder on a disposable Windows 11 x64 machine without a separate .NET installation.
+Check the license and notice files in the extracted copy, run `zeroframe.exe status`, and open `Zeroframe.App.exe` with
+machine-wide Evergreen WebView2 installed. Treat this as a separate check from Apply → History → Undo. Do not publish
+an old build, a republish folder containing personal files, or an archive that has not passed those release checks.
+
 ### Check the undo
 
 `scripts\undo-check.ps1` reads the state that Zeroframe's changes touch, runs `zeroframe revert --all` (which says
