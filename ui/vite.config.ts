@@ -46,6 +46,7 @@ export default defineConfig({
   base: "./",
   server: { port: 5173, strictPort: true },
   build: {
+    license: { fileName: "THIRD_PARTY_LICENSES.md" },
     rolldownOptions: {
       output: {
         // React gets its own chunk, which keeps the app's below Vite's 500 kB warning. Both load at start.
