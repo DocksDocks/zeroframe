@@ -36,6 +36,14 @@ try {
     Write-Example $output 'ui/profile.json' 'user settings'
     Write-Example $staging 'app.exe' 'new app'
     Write-Example $staging 'ui/new.js' 'new generated asset'
+    # Stage the repository texts byte-for-byte and track them as generated files.
+    $repo = Split-Path -Parent $PSScriptRoot
+    Copy-PublishNotices $repo $staging
+    foreach ($notice in 'LICENSE', 'THIRD_PARTY_NOTICES.md') {
+        $expected = (Get-FileHash -LiteralPath (Join-Path $repo $notice)).Hash
+        $actual = (Get-FileHash -LiteralPath (Join-Path $staging $notice)).Hash
+        if ($actual -ne $expected) { throw "The staged notice differs from the repository: $notice." }
+    }
 
     # The old destination remains intact while staged output is checked, including on collision.
     Write-Example $staging 'ui/profile.json' 'must not overwrite'
@@ -65,7 +73,13 @@ try {
     [IO.File]::Delete((Join-Path $staging $PublishManifest))
 
     $new = @(Complete-StagedPublish $output $staging $backup ([ref]$keepBackup))
-    if ($new.Count -ne 2) { throw 'The new manifest should list exactly the generated files.' }
+    if ($new.Count -ne 4) { throw 'The new manifest should list exactly the generated files.' }
+    foreach ($notice in 'LICENSE', 'THIRD_PARTY_NOTICES.md') {
+        if ($notice -cnotin $new) { throw "The publish did not take ownership of $notice." }
+        $expected = (Get-FileHash -LiteralPath (Join-Path $repo $notice)).Hash
+        $actual = (Get-FileHash -LiteralPath (Join-Path $output $notice)).Hash
+        if ($actual -ne $expected) { throw "The published notice differs from the repository: $notice." }
+    }
     Assert-Content $output 'app.exe' 'new app'
     Assert-Content $output 'ui/new.js' 'new generated asset'
     Assert-Content $output 'ui/profile.json' 'user settings'
@@ -73,6 +87,10 @@ try {
     if ((Get-Content -LiteralPath (Join-Path $output $PublishManifest)) -match 'profile.json') {
         throw 'The new publish took ownership of a user file.'
     }
+
+    $missing = Join-Path $root 'missing-notice'
+    $null = [IO.Directory]::CreateDirectory($missing)
+    Assert-Fails { Copy-PublishNotices $missing $staging } 'Missing or empty publish notice'
 
     # A legacy entry cannot escape the output or traverse a link, even if it names a real file.
     Write-Example $root 'unrelated.txt' 'outside output'

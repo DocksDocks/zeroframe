@@ -151,8 +151,9 @@ try {
         '-o', $staging, '--nologo')
     Invoke-PublishStep 'Publishing Zeroframe.App.exe' { & $dotnet publish (Join-Path $root 'src\Zeroframe.App\Zeroframe.App.csproj') @publish }
     Invoke-PublishStep 'Publishing zeroframe.exe' { & $dotnet publish (Join-Path $root 'src\Zeroframe.Cli\Zeroframe.Cli.csproj') @publish }
+    Copy-PublishNotices $root $staging
 
-    foreach ($file in 'Zeroframe.App.exe', 'zeroframe.exe', 'WebView2Loader.dll', 'ui\index.html') {
+    foreach ($file in 'Zeroframe.App.exe', 'zeroframe.exe', 'WebView2Loader.dll', 'ui\index.html', 'ui\THIRD_PARTY_LICENSES.md') {
         if (-not (Get-PublishFile $staging $file)) {
             throw "The publish has no $file."
         }

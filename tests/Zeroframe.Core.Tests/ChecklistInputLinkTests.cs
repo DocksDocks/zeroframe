@@ -40,12 +40,13 @@ public sealed class ChecklistInputLinkTests
     public void A_supported_zero_error_reading_labels_successful_packets_separately()
     {
         var sources = new FakeChecklistSources();
+        var route = sources.Route!;
+        sources.Route = route with { Counters = route.Counters! with { Received = 1_200, Sent = 34 } };
         var item = Assert.Single(Build(sources).Items, item => item.Id == "network.link-errors");
         Assert.Equal(ChecklistStatus.Ok, item.Status);
         Assert.True(item.Optional);
-        Assert.Equal("0 adapter errors; 4,900,563 successful packets", item.Detected);
+        Assert.Equal("0 adapter errors; 1,234 successful packets", item.Detected);
 
-        var route = sources.Route!;
         sources.Route = route with { Counters = route.Counters! with { Received = 0, Sent = 0 } };
         Assert.DoesNotContain(Build(sources).Items, item => item.Id == "network.link-errors");
 
