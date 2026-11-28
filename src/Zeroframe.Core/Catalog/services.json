@@ -1,0 +1,37 @@
+// I. Services and background work. Windows Update, Defender and Vanguard services are guarded.
+[
+  {
+    "id": "services.retail-demo", "category": "services", "title": "Retail demo off", "description": "Store display mode service",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Only used by store display PCs.",
+    "undoNote": "Restores the service's previous start type.",
+    "sources": [{ "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }],
+    "operations": [{ "kind": "service", "name": "RetailDemo", "start": "disabled", "stop": true }]
+  },
+  {
+    "id": "services.maps-broker", "category": "services", "title": "Offline maps service off", "description": "No map downloads",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"], "dependsOn": ["apps.maps"],
+    "evidenceNote": "Downloads offline maps for the Maps app, which is removed.",
+    "undoNote": "Restores the service's previous start type.",
+    "sources": [{ "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }],
+    "operations": [{ "kind": "service", "name": "MapsBroker", "start": "disabled", "stop": true }]
+  },
+  {
+    "id": "services.search-indexing-off", "category": "services", "title": "Search indexing off", "description": "Slower file search",
+    "evidence": "situational", "tier": "moderate", "profiles": ["competitive"],
+    "askInSetup": true, "loses": "Fast search and file content search",
+    "evidenceNote": "Stops background indexing I/O; Start and Explorer search get slower and lose content search.",
+    "undoNote": "Restores the service's previous start type and starts it again if it was running.",
+    "sources": [{ "label": "Microsoft: Windows Search overview", "url": "https://learn.microsoft.com/en-us/windows/win32/search/-search-3x-wds-overview" }],
+    "operations": [{ "kind": "service", "name": "WSearch", "start": "disabled", "stop": true }]
+  },
+  {
+    "id": "services.print-spooler-off", "category": "services", "title": "Print Spooler off", "description": "Only without printers",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"], "appliesWhen": ["!printer.installed"],
+    "askInSetup": true, "loses": "Printing, also to PDF", "suggestRemove": true,
+    "evidenceNote": "Offered only when no printer is installed besides Print to PDF and the XPS writer. Frees a service and closes a frequently attacked one; printing and PDF printing stop working.",
+    "undoNote": "Restores the service's previous start type and starts it again if it was running.",
+    "sources": [{ "label": "Microsoft: Print Spooler security guidance", "url": "https://learn.microsoft.com/en-us/troubleshoot/windows-server/printing/print-spooler-service-security" }],
+    "operations": [{ "kind": "service", "name": "Spooler", "start": "disabled", "stop": true }]
+  }
+]

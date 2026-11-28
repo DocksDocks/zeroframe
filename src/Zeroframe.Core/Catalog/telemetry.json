@@ -1,0 +1,238 @@
+// A2. Telemetry and privacy. Values from Win11Debloat's Regfiles and Microsoft's policy documentation.
+[
+  {
+    "id": "telemetry.diagnostic-data", "category": "telemetry", "title": "Diagnostic data minimum", "description": "Required data only",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Policy value 0 is the lowest level Windows honours: off on Enterprise/Education, Required on Home/Pro.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: Configure Windows diagnostic data", "url": "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization" },
+      { "label": "Microsoft: Experience Policy CSP (DoNotShowFeedbackNotifications)", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#donotshowfeedbacknotifications" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection", "name": "AllowTelemetry", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection", "name": "DoNotShowFeedbackNotifications", "value": 1 }
+    ]
+  },
+  {
+    "id": "telemetry.diagnostic-data-setting", "category": "telemetry", "title": "Optional diagnostic data off", "description": "Sends required data only",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "The AllowTelemetry value outside SOFTWARE\\Policies that Win11Debloat sets to send only required diagnostic data. The policy in telemetry.diagnostic-data is the one Microsoft documents.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Telemetry.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Telemetry.reg#L30-L32" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\DataCollection", "name": "AllowTelemetry", "value": 0 }
+    ]
+  },
+  {
+    "id": "telemetry.services", "category": "telemetry", "title": "Telemetry services off", "description": "Stops diagnostic data upload",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "DiagTrack uploads diagnostic data; with it disabled even Required data has no sender.",
+    "undoNote": "Restores each service's previous start type and starts it again if it was running.",
+    "sources": [
+      { "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }
+    ],
+    "operations": [
+      { "kind": "service", "name": "DiagTrack", "start": "disabled", "stop": true },
+      { "kind": "service", "name": "dmwappushservice", "start": "disabled", "stop": true },
+      { "kind": "service", "name": "WerSvc", "start": "manual" }
+    ]
+  },
+  {
+    // Sophia sets Windows' own DiagTrack rule to Block; Zeroframe adds a rule of its own instead, so undo has only its own
+    // rule to remove and Windows' rules are never changed.
+    "id": "telemetry.diagtrack-firewall", "category": "telemetry", "title": "Block telemetry service traffic", "description": "Firewall rule for DiagTrack",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "evidenceNote": "A firewall rule of Zeroframe's own stops the Connected User Experiences and Telemetry service (DiagTrack) sending anything whenever it runs; telemetry.services already keeps it from running. A block rule wins over Windows' rule allowing it, which stays as it is, and so does the firewall.",
+    "undoNote": "Removes the rule it added.",
+    "sources": [
+      { "label": "Sophia Script DiagTrackService", "url": "https://github.com/farag2/Sophia-Script-for-Windows/blob/3038a6086edcff2a50da0ee395578a5751e1ea28/src/Sophia_Script_for_Windows_11/Module/Sophia.psm1#L131-L140" },
+      { "label": "Microsoft: Windows Firewall rules (rule precedence)", "url": "https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules#rule-precedence-for-inbound-and-outbound-rules" },
+      { "label": "Microsoft: New-NetFirewallRule", "url": "https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule" }
+    ],
+    "operations": [
+      { "kind": "firewallRule", "name": "Zeroframe-Block-DiagTrack", "displayName": "Zeroframe: block Connected User Experiences and Telemetry", "service": "DiagTrack" }
+    ]
+  },
+  {
+    "id": "telemetry.tasks", "category": "telemetry", "title": "Telemetry tasks off", "description": "Compatibility and CEIP collectors",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Most of these collect compatibility and CEIP data on a schedule; StartupAppTask and the two Maps tasks only show notifications and update offline maps, MareBackup also gathers Win32 app data for app backup, and PcaPatchDbTask updates the database the Program Compatibility Assistant uses to fix older programs. Windows Update tasks are never touched.",
+    "undoNote": "Re-enables each task that was enabled before.",
+    "sources": [
+      { "label": "Win11Debloat Telemetry-ScheduledTasks.ps1", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Scripts/Features/Telemetry-ScheduledTasks.ps1#L13-L24" },
+      { "label": "Sophia Script ScheduledTasks", "url": "https://github.com/farag2/Sophia-Script-for-Windows/blob/3038a6086edcff2a50da0ee395578a5751e1ea28/src/Sophia_Script_for_Windows_11/Module/Sophia.psm1#L415-L448" },
+      { "label": "privacy.sexy windows.yaml (KernelCeipTask)", "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L4037-L4079" },
+      { "label": "privacy.sexy windows.yaml (ProgramDataUpdater)", "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L4676-L4713" },
+      { "label": "privacy.sexy windows.yaml (PcaPatchDbTask)", "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L4781-L4826" },
+      { "label": "privacy.sexy windows.yaml (MareBackup)", "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L4884-L4911" }
+    ],
+    "operations": [
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Application Experience\\Microsoft Compatibility Appraiser", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Application Experience\\Microsoft Compatibility Appraiser Exp", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Application Experience\\ProgramDataUpdater", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Application Experience\\StartupAppTask", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Application Experience\\MareBackup", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Application Experience\\PcaPatchDbTask", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Customer Experience Improvement Program\\Consolidator", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Customer Experience Improvement Program\\UsbCeip", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Customer Experience Improvement Program\\KernelCeipTask", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\DiskDiagnostic\\Microsoft-Windows-DiskDiagnosticDataCollector", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Autochk\\Proxy", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Maps\\MapsToastTask", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Maps\\MapsUpdateTask", "enabled": false }
+    ]
+  },
+  {
+    "id": "telemetry.advertising-id", "category": "telemetry", "title": "Advertising ID off", "description": "No ad tracking ID",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Stops apps from reading a per-user ID for ad targeting, and tailored tips based on diagnostic data.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Win11Debloat Disable_Telemetry.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Telemetry.reg#L4-L9" },
+      { "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo", "name": "Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Privacy", "name": "TailoredExperiencesWithDiagnosticDataEnabled", "value": 0 }
+    ]
+  },
+  {
+    "id": "telemetry.advertising-id-policy", "category": "telemetry", "title": "Advertising ID policy off", "description": "Blocks the ID for everyone",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "The \"Turn off the advertising ID\" Group Policy, for every account on this PC.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\AdvertisingInfo", "name": "DisabledByGroupPolicy", "value": 1 }
+    ]
+  },
+  {
+    "id": "telemetry.inking-typing", "category": "telemetry", "title": "Typing and speech data off", "description": "No inking, typing, speech upload",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Stops sending typing, inking and online speech samples to Microsoft.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Telemetry.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Telemetry.reg#L12-L28" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Speech_OneCore\\Settings\\OnlineSpeechPrivacy", "name": "HasAccepted", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Input\\TIPC", "name": "Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\InputPersonalization", "name": "RestrictImplicitInkCollection", "value": 1 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\InputPersonalization", "name": "RestrictImplicitTextCollection", "value": 1 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\InputPersonalization\\TrainedDataStore", "name": "HarvestContacts", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Personalization\\Settings", "name": "AcceptedPrivacyPolicy", "value": 0 }
+    ]
+  },
+  {
+    "id": "telemetry.feedback-prompts", "category": "telemetry", "title": "Feedback prompts off", "description": "No \"rate Windows\" popups",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Sets feedback frequency to Never.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Telemetry.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Telemetry.reg#L43-L45" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Siuf\\Rules", "name": "NumberOfSIUFInPeriod", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Siuf\\Rules", "name": "PeriodInNanoSeconds", "delete": true }
+    ]
+  },
+  {
+    "id": "telemetry.app-launch-tracking", "category": "telemetry", "title": "App launch tracking off", "description": "Start stops logging launches",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Start no longer records which apps you open to rank results.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Telemetry.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Telemetry.reg#L35-L36" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "Start_TrackProgs", "value": 0 }
+    ]
+  },
+  {
+    "id": "telemetry.activity-history", "category": "telemetry", "title": "Activity history off", "description": "No activity feed upload",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Stops recording and uploading the activity history timeline.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Win11Debloat Disable_Telemetry.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Telemetry.reg#L39-L40" },
+      { "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\System", "name": "PublishUserActivities", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\System", "name": "UploadUserActivities", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\System", "name": "EnableActivityFeed", "value": 0 }
+    ]
+  },
+  {
+    "id": "telemetry.edge-data", "category": "telemetry", "title": "Edge usage data off", "description": "No browsing data reporting",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Edge policies that stop diagnostic data and browsing-history personalization.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Win11Debloat Disable_Telemetry.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Telemetry.reg#L49-L51" },
+      { "label": "Microsoft Edge policies", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "PersonalizationReportingEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "DiagnosticData", "value": 0 }
+    ]
+  },
+  {
+    "id": "telemetry.privacy-prompts", "category": "telemetry", "title": "Privacy setup prompts off", "description": "No post-upgrade privacy screens",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Stops the privacy settings screen reappearing after feature updates, which can reset choices.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\OOBE", "name": "DisablePrivacyExperience", "value": 1 }
+    ]
+  },
+  {
+    "id": "telemetry.language-list", "category": "telemetry", "title": "Hide language list", "description": "Websites can't read languages",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Same as turning off \"Let websites show me locally relevant content\".",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Control Panel\\International\\User Profile", "name": "HttpAcceptLanguageOptOut", "value": 1 }
+    ]
+  },
+  {
+    "id": "telemetry.activation-ticket", "category": "telemetry", "title": "Activation telemetry off", "description": "Only matters for KMS activation",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "evidenceNote": "Stops a KMS client sending activation data to Microsoft. PCs with a retail or digital licence don't use KMS, so it does nothing there.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows NT\\CurrentVersion\\Software Protection Platform", "name": "NoGenTicket", "value": 1 }
+    ]
+  },
+  {
+    "id": "telemetry.device-metadata", "category": "telemetry", "title": "Device metadata download off", "description": "No OEM app auto-installs",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Stops Windows fetching device icons and companion apps from the internet. Drivers still install.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Device_Auto_App_Download.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Device_Auto_App_Download.reg#L4-L5" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Device Metadata", "name": "PreventDeviceMetadataFromNetwork", "value": 1 }
+    ]
+  },
+  {
+    "id": "telemetry.location", "category": "telemetry", "title": "Location services off", "description": "No location for apps",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Location for maps and weather", "suggestRemove": true,
+    "evidenceNote": "Breaks maps, weather location and Find My Device; harmless on a desktop that doesn't need them.",
+    "undoNote": "Restores the service start type and the policy value.",
+    "sources": [{ "label": "Win11Debloat Disable_Location_Services.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Location_Services.reg#L3-L4" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\LocationAndSensors", "name": "DisableLocation", "value": 1 },
+      { "kind": "service", "name": "lfsvc", "start": "disabled", "stop": true }
+    ]
+  },
+  {
+    "id": "telemetry.find-my-device", "category": "telemetry", "title": "Find My Device off", "description": "No device location reporting",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Locating this PC if it's lost", "suggestRemove": true,
+    "evidenceNote": "Only useful on laptops that can be lost.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Find_My_Device.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Find_My_Device.reg#L4-L5" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\FindMyDevice", "name": "AllowFindMyDevice", "value": 0 }
+    ]
+  }
+]

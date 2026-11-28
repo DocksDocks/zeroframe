@@ -1,0 +1,44 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Zeroframe.Cli\Zeroframe.Cli.csproj" />
+    <ProjectReference Include="..\..\src\Zeroframe.Core\Zeroframe.Core.csproj" />
+    <ProjectReference Include="..\..\src\Zeroframe.Host\Zeroframe.Host.csproj" />
+    <ProjectReference Include="..\Zeroframe.LeaseProbe\Zeroframe.LeaseProbe.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\Zeroframe.ChangeLogProbe\Zeroframe.ChangeLogProbe.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+    <Compile Include="..\..\src\Zeroframe.App\SmokeReplyTracker.cs" Link="App\SmokeReplyTracker.cs" />
+  </ItemGroup>
+
+  <Target Name="CopyLeaseProbe" AfterTargets="Build">
+    <ItemGroup>
+      <LeaseProbeOutput Include="..\Zeroframe.LeaseProbe\bin\$(Configuration)\$(TargetFramework)\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(LeaseProbeOutput)" DestinationFolder="$(OutDir)LeaseProbe" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="CopyChangeLogProbe" AfterTargets="Build">
+    <ItemGroup>
+      <ChangeLogProbeOutput Include="..\Zeroframe.ChangeLogProbe\bin\$(Configuration)\$(TargetFramework)\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ChangeLogProbeOutput)" DestinationFolder="$(OutDir)ChangeLogProbe" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

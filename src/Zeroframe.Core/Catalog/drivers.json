@@ -1,0 +1,24 @@
+// M. Drivers. Only security fixes on Zeroframe's list (Catalog/DriverUpdates.cs), only from Windows Update or, when it
+// offers nothing newer, the exact Update Catalog package the list pins, only for the listed device, class and provider,
+// and never an update that asks to accept a licence. A security fix stays installed on undo. Undo still rolls back an
+// optional driver an earlier version installed, with pnputil /delete-driver /uninstall, never forced, once the previous
+// package is in the driver store.
+// This file sorts before network.json and power.json, so their adapter tweaks are checked again after a driver changes.
+[
+  {
+    "id": "drivers.amd-psp", "category": "drivers", "title": "AMD PSP security fix", "description": "Windows Update or Catalog, CVE-2021-26333",
+    "evidence": "recommended", "tier": "safe", "requiresReboot": true, "profiles": ["debloat", "competitive"], "appliesWhen": ["cpu.amd"],
+    "evidenceNote": "AMD's PSP driver before 5.17.0.0 has an information-disclosure flaw (CVE-2021-26333). Where Windows Update offers AMD's fixed driver as an optional update, Zeroframe installs that one, and skips it if Windows Update asks to accept a licence. Where it doesn't, Zeroframe installs AMD's 5.46.0.0 package from Microsoft's Update Catalog, the exact copy on its list, once its size, SHA-256 and Microsoft signature match. Never a repackaged driver.",
+    "undoNote": "Stays installed and undo says so: it's a security fix, and the old driver has the flaw. Zeroframe takes back only a PSP driver it couldn't verify.",
+    "sources": [
+      { "label": "AMD: AMD-SB-1009, chipset driver information disclosure (CVE-2021-26333)", "url": "https://www.amd.com/en/resources/product-security/bulletin/amd-sb-1009.html" },
+      { "label": "Tenable: AMD PSP driver before 5.17.0.0 (CVE-2021-26333)", "url": "https://www.tenable.com/plugins/nessus/153836" },
+      { "label": "Microsoft: Automatic and optional driver distribution rules", "url": "https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/understanding-windows-update-automatic-and-optional-rules-for-driver-distribution" },
+      { "label": "Microsoft: Searching, downloading and installing updates", "url": "https://learn.microsoft.com/en-us/windows/win32/wua_sdk/searching--downloading--and-installing-updates" },
+      { "label": "Microsoft: PnPUtil command syntax", "url": "https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax" }
+    ],
+    "operations": [
+      { "kind": "driverUpdate", "driver": "amd-psp" }
+    ]
+  }
+]

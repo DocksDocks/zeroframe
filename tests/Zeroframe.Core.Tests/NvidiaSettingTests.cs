@@ -1,0 +1,469 @@
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using Zeroframe.Core.Catalog;
+using Zeroframe.Core.Engine;
+using Zeroframe.Core.Engine.Handlers;
+using Zeroframe.Core.Model;
+using Zeroframe.Core.Platform;
+using Zeroframe.Core.Platform.Windows;
+using Zeroframe.Core.Tests.Fakes;
+
+namespace Zeroframe.Core.Tests;
+
+public class NvidiaSettingTests
+{
+    private const string Game = "Game-Win64-Shipping.exe";
+    private const uint PowerMode = 0x1057EB71;
+    private const uint TextureQuality = 0x00CE2691;
+
+    private static readonly NvidiaSettingOp MaxPower = new() { App = Game, Setting = "PREFERRED_PSTATE", Value = "PREFER_MAX" };
+    private static readonly NvidiaSettingOp FastTextures = new() { App = Game, Setting = "QUALITY_ENHANCEMENTS", Value = "HIGHPERFORMANCE" };
+
+    [Fact]
+    public void A_program_without_a_profile_does_not_create_or_replace_one()
+    {
+        var fake = new FakePlatform();
+        fake.Nvidia.Global.User[PowerMode] = 5;
+        fake.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Game-Win64-Shipping (Zeroframe)"));
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var before = fake.Dump();
+
+        Assert.Equal(OpStatus.NotApplicable, handler.Evaluate(MaxPower).Status);
+        Assert.Contains("no dedicated existing profile", Assert.Throws<NvidiaProfileRefusedException>(() => handler.Capture(MaxPower)).Message);
+        Assert.Equal(before, fake.Dump());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Undo_restores_the_previous_owner_value_or_predefined_default(bool userValue)
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake, predefined: true);
+        profile.Shipped[PowerMode] = 2;
+        if (userValue)
+            profile.User[PowerMode] = 0;
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var before = fake.Dump();
+
+        Assert.Equal(OpStatus.Pending, handler.Evaluate(MaxPower).Status);
+        var snapshot = Roundtrip(handler.Capture(MaxPower));
+        Apply(handler, MaxPower, snapshot);
+        Assert.Equal(1u, profile.User[PowerMode]);
+        handler.Restore(MaxPower, snapshot);
+
+        Assert.Equal(before, fake.Dump());
+    }
+
+    [Fact]
+    public void Undo_only_touches_its_own_setting_even_when_the_profile_has_another_override()
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake);
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var power = Roundtrip(handler.Capture(MaxPower));
+        Apply(handler, MaxPower, power);
+        var textures = Roundtrip(handler.Capture(FastTextures));
+        Apply(handler, FastTextures, textures);
+
+        handler.Restore(MaxPower, power);
+        Assert.Equal(0x14u, profile.User[TextureQuality]);
+
+        handler.Restore(FastTextures, textures);
+        Assert.Empty(profile.User);
+        Assert.Contains(profile, fake.Nvidia.Profiles);
+    }
+
+    [Theory]
+    [InlineData("base")]
+    [InlineData("selected global")]
+    [InlineData("shared")]
+    [InlineData("ambiguous")]
+    [InlineData("qualified")]
+    public void Unsupported_bindings_are_not_written(string reason)
+    {
+        var fake = new FakePlatform();
+        var profile = reason == "base" ? fake.Nvidia.Global : AddGame(fake);
+        profile.Apps.Add(Game);
+        if (reason == "selected global")
+            profile.IsSelectedGlobal = true;
+        if (reason == "shared")
+            profile.Apps.Add("Launcher.exe");
+        if (reason == "ambiguous")
+            fake.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Different install") { Apps = { @"C:\Games\" + Game } });
+        if (reason == "qualified")
+            profile.Qualified = true;
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var before = fake.Dump();
+
+        Assert.Equal(OpStatus.NotApplicable, handler.Evaluate(MaxPower).Status);
+        Assert.Contains("NVIDIA Control Panel", Assert.Throws<NvidiaProfileRefusedException>(() => handler.Capture(MaxPower)).Message);
+        Assert.Equal(before, fake.Dump());
+    }
+
+    [Fact]
+    public void Explicit_global_operations_dont_modify_the_base_profile()
+    {
+        var fake = new FakePlatform();
+        var op = MaxPower with { App = null };
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var before = fake.Dump();
+
+        Assert.Equal(OpStatus.NotApplicable, handler.Evaluate(op).Status);
+        Assert.Throws<InvalidOperationException>(() => handler.Capture(op));
+        Assert.Throws<InvalidOperationException>(() => handler.Restore(op, new JsonObject { ["userValue"] = null }));
+        Assert.Equal(before, fake.Dump());
+    }
+
+    [Fact]
+    public void A_setting_no_profile_stores_shows_the_driver_default()
+    {
+        var fake = new FakePlatform();
+        AddGame(fake);
+        var evaluation = new NvidiaSettingHandler(fake.Context).Evaluate(MaxPower);
+
+        Assert.Equal("Optimal power (driver default)", evaluation.Current);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Reassignment_after_capture_does_not_write_or_undo_a_successor_profile(bool changeAtUndo)
+    {
+        var fake = new FakePlatform();
+        var original = AddGame(fake);
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var snapshot = Roundtrip(handler.Capture(MaxPower));
+        if (changeAtUndo)
+            Apply(handler, MaxPower, snapshot);
+        original.Apps.Clear();
+        var successor = AddGame(fake, "Different profile");
+        if (changeAtUndo)
+            successor.User[PowerMode] = 1; // Even an exact value match in the wrong profile does not authorize a write.
+        var before = fake.Dump();
+
+        if (changeAtUndo)
+            Assert.Contains("no longer matches the recorded profile", Assert.Throws<NvidiaProfileRefusedException>(() => handler.Restore(MaxPower, snapshot)).Message);
+        else
+        {
+            var failure = Assert.Throws<RecordedFailureException>(() => Apply(handler, MaxPower, snapshot));
+            Assert.Contains("no longer matches the recorded profile", failure.Message);
+            handler.Restore(MaxPower, failure.Snapshot); // Known pre-save failure leaves nothing to undo.
+        }
+
+        Assert.Equal(before, fake.Dump());
+    }
+
+    [Fact]
+    public void Apply_refuses_to_overwrite_a_local_setting_changed_since_capture()
+    {
+        var fake = new FakePlatform();
+        var original = AddGame(fake);
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var snapshot = Roundtrip(handler.Capture(MaxPower));
+        original.User[PowerMode] = 5;
+
+        var failure = Assert.Throws<RecordedFailureException>(() => Apply(handler, MaxPower, snapshot));
+        Assert.Contains("saved override no longer matches", failure.Message);
+        handler.Restore(MaxPower, failure.Snapshot);
+        Assert.Equal(5u, original.User[PowerMode]);
+    }
+
+    [Theory]
+    [InlineData("shared")]
+    [InlineData("changed value")]
+    [InlineData("changed application")]
+    [InlineData("unbound")]
+    public void Undo_refuses_changed_profiles_including_others_changes(string reason)
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake);
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var snapshot = Roundtrip(handler.Capture(MaxPower));
+        Apply(handler, MaxPower, snapshot);
+        if (reason == "shared")
+            profile.Apps.Add("Launcher.exe");
+        if (reason == "changed value")
+            profile.User[PowerMode] = 5;
+        if (reason == "changed application")
+            profile.ApplicationPredefined = true;
+        if (reason == "unbound")
+            profile.Apps.Clear();
+        var before = fake.Dump();
+
+        Assert.Contains("NVIDIA Control Panel", Assert.Throws<NvidiaProfileRefusedException>(() => handler.Restore(MaxPower, snapshot)).Message);
+        Assert.Equal(before, fake.Dump());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Verified_VALORANT_binding_accepts_its_game_alone_or_the_exact_vendor_pair(bool includeStub)
+    {
+        var fake = new FakePlatform();
+        var profile = AddValorant(fake, includeStub);
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var op = MaxPower with { App = NvidiaAppSafety.ValorantGame };
+        var before = fake.Dump();
+        var snapshot = Roundtrip(handler.Capture(op));
+
+        Assert.Equal(OpStatus.Pending, handler.Evaluate(op).Status);
+        Apply(handler, op, snapshot);
+        Assert.Equal(1u, profile.User[PowerMode]);
+        handler.Restore(op, snapshot);
+
+        Assert.Equal(before, fake.Dump());
+    }
+
+    [Theory]
+    [InlineData("foreign app")]
+    [InlineData("foreign with pair")]
+    [InlineData("second shipping binding")]
+    [InlineData("second stub binding")]
+    [InlineData("qualified stub")]
+    public void Other_apps_or_ambiguous_executables_block_the_VALORANT_write(string reason)
+    {
+        var fake = new FakePlatform();
+        var profile = AddValorant(fake, includeStub: reason != "foreign app" && reason != "qualified stub");
+        if (reason is "foreign app" or "foreign with pair")
+            profile.Apps.Add("RiotClientServices.exe");
+        if (reason == "qualified stub")
+            profile.Apps.Add(@"C:\Games\" + NvidiaAppSafety.ValorantStub);
+        if (reason is "second shipping binding" or "second stub binding")
+        {
+            var app = reason == "second shipping binding" ? NvidiaAppSafety.ValorantGame : NvidiaAppSafety.ValorantStub;
+            fake.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Different install") { Apps = { @"C:\Games\" + app } });
+        }
+
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var op = MaxPower with { App = NvidiaAppSafety.ValorantGame };
+        var before = fake.Dump();
+        Assert.Equal(OpStatus.NotApplicable, handler.Evaluate(op).Status);
+        Assert.Throws<NvidiaProfileRefusedException>(() => handler.Capture(op));
+        Assert.Equal(before, fake.Dump());
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Changing_the_VALORANT_binding_set_or_its_flags_refuses_undo(bool initialPair, bool changeFlags)
+    {
+        var fake = new FakePlatform();
+        var profile = AddValorant(fake, initialPair);
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var op = MaxPower with { App = NvidiaAppSafety.ValorantGame };
+        var snapshot = Roundtrip(handler.Capture(op));
+        Apply(handler, op, snapshot);
+
+        if (changeFlags)
+            profile.PredefinedApplications.Remove(NvidiaAppSafety.ValorantStub);
+        else if (initialPair)
+            profile.Apps.Remove(NvidiaAppSafety.ValorantStub);
+        else
+            profile.Apps.Add(NvidiaAppSafety.ValorantStub);
+        var before = fake.Dump();
+
+        Assert.Contains("no longer matches the recorded profile", Assert.Throws<NvidiaProfileRefusedException>(() => handler.Restore(op, snapshot)).Message);
+        Assert.Equal(before, fake.Dump());
+    }
+
+    [Fact]
+    public void VALORANT_stub_starting_after_capture_blocks_any_write_and_while_running_blocks_undo()
+    {
+        var fake = new FakePlatform();
+        var profile = AddValorant(fake, includeStub: true);
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var op = MaxPower with { App = NvidiaAppSafety.ValorantGame };
+        var snapshot = Roundtrip(handler.Capture(op));
+        fake.Processes.Running.Add("VALORANT");
+
+        Assert.Contains("Close VALORANT.exe first", Assert.Throws<RecordedFailureException>(() => Apply(handler, op, snapshot)).Message);
+        Assert.Empty(profile.User);
+        fake.Processes.Running.Clear();
+        Apply(handler, op, snapshot);
+        fake.Processes.Running.Add("VALORANT");
+
+        Assert.Contains("Close VALORANT.exe first", Assert.Throws<NvidiaProfileRefusedException>(() => handler.Restore(op, snapshot)).Message);
+        Assert.Equal(1u, profile.User[PowerMode]);
+    }
+
+    [Fact]
+    public void An_unknown_binding_identity_version_leaves_current_values_unchanged()
+    {
+        var fake = new FakePlatform();
+        var profile = AddValorant(fake, includeStub: true);
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var op = MaxPower with { App = NvidiaAppSafety.ValorantGame };
+        var snapshot = Roundtrip(handler.Capture(op));
+        Apply(handler, op, snapshot);
+        snapshot!["target"]!["version"] = 99;
+
+        Assert.Contains("no verified profile identity", Assert.Throws<NvidiaProfileRefusedException>(() => handler.Restore(op, snapshot)).Message);
+        Assert.Equal(1u, profile.User[PowerMode]);
+    }
+
+    private static FakeNvidia.FakeProfile AddValorant(FakePlatform fake, bool includeStub)
+    {
+        var profile = new FakeNvidia.FakeProfile("Valorant", predefined: true) { Apps = { NvidiaAppSafety.ValorantGame } };
+        if (includeStub)
+            profile.Apps.Add(NvidiaAppSafety.ValorantStub);
+        profile.PredefinedApplications.UnionWith(profile.Apps);
+        fake.Nvidia.Profiles.Add(profile);
+        return profile;
+    }
+
+    [Fact]
+    public void Legacy_undo_without_an_identity_is_not_guessed()
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake);
+        profile.User[PowerMode] = 1;
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+
+        var error = Assert.Throws<NvidiaProfileRefusedException>(() => handler.Restore(MaxPower, new JsonObject { ["userValue"] = null }));
+        Assert.Contains("older History entry", error.Message);
+        Assert.Equal(1u, profile.User[PowerMode]);
+    }
+
+    [Fact]
+    public void The_game_must_be_closed_for_writes_but_not_for_an_already_restored_value()
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake);
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var snapshot = Roundtrip(handler.Capture(MaxPower));
+        fake.Processes.Running.Add("Game-Win64-Shipping");
+
+        Assert.Equal($"Close {Game} before applying.", handler.Evaluate(MaxPower).Note);
+        Assert.Contains($"Close {Game} first", Assert.Throws<InvalidOperationException>(() => handler.Capture(MaxPower)).Message);
+        Assert.Contains($"Close {Game} first", Assert.Throws<RecordedFailureException>(() => Apply(handler, MaxPower, snapshot)).Message);
+        handler.Restore(MaxPower, snapshot); // No write needed.
+        Assert.Empty(profile.User);
+
+        fake.Processes.Running.Clear();
+        Apply(handler, MaxPower, snapshot);
+        fake.Processes.Running.Add("Game-Win64-Shipping");
+        Assert.Contains($"Close {Game} first", Assert.Throws<NvidiaProfileRefusedException>(() => handler.Restore(MaxPower, snapshot)).Message);
+        Assert.Equal(1u, profile.User[PowerMode]);
+    }
+
+    private static FakeNvidia.FakeProfile AddGame(FakePlatform fake, string name = "Game", bool predefined = false)
+    {
+        var profile = new FakeNvidia.FakeProfile(name, predefined) { Apps = { Game } };
+        fake.Nvidia.Profiles.Add(profile);
+        return profile;
+    }
+
+    private static AppliedChange Apply(IOperationHandler handler, NvidiaSettingOp op, JsonNode? snapshot) =>
+        ((IRecordingHandler)handler).Apply(op, snapshot);
+
+    [Theory]
+    [InlineData("FORCEOFF", OpStatus.Satisfied)]
+    [InlineData("VIRTUAL", OpStatus.Satisfied)]
+    [InlineData("FORCEON", OpStatus.Pending)]
+    public void Values_that_also_count_as_done_are_left_as_they_are(string global, OpStatus status)
+    {
+        var fake = new FakePlatform();
+        AddGame(fake);
+        var vsync = NvidiaSettings.Find("VSYNCMODE")!;
+        fake.Nvidia.Global.User[vsync.Id] = vsync.Parse(global)!.Value;
+        var op = new NvidiaSettingOp { App = Game, Setting = "VSYNCMODE", Value = "PASSIVE", AlsoDone = ["FORCEOFF", "VIRTUAL"] };
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+
+        Assert.Equal(status, handler.Evaluate(op).Status);
+        Assert.EndsWith("Vertical Sync = Use the application setting, unless Off or Fast", handler.Describe(op));
+        Assert.NotNull(Guardrails.Check(op with { AlsoDone = ["SOMETIMES"] }));
+    }
+
+    [Fact]
+    public void Driver_V_Sync_stays_while_G_SYNC_is_on()
+    {
+        // G-SYNC with driver V-Sync On is NVIDIA's tear-free setup.
+        var tweak = TweakCatalog.LoadEmbedded().Find("nvidia.valorant-vsync-app")!;
+        var facts = new FakePlatform().Facts;
+
+        Assert.True(Facts.Holds(tweak.AppliesWhen, facts));
+        facts.Add(Facts.NvidiaGsync);
+        Assert.False(Facts.Holds(tweak.AppliesWhen, facts));
+    }
+
+    [Fact]
+    public void Without_an_nvidia_driver_nothing_applies()
+    {
+        var fake = new FakePlatform();
+        fake.Nvidia.Available = false;
+
+        Assert.Equal(OpStatus.NotApplicable, new NvidiaSettingHandler(fake.Context).Evaluate(MaxPower).Status);
+    }
+
+    [Theory]
+    [InlineData("NO_SUCH_SETTING", "1", Game)]
+    [InlineData("PREFERRED_PSTATE", "TURBO", Game)]
+    [InlineData("PREFERRED_PSTATE", "1", Game)]
+    [InlineData("PRERENDERLIMIT", "256", Game)]
+    [InlineData("PS_SHADERDISKCACHE_MAX_SIZE", "65536", Game)]
+    [InlineData("PREFERRED_PSTATE", "PREFER_MAX", @"C:\Games\Game.exe")]
+    [InlineData("PREFERRED_PSTATE", "PREFER_MAX", "Game")]
+    public void Unknown_settings_values_and_program_names_are_refused(string setting, string value, string app)
+    {
+        Assert.NotNull(Guardrails.Check(new NvidiaSettingOp { App = app, Setting = setting, Value = value }));
+    }
+
+    [Theory]
+    [InlineData("PREFERRED_PSTATE", "PREFER_MAX")]
+    [InlineData("PRERENDERLIMIT", "1")]
+    [InlineData("PS_SHADERDISKCACHE_MAX_SIZE", "MAX")]
+    [InlineData("VSYNCMODE", "PASSIVE")]
+    public void Known_settings_and_values_are_allowed(string setting, string value)
+    {
+        Assert.Null(Guardrails.Check(new NvidiaSettingOp { App = Game, Setting = setting, Value = value }));
+        Assert.Null(Guardrails.Check(new NvidiaSettingOp { Setting = setting, Value = value }));
+    }
+
+    [Theory]
+    [InlineData(0x00638E8Fu)] // AUTO_LODBIASADJUST
+    [InlineData(0x00738E8Fu)] // LODBIASADJUST
+    [InlineData(0x0019BB68u)] // PS_TEXFILTER_NO_NEG_LODBIAS
+    public void Level_of_detail_settings_are_never_on_the_list(uint id)
+    {
+        Assert.DoesNotContain(NvidiaSettings.All, s => s.Id == id);
+    }
+
+    [Fact]
+    public void Nvapi_structs_match_nvidias_headers()
+    {
+        Assert.Equal(12320, Marshal.SizeOf<NvApi.DrsSetting>());
+        Assert.Equal(4116, Marshal.SizeOf<NvApi.DrsProfile>());
+        Assert.Equal(20492, Marshal.SizeOf<NvApi.DrsApplication>());
+        // MAKE_NVAPI_VERSION(type, ver) = sizeof(type) | ver << 16
+        Assert.Equal(0x13020u, NvApi.DrsSetting.Version1);
+        Assert.Equal(0x11014u, NvApi.DrsProfile.Version1);
+        Assert.Equal(0x4500Cu, NvApi.DrsApplication.Version4);
+        Assert.Equal(4100, (int)Marshal.OffsetOf<NvApi.DrsProfile>(nameof(NvApi.DrsProfile.GpuSupport)));
+        Assert.Equal(16392, (int)Marshal.OffsetOf<NvApi.DrsApplication>(nameof(NvApi.DrsApplication.Flags)));
+    }
+
+    /// <summary>Reads the real driver database; never writes it. Passes without checking on PCs without an NVIDIA GPU.</summary>
+    [Fact]
+    public void The_driver_database_is_read()
+    {
+        if (!WindowsPlatform.DetectFacts(new WindowsRegistry()).Contains(Facts.GpuNvidia))
+            return;
+        var nvidia = new WindowsNvidiaProfiles();
+
+        Assert.True(nvidia.IsAvailable());
+        var global = nvidia.Find(null);
+        Assert.NotNull(global);
+        Assert.False(string.IsNullOrWhiteSpace(global.Name));
+        foreach (var setting in NvidiaSettings.All)
+        {
+            if (nvidia.Get(global.Name, setting.Id) is { } value)
+                Assert.InRange((int)value.Source, (int)NvidiaSettingSource.Profile, (int)NvidiaSettingSource.Default);
+        }
+        Assert.Null(nvidia.Find("zeroframe-no-such-program-" + Guid.NewGuid().ToString("N") + ".exe"));
+    }
+
+    // Through JSON, as the journal stores it.
+    private static JsonNode? Roundtrip(JsonNode? snapshot) => snapshot is null ? null : JsonNode.Parse(snapshot.ToJsonString());
+}

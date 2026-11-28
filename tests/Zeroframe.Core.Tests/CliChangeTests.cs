@@ -1,0 +1,1243 @@
+using System.Security.Principal;
+using System.Text.Json;
+using Zeroframe.Cli;
+using Zeroframe.Core.Catalog;
+using Zeroframe.Core.Engine;
+using Zeroframe.Core.Model;
+using Zeroframe.Core.Platform;
+using Zeroframe.Core.Scan;
+using Zeroframe.Core.Sessions;
+using Zeroframe.Core.Storage;
+using Zeroframe.Core.Tests.Fakes;
+
+namespace Zeroframe.Core.Tests;
+
+/// <summary>The CLI's commands that change the undo journal, on a freshly installed fake PC.</summary>
+[Collection(CliConsole.Collection)]
+public sealed class CliChangeTests : IDisposable
+{
+    private static readonly TweakCatalog Catalog = TweakCatalog.LoadEmbedded();
+
+    private readonly TempDatabase _db = new();
+    private readonly TempFolder _folder = new();
+    private readonly ChangeLogTestFolder _changeLog = new();
+    private readonly FakePlatform _platform = FakePlatform.FreshInstall(Catalog);
+
+    /// <summary>What the scanner reads, at Windows' defaults until a test breaks one.</summary>
+    private readonly FakeScanSources _sources = new();
+
+    /// <summary>The account the CLI runs as when it isn't the signed-in user's; null as usual.</summary>
+    private OtherAccount? _otherAccount;
+    private bool _elevated = true;
+
+    public void Dispose()
+    {
+        _db.Dispose();
+        _folder.Dispose();
+        _changeLog.Dispose();
+    }
+
+    private ChangeLease Lease() => new(_db.Database);
+
+    private SqliteJournalStore Journal => new(_db.Database);
+
+    private (int Code, string Out, string Error) Run(params string[] args) => RunOn(() => _platform.Context, args);
+
+    /// <summary>
+    /// Runs a command, with what it writes to the console. The console is the <see cref="CliConsole.Collection"/>'s, whose
+    /// tests run one at a time.
+    /// </summary>
+    /// <param name="platform">Called when the command first needs the PC.</param>
+    private (int Code, string Out, string Error) RunOn(Func<PlatformContext> platform, params string[] args) => RunOn(platform, null, args);
+
+    private (int Code, string Out, string Error) RunOn(Func<PlatformContext> platform, Action<string>? observe, params string[] args)
+    {
+        var (output, error) = (new ObservedOutput(observe), new StringWriter());
+        var (previousOut, previousError) = (Console.Out, Console.Error);
+        Console.SetOut(output);
+        Console.SetError(error);
+        try
+        {
+            // The checklist reads fakes too, and no game's settings: nothing reads this PC or its profile.
+            var code = Commands.Run(CommandLine.Parse(args),
+                new Session(platform, _elevated, () => _db.Database, () => _sources, new FakeBootInfo(), () => _otherAccount,
+                    changeLogFactory: unavailable => _changeLog.Writer(ChangeProcess.Cli, lockTimeout: TimeSpan.Zero, unavailable: unavailable))
+                {
+                    ChecklistSources = () => new FakeChecklistSources(),
+                    PciDevices = () => _platform.PciDevices,
+                    GameSettingsFolders = [],
+                });
+            return (code, output.ToString(), error.ToString());
+        }
+        finally
+        {
+            Console.SetOut(previousOut);
+            Console.SetError(previousError);
+        }
+    }
+
+    /// <summary>
+    /// One run of each verb on this fake PC and what only its own command prints: a verb mapped to another command fails.
+    /// A usage error is exit code 2 with its message, as Program reports it.
+    /// </summary>
+    private static readonly (string[] Args, int Code, string Shows, string? Lacks)[] VerbRuns =
+    [
+        (["help"], 0, "Usage: zeroframe <command> [options]", null),
+        (["--help"], 0, "Usage: zeroframe <command> [options]", null),
+        (["-h"], 0, "Usage: zeroframe <command> [options]", null),
+        (["/?"], 0, "Usage: zeroframe <command> [options]", null),
+        (["status"], 0, "  Catalog:    ", null),
+        (["list", "--category", "input"], 0, "* = in your selection", null),
+        (["show", "input.mouse-acceleration-off"], 0, "input.mouse-acceleration-off: Mouse acceleration off", null),
+        (["operations"], 0, "\"input.mouse-acceleration-off\"", "Scanning..."),
+        (["plan"], 0, "  Selection:  ", null),
+        (["scan"], 0, "Scanning...", "  Selection:  "),
+        (["drivers"], 0, "Drivers that didn't come with Windows:", null),
+        (["checklist"], 0, "Reading the PC (nothing changes)...", null),
+        (["apply", "--restart"], 2, "\"apply\" doesn't take --restart.", null),
+        (["setup", "--dry-run"], 2, "\"setup\" doesn't take --dry-run.", null),
+        (["select"], 0, "  Selected:   ", null),
+        (["history"], 0, "No changes yet.", null),
+        (["revert"], 2, "Usage: zeroframe revert <batch> [--tweak a,b]", null),
+        (["export-profile"], 2, "Usage: zeroframe export-profile <file>", null),
+    ];
+
+    public static TheoryData<int> VerbRunIndexes
+    {
+        get
+        {
+            var data = new TheoryData<int>();
+            for (var i = 0; i < VerbRuns.Length; i++)
+                data.Add(i);
+            return data;
+        }
+    }
+
+    [Fact]
+    public void Every_verb_has_a_run() => Assert.Equal(Commands.Verbs.Keys.Order(StringComparer.Ordinal),
+        VerbRuns.Select(run => run.Args[0]).Distinct().Order(StringComparer.Ordinal));
+
+    [Theory]
+    [MemberData(nameof(VerbRunIndexes))]
+    public void Each_verb_runs_its_own_command(int index)
+    {
+        var (args, code, shows, lacks) = VerbRuns[index];
+        (int Code, string Out, string Error) result;
+        try
+        {
+            result = Run(args);
+        }
+        catch (UsageException e)
+        {
+            result = (2, "", e.Message);
+        }
+
+        Assert.Equal(code, result.Code);
+        Assert.Contains(shows, result.Out + result.Error, StringComparison.Ordinal);
+        if (lacks is not null)
+            Assert.DoesNotContain(lacks, result.Out, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_drivers_report_lists_interrupts_when_the_platforms_facts_fail()
+    {
+        var (code, output, _) = RunOn(() => throw new InvalidOperationException("WMI didn't answer."), "drivers");
+
+        Assert.Equal(0, code);
+        Assert.Contains("Interrupts of PCI devices", output, StringComparison.Ordinal);
+        Assert.Contains("use message-signaled interrupts (MSI)", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("can't read them", output, StringComparison.Ordinal);
+    }
+
+    private JsonElement[] ChangeRecords => File.Exists(_changeLog.Current) ? ChangeLogWriterTests.ReadRecords(_changeLog.Current) : [];
+
+    private byte[] ChangeLogBytes => File.Exists(_changeLog.Current) ? File.ReadAllBytes(_changeLog.Current) : [];
+
+    private void AssertNoChangeLog() => Assert.All(_changeLog.Leaves, path => Assert.False(File.Exists(path)));
+
+    private static string? Text(JsonElement record, string field) => record.GetProperty(field).GetString();
+
+    private static void AssertChangeRun(JsonElement[] records, string batchId, string runKind, string status, string? runId = null)
+    {
+        Assert.NotEmpty(records);
+        Assert.All(records, record =>
+        {
+            Assert.Equal("cli", Text(record, "process"));
+            Assert.Equal(batchId, Text(record, "batchId"));
+            Assert.Equal("tweaks", Text(record, "batchKind"));
+            Assert.Equal(runKind, Text(record, "runKind"));
+            Assert.Equal(runId, Text(record, "runId"));
+        });
+        var terminal = Assert.Single(records, record => Text(record, "event") == (runKind == "revert" ? "revert" : "apply"));
+        Assert.Equal(status, Text(terminal, "status"));
+    }
+
+    private (int Code, string Out, string Error) RunAtConfirmation(Action confirming, params string[] args)
+    {
+        var called = false;
+        var result = RunOn(() => _platform.Context, text =>
+        {
+            if (called || !text.StartsWith("Undo ", StringComparison.Ordinal))
+                return;
+            called = true;
+            Assert.Null(Lease().Current());
+            confirming();
+        }, args);
+        Assert.True(called);
+        return result;
+    }
+
+    private sealed class ObservedOutput(Action<string>? observe) : StringWriter
+    {
+        public override void WriteLine(string? value)
+        {
+            base.WriteLine(value);
+            if (value is not null)
+                observe?.Invoke(value);
+        }
+    }
+
+    private void AppendPowerDependent(string batchId, EntryStatus status = EntryStatus.Applied)
+    {
+        var batch = Journal.Load(batchId)!;
+        var tweak = Catalog.Find("power.plan-always")!;
+        var op = Assert.Single(tweak.Operations);
+        var handler = HandlerSet.CreateDefault(_platform.Context).For(op);
+        var entry = new JournalEntry
+        {
+            Seq = batch.Entries.Max(e => e.Seq) + 1, TweakId = tweak.Id, OpIndex = 0,
+            Description = handler.Describe(op), Operation = op, Snapshot = handler.Capture(op),
+            At = DateTimeOffset.UtcNow, Status = EntryStatus.Pending,
+        };
+        Journal.SaveEntry(batchId, entry);
+        if (status == EntryStatus.Applied)
+            handler.Apply(op);
+        entry.Status = status;
+        Journal.SaveEntry(batchId, entry);
+    }
+
+    private void SetOperation(string batchId, int seq, string operation)
+    {
+        using var connection = _db.Database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE journal_entry SET operation = $operation WHERE batch_id = $batch AND seq = $seq;";
+        command.Parameters.AddWithValue("$operation", operation);
+        command.Parameters.AddWithValue("$batch", batchId);
+        command.Parameters.AddWithValue("$seq", seq);
+        Assert.Equal(1, command.ExecuteNonQuery());
+    }
+
+    /// <summary>A profile file that selects only <paramref name="ids"/>.</summary>
+    private string Profile(params string[] ids) =>
+        _folder.Write("profile.json", JsonSerializer.Serialize(new Selection { Profiles = [], Include = ids }, ZeroframeJson.Options));
+
+    private (int Code, string Out, string Error) Apply(params string[] ids) => Run("apply", "--profile", Profile(ids), "--yes", "--no-restore-point");
+
+    private TweakState State(Tweak tweak) => new TweakEngine(_platform.Context, Journal).Evaluate(tweak).State;
+
+    /// <summary>A moderate tweak without dependencies that the fake doesn't have yet.</summary>
+    private Tweak Fresh() => Catalog.Tweaks.First(t => t.Tier == Tier.Moderate && t.DependsOn.Length == 0 && t.Category != "apps"
+        && State(t) == TweakState.NotApplied);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ChangeLog_read_only_and_dry_run_commands_leave_the_fake_PC_and_log_untouched(bool elevated)
+    {
+        var tweak = Fresh();
+        var profile = Profile(tweak.Id);
+        var before = _platform.Dump();
+        _elevated = elevated;
+        string[][] commands =
+        [
+            ["plan", "--profile", profile],
+            ["plan"],
+            ["apply", "--profile", profile, "--dry-run"],
+            ["scan"],
+        ];
+
+        foreach (var command in commands)
+        {
+            var result = Run(command);
+            Assert.Equal(0, result.Code);
+            Assert.Equal("", result.Error);
+        }
+        if (elevated)
+            Assert.Equal(0, Run("history").Code);
+
+        Assert.Equal(before, _platform.Dump());
+        Assert.Empty(Journal.List());
+        Assert.Null(new SettingsStore(_db.Database).Get<Selection>(SettingsStore.SelectionKey));
+        Assert.Null(Lease().Current());
+        AssertNoChangeLog();
+    }
+
+    [Fact]
+    public void ChangeLog_every_mutation_requires_elevation_before_it_can_log_or_change_anything()
+    {
+        var tweak = Fresh();
+        var batchId = new TweakEngine(_platform.Context, Journal).Apply([tweak], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
+        var before = _platform.Dump();
+        _elevated = false;
+        string[][] commands =
+        [
+            ["apply", "--profile", Profile(Fresh().Id), "--yes", "--no-restore-point"],
+            ["setup", "--yes", "--no-restore-point"],
+            ["scan", "--fix", "all", "--yes", "--no-restore-point"],
+            ["revert", batchId, "--yes"],
+            ["revert", "--all", "--yes"],
+        ];
+
+        foreach (var command in commands)
+            Assert.Throws<NeedsAdminException>(() => Run(command));
+
+        Assert.Equal(before, _platform.Dump());
+        Assert.Equal(batchId, Assert.Single(Journal.List()).Id);
+        Assert.All(Journal.Load(batchId)!.Entries, entry => Assert.Equal(EntryStatus.Applied, entry.Status));
+        Assert.Null(Lease().Current());
+        AssertNoChangeLog();
+    }
+
+    [Fact]
+    public void ChangeLog_no_work_apply_and_undo_do_not_start_a_diagnostic_run()
+    {
+        var tweak = Fresh();
+        var before = _platform.Dump();
+        Assert.Equal(0, Run("revert", "--all", "--yes").Code);
+        AssertNoChangeLog();
+        var engine = new TweakEngine(_platform.Context, Journal);
+        var batchId = engine.Apply([tweak], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
+
+        var applied = Apply(tweak.Id);
+
+        Assert.Equal(0, applied.Code);
+        Assert.Contains("Nothing to change: everything selected is already in place.", applied.Out);
+        Assert.Equal(TweakState.Applied, State(tweak));
+        Assert.Equal(batchId, Assert.Single(Journal.List()).Id);
+        Assert.All(Journal.Load(batchId)!.Entries, entry => Assert.Equal(EntryStatus.Applied, entry.Status));
+        AssertNoChangeLog();
+        Assert.Empty(engine.Revert(Journal.Load(batchId)!).Errors);
+        Assert.Equal(0, Run("revert", batchId, "--yes").Code);
+        Assert.Equal(0, Run("revert", "--all", "--yes").Code);
+        Assert.Equal(before, _platform.Dump());
+        Assert.All(Journal.Load(batchId)!.Entries, entry => Assert.False(entry.NeedsUndo));
+        Assert.Null(Lease().Current());
+        AssertNoChangeLog();
+    }
+
+    [Theory]
+    [InlineData("apply")]
+    [InlineData("setup")]
+    [InlineData("scan")]
+    [InlineData("revert")]
+    [InlineData("all")]
+    public void ChangeLog_sink_failure_warns_only_on_stderr_preserves_the_mutation_and_recovers(string command)
+    {
+        const string warning = "Change log unavailable; undo history is separate.";
+        var seed = Catalog.Find("telemetry.diagnostic-data")!;
+        Assert.Equal(0, Apply(seed.Id).Code);
+        var seedId = Assert.Single(Journal.List()).Id;
+        var next = Catalog.Find("power.plan")!;
+        if (command == "scan")
+            _platform.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex", RegValue.Dword(0xFFFFFFFF));
+        var beforeLog = ChangeLogBytes;
+        string[] args = command switch
+        {
+            "apply" => ["apply", "--profile", Profile(next.Id), "--yes", "--no-restore-point"],
+            "setup" => ["setup", "--include", next.Id, "--yes", "--no-restore-point"],
+            "scan" => ["scan", "--fix", "network-throttling", "--yes", "--no-restore-point"],
+            "revert" => ["revert", seedId, "--yes"],
+            "all" => ["revert", "--all", "--yes"],
+            _ => throw new ArgumentOutOfRangeException(nameof(command)),
+        };
+
+        using (File.Open(_changeLog.Sidecar, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var result = Run(args);
+
+            Assert.Equal(0, result.Code);
+            Assert.Equal(warning + Environment.NewLine, result.Error);
+            Assert.DoesNotContain(warning, result.Out);
+            Assert.Equal(beforeLog, ChangeLogBytes);
+        }
+
+        Assert.Null(Lease().Current());
+        if (command is "apply" or "setup")
+            Assert.Equal(TweakState.Applied, State(next));
+        if (command == "scan")
+            Assert.Equal(10u, _platform.Registry.Get(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex")!.ToNative());
+        if (command is "revert" or "all")
+        {
+            Assert.Equal(TweakState.NotApplied, State(seed));
+            Assert.All(Journal.Load(seedId)!.Entries, entry => Assert.False(entry.NeedsUndo));
+        }
+        else
+        {
+            Assert.All(Journal.List(), batch => Assert.True(batch.Active > 0));
+            Assert.All(Journal.List().SelectMany(batch => Journal.Load(batch.Id)!.Entries), entry => Assert.Equal(EntryStatus.Applied, entry.Status));
+        }
+
+        var beforeRecovery = ChangeRecords.Length;
+        var recovery = command is "revert" or "all" ? Apply(seed.Id) : Run("revert", seedId, "--yes");
+
+        Assert.Equal(0, recovery.Code);
+        Assert.Equal("", recovery.Error);
+        var recoveredId = command is "revert" or "all" ? Journal.List()[0].Id : seedId;
+        AssertChangeRun(ChangeRecords.Skip(beforeRecovery).ToArray(), recoveredId, command is "revert" or "all" ? "apply" : "revert", "succeeded");
+        Assert.Equal(command is "revert" or "all" ? TweakState.Applied : TweakState.NotApplied, State(seed));
+        Assert.Null(Lease().Current());
+    }
+
+    [Fact]
+    public void Running_as_another_account_says_so_and_changes_only_the_machine()
+    {
+        var user = Catalog.Find("ai.copilot-button")!;
+        var other = Catalog.Find("ai.recall-user")!;
+        var machine = Catalog.Find("telemetry.diagnostic-data")!;
+        // The signed-in user's own run, made from their account.
+        var mine = new TweakEngine(_platform.Context, Journal).Apply([user], new ApplyOptions { CreateRestorePoint = false, UserSid = "S-1-5-21-1-2-3-1001" }).BatchId!;
+        var machineChanges = new TweakEngine(_platform.Context, Journal).Evaluate(machine).Pending.Count();
+        _otherAccount = new OtherAccount(@"PC\admin", @"PC\you");
+
+        var (code, output, error) = Apply(other.Id, machine.Id);
+
+        Assert.Equal(0, code);
+        Assert.Contains(_otherAccount.Notice, error);
+        // The plan and the question count only what is made.
+        Assert.Contains($"{machineChanges} changes in 1 tweaks:", output);
+        Assert.Contains($"Left out, as your own settings: {other.Title}.", output);
+        Assert.Contains($"Skipped {other.Id}: {_otherAccount.Message}", output);
+        Assert.Equal((TweakState.Applied, TweakState.NotApplied), (State(machine), State(other)));
+        var applied = Assert.Single(Journal.List(), batch => batch.Id != mine);
+        AssertChangeRun(ChangeRecords, applied.Id, "apply", "succeeded");
+        Assert.Equal("succeeded", Text(Assert.Single(ChangeRecords, record => Text(record, "event") == "tweak" && Text(record, "tweakId") == machine.Id), "status"));
+        var afterApply = ChangeLogBytes;
+        var nothing = Apply(other.Id);
+        Assert.Equal(0, nothing.Code);
+        Assert.Contains("Nothing to change but your own settings, which are left out.", nothing.Out);
+        Assert.Equal(afterApply, ChangeLogBytes);
+        var beforeUndo = ChangeRecords.Length;
+        // Undo leaves the signed-in user's own change, for their account to undo: running it again here can't help.
+        var undo = Run("revert", mine, "--yes");
+        Assert.Equal(3, undo.Code);
+        Assert.Contains("  Left: ", undo.Out);
+        Assert.Contains("own settings", undo.Out);
+        Assert.DoesNotContain("Run the same command again", undo.Out);
+        Assert.Equal(TweakState.Applied, State(user));
+        AssertChangeRun(ChangeRecords.Skip(beforeUndo).ToArray(), mine, "revert", "partial");
+        var beforeAll = ChangeRecords.Length;
+        // So does undoing everything, which undoes this account's run as usual.
+        var all = Run("revert", "--all", "--yes");
+        Assert.Equal(3, all.Code);
+        Assert.Contains("  Left: ", all.Out);
+        Assert.Equal((TweakState.Applied, TweakState.NotApplied), (State(user), State(machine)));
+        var allRecords = ChangeRecords.Skip(beforeAll).ToArray();
+        Assert.Equal(new[] { applied.Id, mine }, allRecords.Select(record => Text(record, "batchId")));
+        var runId = Assert.IsType<string>(Text(allRecords[0], "runId"));
+        Assert.False(string.IsNullOrWhiteSpace(runId));
+        Assert.DoesNotContain(runId, new[] { applied.Id, mine });
+        AssertChangeRun([allRecords[0]], applied.Id, "revert", "succeeded", runId);
+        AssertChangeRun([allRecords[1]], mine, "revert", "partial", runId);
+    }
+
+    [Fact]
+    public void Running_as_another_account_setup_makes_only_the_machines_changes()
+    {
+        var user = Catalog.Find("ai.copilot-button")!;
+        var machine = Catalog.Find("telemetry.diagnostic-data")!;
+        _otherAccount = new OtherAccount(@"PC\admin", @"PC\you");
+
+        var (code, output, error) = Run("setup", "--yes", "--no-restore-point");
+
+        Assert.Equal(0, code);
+        // Once, however often setup reads the database.
+        Assert.Single(error.Split('\n'), l => l.TrimEnd('\r') == _otherAccount.Notice);
+        Assert.Contains(user.Title, Assert.Single(output.Split('\n'), l => l.StartsWith("Left out, as your own settings: ", StringComparison.Ordinal)));
+        Assert.Equal((TweakState.NotApplied, TweakState.Applied), (State(user), State(machine)));
+        AssertChangeRun(ChangeRecords, Assert.Single(Journal.List()).Id, "setup", "succeeded");
+    }
+
+    [Fact]
+    public void Running_as_another_account_scan_leaves_a_fix_to_the_users_own_settings_out()
+    {
+        // The monitor's rate is saved to the user's own profile; network throttling is the machine's.
+        _sources.Screens[0] = _sources.Screens[0] with { RefreshHz = 60.0 };
+        _platform.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex", RegValue.Dword(0xFFFFFFFF));
+        _otherAccount = new OtherAccount(@"PC\admin", @"PC\you");
+        const string leftOut = "Left out, as your own settings: Every monitor at its top refresh rate.";
+
+        var only = Run("scan", "--fix", "refresh-below-max", "--yes", "--no-restore-point");
+
+        Assert.Equal(0, only.Code);
+        Assert.Contains(_otherAccount.Notice, only.Error);
+        Assert.Contains(leftOut, only.Out);
+        Assert.Contains("Nothing to fix but your own settings, which are left out.", only.Out);
+        Assert.Empty(Journal.List());
+        AssertNoChangeLog();
+        var both = Run("scan", "--fix", "refresh-below-max,network-throttling", "--yes", "--no-restore-point");
+        Assert.Equal(0, both.Code);
+        Assert.Contains(leftOut, both.Out);
+        Assert.Equal(10u, _platform.Registry.Get(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex")!.ToNative());
+        Assert.Equal(60u, Assert.Single(_platform.Displays.Screens, d => d.Name == "LG ULTRAGEAR").Hz);
+        var batch = Journal.Load(Assert.Single(Journal.List()).Id)!;
+        AssertChangeRun(ChangeRecords, batch.Id, "scanFix", "succeeded");
+        Assert.Equal(Assert.Single(batch.Entries.Select(entry => entry.TweakId).Distinct(StringComparer.Ordinal)),
+            Text(Assert.Single(ChangeRecords, record => Text(record, "event") == "tweak" && Text(record, "status") == "succeeded"), "tweakId"));
+    }
+
+    [Fact]
+    public void Every_change_refuses_while_another_Zeroframe_holds_the_lease()
+    {
+        var tweak = Fresh();
+        Assert.Equal(0, Apply(tweak.Id).Code);
+        var batchId = Assert.Single(Journal.List()).Id;
+        Assert.Null(Lease().Current());
+        _platform.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex", RegValue.Dword(0xFFFFFFFF));
+        var next = Fresh();
+        var profile = Profile(next.Id);
+        var saved = new SettingsStore(_db.Database).Get<Selection>(SettingsStore.SelectionKey)!;
+        var beforeLog = ChangeLogBytes;
+        // The app, or Zeroframe's service cleaning up after a game session.
+        using var held = Assert.IsType<LeaseResult.Acquired>(Lease().TryAcquire(new("app", LeasePurpose.Apply, []))).Owner;
+
+        string[][] commands =
+        [
+            ["apply", "--profile", profile, "--yes", "--no-restore-point"],
+            ["setup", "--yes", "--no-restore-point"],
+            ["scan", "--fix", "all", "--yes", "--no-restore-point"],
+            ["revert", batchId, "--yes"],
+            ["revert", "--all", "--yes"],
+        ];
+        foreach (var command in commands)
+        {
+            var refused = Assert.Throws<ChangeRefusedException>(() => Run(command));
+            Assert.Equal((LeaseHold.Busy, false), (refused.Message, refused.SessionOpen));
+        }
+
+        // Refused before anything changed: the selection, the PC and the journal are as they were.
+        Assert.Equal(saved.Include, new SettingsStore(_db.Database).Get<Selection>(SettingsStore.SelectionKey)!.Include);
+        Assert.Equal((TweakState.NotApplied, TweakState.Applied), (State(next), State(tweak)));
+        Assert.Equal(0xFFFFFFFFu, _platform.Registry.Get(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex")!.ToNative());
+        Assert.Single(Journal.List());
+        Assert.Equal(beforeLog, ChangeLogBytes);
+    }
+
+    [Fact]
+    public void Undo_everything_waits_for_an_open_game_session()
+    {
+        var tweak = Fresh();
+        Apply(tweak.Id);
+        TestSessions.Open(_db.Database, "s1");
+        var beforeLog = ChangeLogBytes;
+
+        var refused = Assert.Throws<ChangeRefusedException>(() => Run("revert", "--all", "--yes"));
+
+        Assert.Equal((LeaseHold.UndoEverythingWaits, true), (refused.Message, refused.SessionOpen));
+        Assert.Equal(TweakState.Applied, State(tweak));
+        Assert.Equal(beforeLog, ChangeLogBytes);
+        TestSessions.End(_db.Database, "s1");
+        Assert.Equal(0, Run("revert", "--all", "--yes").Code);
+        Assert.Equal(TweakState.NotApplied, State(tweak));
+    }
+
+    [Fact]
+    public void A_change_a_game_session_holds_is_skipped_with_the_action_that_holds_it()
+    {
+        TestSessions.Open(_db.Database, "s1", "PowerActiveOp");
+
+        var (code, output, _) = Apply("power.plan-always");
+
+        Assert.Equal(0, code);
+        Assert.Contains("Skipped power.plan-always: Close the game first: a game session is using this (Zeroframe power plan).", output);
+        Assert.Equal((TweakState.Applied, TweakState.NotApplied), (State(Catalog.Find("power.plan")!), State(Catalog.Find("power.plan-always")!)));
+    }
+
+    [Fact]
+    public void Installs_wait_while_a_game_session_is_open()
+    {
+        const string psp = @"PCI\VEN_1022&DEV_1486&SUBSYS_14861022&REV_00\4&1fde7688&0&0141";
+        var entry = DriverUpdates.Find(DriverUpdates.AmdPsp)!;
+        var old = _platform.Drivers.AddPackage(null, "amdpsp.inf_amd64_old", "amdpsp.inf", entry.HardwareId, entry.ClassName, entry.ClassGuid,
+            entry.Providers[0], "4.13.0.0", new(2020, 3, 6));
+        _platform.Drivers.AddDevice(psp, old.Store.PublishedName);
+        _platform.WindowsUpdate.AddOffer("amdpsp.inf_amd64_new", "amdpsp.inf", entry.HardwareId, entry.ClassName, entry.ClassGuid,
+            entry.Providers[0], "5.46.0.0", new(2026, 3, 2));
+        TestSessions.Open(_db.Database, "s1");
+
+        var (code, output, _) = Apply("drivers.amd-psp");
+
+        Assert.Equal(0, code);
+        Assert.Contains($"Skipped drivers.amd-psp: {LeaseHold.InstallsWait}", output);
+        Assert.Equal((0, "4.13.0.0"), (_platform.WindowsUpdate.Installs, _platform.Drivers.Devices[psp].Version));
+        TestSessions.End(_db.Database, "s1");
+        Apply("drivers.amd-psp");
+        Assert.Equal("5.46.0.0", _platform.Drivers.Devices[psp].Version);
+    }
+
+    [Fact]
+    public void Plan_with_a_saved_selection_naming_the_removed_Realtek_driver_notes_it_and_installs_nothing()
+    {
+        // Saved by an earlier version, which offered the Realtek driver.
+        new SettingsStore(_db.Database).Set(SettingsStore.SelectionKey, new Selection { Include = ["drivers.realtek-lan"] });
+        var before = _platform.Dump();
+
+        var (code, output, error) = Run("plan");
+
+        Assert.Equal((0, ""), (code, error));
+        Assert.Contains("  Note:       Skipped \"drivers.realtek-lan\": this version has no tweak with that id.", output);
+        Assert.DoesNotContain("Realtek Ethernet driver", output);
+        Assert.Equal(before, _platform.Dump());
+        Assert.Equal(0, _platform.WindowsUpdate.Installs);
+    }
+
+    [Fact]
+    public void An_undo_reads_the_batches_again_once_it_holds_the_lease()
+    {
+        var tweak = Fresh();
+        Apply(tweak.Id);
+        var batchId = Assert.Single(Journal.List()).Id;
+        var beforeLog = ChangeLogBytes;
+
+        // While the question waited, the app undid the batch and applied the tweak again in a batch of its own. The revert
+        // first needs the PC once it holds the lease.
+        var (code, output, _) = RunOn(() =>
+        {
+            var engine = new TweakEngine(_platform.Context, Journal);
+            engine.Revert(Journal.Load(batchId)!);
+            engine.Apply([tweak], new ApplyOptions { CreateRestorePoint = false });
+            return _platform.Context;
+        }, "revert", batchId, "--yes");
+
+        Assert.Equal(0, code);
+        Assert.Contains("Nothing left to undo", output);
+        Assert.Equal(TweakState.Applied, State(tweak));
+        Assert.Equal(beforeLog, ChangeLogBytes);
+    }
+
+    [Fact]
+    public void An_undo_a_game_session_holds_waits_and_says_which_action_holds_it()
+    {
+        Apply("power.plan-always");
+        var batchId = Assert.Single(Journal.List()).Id;
+        TestSessions.Open(_db.Database, "s1", "PowerActiveOp");
+
+        var (code, output, _) = Run("revert", batchId, "--tweak", "power.plan-always", "--yes");
+
+        Assert.Equal(3, code);
+        Assert.Contains(": Close the game first: a game session is using this (Zeroframe power plan).", output);
+        Assert.Equal(TweakState.Applied, State(Catalog.Find("power.plan-always")!));
+    }
+
+    [Fact]
+    public void Revert_leaves_a_game_session_batch_to_the_service()
+    {
+        var batch = new JournalBatch
+        {
+            Id = TweakEngine.NewBatchId(TimeProvider.System), CreatedAt = DateTimeOffset.UtcNow, Machine = Environment.MachineName,
+            User = Environment.UserName, Kind = BatchKind.Session, SessionId = "s1",
+        };
+        Journal.CreateBatch(batch);
+
+        var (code, _, error) = Run("revert", batch.Id, "--yes");
+
+        Assert.Equal(1, code);
+        Assert.Equal(TweakEngine.RevertRefusal(batch), error.Trim());
+        AssertNoChangeLog();
+    }
+
+    [Fact]
+    public void Targeted_undo_names_same_batch_dependents_and_leases_their_resources()
+    {
+        var before = _platform.Dump();
+        Assert.Equal(0, Apply("power.plan-always").Code);
+        var batch = Journal.Load(Assert.Single(Journal.List()).Id)!;
+        var dependent = Catalog.Find("power.plan-always")!;
+        LeaseInfo? held = null;
+        var beforeUndo = ChangeRecords.Length;
+
+        var result = RunOn(() => _platform.Context, text =>
+        {
+            if (text == $"Batch {batch.Id}")
+                held = Lease().Current();
+        }, "revert", batch.Id, "--tweak", "power.plan", "--yes");
+
+        Assert.Equal(0, result.Code);
+        Assert.Contains($"  Also undo: {dependent.Title}", result.Out);
+        Assert.True(result.Out.IndexOf($"Also undo: {dependent.Title}", StringComparison.Ordinal)
+            < result.Out.IndexOf($"Undo {batch.Entries.Count} changes?", StringComparison.Ordinal));
+        Assert.Contains($"  Dependent undo completed: {dependent.Title}", result.Out);
+        Assert.DoesNotContain("Dependent still needs undo", result.Out);
+        Assert.NotNull(held);
+        Assert.Equal(LeasePurpose.Revert, held.Purpose);
+        Assert.Equal(SessionResources.Keys(batch.Entries.Select(e => e.Operation)).Order(StringComparer.Ordinal),
+            held.Resources.Order(StringComparer.Ordinal));
+        Assert.Equal(before, _platform.Dump());
+        Assert.All(Journal.Load(batch.Id)!.Entries, entry => Assert.False(entry.NeedsUndo));
+        AssertChangeRun(ChangeRecords.Skip(beforeUndo).ToArray(), batch.Id, "revert", "succeeded");
+    }
+
+    [Fact]
+    public void A_held_dependent_is_reported_as_still_needing_undo_and_the_same_command_retries_it()
+    {
+        Assert.Equal(0, Apply("power.plan-always").Code);
+        var batchId = Assert.Single(Journal.List()).Id;
+        var dependent = Catalog.Find("power.plan-always")!;
+        TestSessions.Open(_db.Database, "dependent-held", SessionResources.Keys(dependent.Operations).ToArray());
+        var before = _platform.Dump();
+
+        var result = Run("revert", batchId, "--tweak", "power.plan", "--yes");
+
+        Assert.Equal(3, result.Code);
+        Assert.Contains($"  Also undo: {dependent.Title}", result.Out);
+        Assert.Contains($"  Dependent still needs undo: {dependent.Title}", result.Out);
+        Assert.DoesNotContain("Dependent undo completed", result.Out);
+        Assert.Contains("Zeroframe power plan", result.Out);
+        Assert.Contains("Run the same command again", result.Out);
+        Assert.Equal(before, _platform.Dump());
+        Assert.All(Journal.Load(batchId)!.Entries, entry => Assert.True(entry.NeedsUndo));
+        TestSessions.End(_db.Database, "dependent-held");
+
+        var retry = Run("revert", batchId, "--tweak", "power.plan", "--yes");
+
+        Assert.Equal(0, retry.Code);
+        Assert.Contains($"  Dependent undo completed: {dependent.Title}", retry.Out);
+        Assert.DoesNotContain("Dependent still needs undo", retry.Out);
+        Assert.All(Journal.Load(batchId)!.Entries, entry => Assert.False(entry.NeedsUndo));
+    }
+
+    [Fact]
+    public void Targeted_undo_retries_when_only_a_dependent_still_needs_undo()
+    {
+        Assert.Equal(0, Apply("power.plan-always").Code);
+        var batch = Journal.Load(Assert.Single(Journal.List()).Id)!;
+        // A batch left by the old prerequisite-only undo behavior.
+        var handlers = HandlerSet.CreateDefault(_platform.Context);
+        foreach (var entry in batch.Entries.Where(e => e.TweakId == "power.plan").Reverse())
+        {
+            var handler = handlers.For(entry.Operation);
+            if (handler is IRecordingHandler recording)
+                recording.Restore(entry.Operation, entry.Snapshot, default);
+            else
+                handler.Restore(entry.Operation, entry.Snapshot);
+            entry.Status = EntryStatus.Reverted;
+            Journal.SaveEntry(batch.Id, entry);
+        }
+        var pending = batch.Entries.Count(e => e.NeedsUndo);
+        Assert.True(pending > 0);
+
+        var result = Run("revert", batch.Id, "--tweak", "power.plan", "--yes");
+
+        Assert.Equal(0, result.Code);
+        Assert.Contains($"Undo {pending} changes?", result.Out);
+        Assert.Contains($"  Also undo: {Catalog.Find("power.plan-always")!.Title}", result.Out);
+        Assert.Contains("Dependent undo completed", result.Out);
+        Assert.DoesNotContain("Nothing to undo", result.Out);
+        Assert.All(Journal.Load(batch.Id)!.Entries, entry => Assert.False(entry.NeedsUndo));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_named_undo_refuses_an_appended_dependent_after_confirmation(bool targeted)
+    {
+        Assert.Equal(0, Apply("power.plan").Code);
+        var batchId = Assert.Single(Journal.List()).Id;
+        var beforeLog = ChangeLogBytes;
+        string? afterAppend = null;
+        var command = targeted
+            ? new[] { "revert", batchId, "--tweak", "power.plan", "--yes" }
+            : ["revert", batchId, "--yes"];
+
+        var result = RunAtConfirmation(() =>
+        {
+            AppendPowerDependent(batchId);
+            afterAppend = _platform.Dump();
+        }, command);
+
+        Assert.Equal(1, result.Code);
+        Assert.Contains("undo history changed", result.Error);
+        Assert.Contains("Refresh", result.Error);
+        Assert.DoesNotContain($"Batch {batchId}", result.Out);
+        Assert.Equal(afterAppend, _platform.Dump());
+        Assert.All(Journal.Load(batchId)!.Entries, entry => Assert.True(entry.NeedsUndo));
+        Assert.Null(Lease().Current());
+        Assert.Equal(beforeLog, ChangeLogBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void The_confirmed_extent_includes_entries_that_no_longer_need_undo(bool all)
+    {
+        Assert.Equal(0, Apply("power.plan").Code);
+        var batchId = Assert.Single(Journal.List()).Id;
+        var before = _platform.Dump();
+        var beforeLog = ChangeLogBytes;
+        var command = all ? new[] { "revert", "--all", "--yes" } : ["revert", batchId, "--yes"];
+
+        var result = RunAtConfirmation(() => AppendPowerDependent(batchId, EntryStatus.RolledBack), command);
+
+        Assert.Equal(1, result.Code);
+        Assert.Contains("undo history changed", result.Error);
+        Assert.Equal(before, _platform.Dump());
+        Assert.Contains(Journal.Load(batchId)!.Entries, entry => entry.NeedsUndo);
+        Assert.DoesNotContain("Restored ", result.Out);
+        Assert.Equal(beforeLog, ChangeLogBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Undo_everything_rejects_a_newer_batch_on_the_same_setting_before_restoring_any_snapshot(bool targeted)
+    {
+        var tweak = Catalog.Find("telemetry.diagnostic-data")!;
+        var op = tweak.Operations.OfType<RegistryOp>().First();
+        Assert.Equal(0, Apply(tweak.Id).Code);
+        var oldId = Assert.Single(Journal.List()).Id;
+        var beforeLog = ChangeLogBytes;
+        string? afterApply = null;
+
+        var command = targeted
+            ? new[] { "revert", "--all", "--tweak", tweak.Id, "--yes" }
+            : ["revert", "--all", "--yes"];
+        var result = RunAtConfirmation(() =>
+        {
+            _platform.Registry.Set(op.Hive, op.Path, op.Name, RegValue.Dword(77));
+            var applied = new TweakEngine(_platform.Context, Journal).Apply([tweak], new ApplyOptions { CreateRestorePoint = false });
+            Assert.NotNull(applied.BatchId);
+            Assert.NotEqual(oldId, applied.BatchId);
+            afterApply = _platform.Dump();
+        }, command);
+
+        Assert.Equal(1, result.Code);
+        Assert.Contains("undo history changed", result.Error);
+        Assert.DoesNotContain("Batch ", result.Out);
+        Assert.DoesNotContain("Restored ", result.Out);
+        Assert.Equal(afterApply, _platform.Dump());
+        Assert.Equal(2, Journal.List().Count);
+        Assert.All(Journal.List(), summary => Assert.True(summary.Active > 0));
+        Assert.Null(Lease().Current());
+        Assert.Equal(beforeLog, ChangeLogBytes);
+    }
+
+    [Fact]
+    public void Undo_everything_validates_older_extents_before_it_restores_a_newer_batch()
+    {
+        Assert.Equal(0, Apply("power.plan").Code);
+        var olderId = Assert.Single(Journal.List()).Id;
+        Assert.Equal(0, Apply("telemetry.diagnostic-data").Code);
+        Assert.Equal(olderId, Journal.List()[^1].Id);
+        var beforeLog = ChangeLogBytes;
+        string? afterAppend = null;
+
+        var result = RunAtConfirmation(() =>
+        {
+            AppendPowerDependent(olderId);
+            afterAppend = _platform.Dump();
+        }, "revert", "--all", "--yes");
+
+        Assert.Equal(1, result.Code);
+        Assert.Contains("undo history changed", result.Error);
+        Assert.DoesNotContain("Batch ", result.Out);
+        Assert.Equal(afterAppend, _platform.Dump());
+        Assert.All(Journal.List(), summary => Assert.True(summary.Active > 0));
+        Assert.Equal(beforeLog, ChangeLogBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Undo_everything_allows_an_already_undone_or_missing_batch_to_shrink_the_confirmation(bool remove)
+    {
+        var before = _platform.Dump();
+        Assert.Equal(0, Apply("power.plan").Code);
+        Assert.Equal(0, Apply("telemetry.diagnostic-data").Code);
+        var id = Journal.List()[0].Id;
+
+        var result = RunAtConfirmation(() =>
+        {
+            Assert.Empty(new TweakEngine(_platform.Context, Journal).Revert(Journal.Load(id)!).Errors);
+            if (remove)
+            {
+                using var connection = _db.Database.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "DELETE FROM batch WHERE id = $id;";
+                command.Parameters.AddWithValue("$id", id);
+                Assert.Equal(1, command.ExecuteNonQuery());
+            }
+        }, "revert", "--all", "--yes");
+
+        Assert.Equal(0, result.Code);
+        Assert.Equal("", result.Error);
+        Assert.Equal(before, _platform.Dump());
+        Assert.All(Journal.List(), summary => Assert.Equal(0, summary.Active));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Undo_everything_rejects_readability_changes_before_any_restore(bool unreadableAtConfirmation)
+    {
+        Assert.Equal(0, Apply("power.plan").Code);
+        Assert.Equal(0, Apply("telemetry.diagnostic-data").Code);
+        var oldest = Journal.Load(Journal.List()[^1].Id)!;
+        var entry = oldest.Entries[0];
+        var operation = JsonSerializer.Serialize(entry.Operation, ZeroframeJson.Options);
+        const string unreadable = """{"kind":"futureOperation"}""";
+        if (unreadableAtConfirmation)
+            SetOperation(oldest.Id, entry.Seq, unreadable);
+        var before = _platform.Dump();
+        var beforeLog = ChangeLogBytes;
+
+        var result = RunAtConfirmation(() => SetOperation(oldest.Id, entry.Seq, unreadableAtConfirmation ? operation : unreadable),
+            "revert", "--all", "--yes");
+
+        Assert.Equal(1, result.Code);
+        Assert.Contains("undo history changed", result.Error);
+        Assert.DoesNotContain("Batch ", result.Out);
+        Assert.Equal(before, _platform.Dump());
+        Assert.All(Journal.List(), summary => Assert.True(summary.Active > 0));
+        Assert.Equal(beforeLog, ChangeLogBytes);
+    }
+
+    [Fact]
+    public void Undo_everything_skips_a_batch_that_stays_unreadable()
+    {
+        Assert.Equal(0, Apply("power.plan").Code);
+        var unreadable = Journal.Load(Assert.Single(Journal.List()).Id)!;
+        SetOperation(unreadable.Id, unreadable.Entries[0].Seq, """{"kind":"futureOperation"}""");
+        Assert.Equal(0, Apply("telemetry.diagnostic-data").Code);
+        var beforeUndo = ChangeRecords.Length;
+        var readableId = Journal.List()[0].Id;
+
+        var result = Run("revert", "--all", "--yes");
+
+        Assert.Equal(3, result.Code);
+        Assert.Contains($"Can't read batch {unreadable.Id}", result.Out);
+        Assert.DoesNotContain($"Batch {unreadable.Id}", result.Out);
+        Assert.True(Journal.List().Single(b => b.Id == unreadable.Id).Active > 0);
+        Assert.Equal(TweakState.NotApplied, State(Catalog.Find("telemetry.diagnostic-data")!));
+        var records = ChangeRecords.Skip(beforeUndo).ToArray();
+        var runId = Assert.IsType<string>(Text(Assert.Single(records), "runId"));
+        AssertChangeRun(records, readableId, "revert", "succeeded", runId);
+        var afterUndo = ChangeLogBytes;
+        Assert.Equal(3, Run("revert", "--all", "--yes").Code);
+        Assert.Equal(afterUndo, ChangeLogBytes);
+    }
+
+    [Fact]
+    public void Undo_everything_restores_its_validated_batches_newest_first()
+    {
+        var tweak = Catalog.Find("telemetry.diagnostic-data")!;
+        var op = tweak.Operations.OfType<RegistryOp>().First();
+        var before = _platform.Dump();
+        Assert.Equal(0, Apply(tweak.Id).Code);
+        var oldId = Assert.Single(Journal.List()).Id;
+        _platform.Registry.Set(op.Hive, op.Path, op.Name, RegValue.Dword(77));
+        var newer = new TweakEngine(_platform.Context, Journal).Apply([tweak], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
+        var beforeUndo = ChangeRecords.Length;
+
+        var result = Run("revert", "--all", "--yes");
+
+        Assert.Equal(0, result.Code);
+        Assert.True(result.Out.IndexOf($"Batch {newer}", StringComparison.Ordinal) < result.Out.IndexOf($"Batch {oldId}", StringComparison.Ordinal));
+        Assert.Equal(before, _platform.Dump());
+        Assert.All(Journal.List(), summary => Assert.Equal(0, summary.Active));
+        var records = ChangeRecords.Skip(beforeUndo).ToArray();
+        Assert.Equal(new[] { newer, oldId }, records.Select(record => Text(record, "batchId")));
+        var runId = Assert.IsType<string>(Text(records[0], "runId"));
+        Assert.False(string.IsNullOrWhiteSpace(runId));
+        Assert.DoesNotContain(runId, new[] { newer, oldId });
+        AssertChangeRun([records[0]], newer, "revert", "succeeded", runId);
+        AssertChangeRun([records[1]], oldId, "revert", "succeeded", runId);
+
+        Assert.Equal(0, Apply(tweak.Id).Code);
+        var nextOld = Journal.List()[0].Id;
+        _platform.Registry.Set(op.Hive, op.Path, op.Name, RegValue.Dword(77));
+        var nextNew = new TweakEngine(_platform.Context, Journal).Apply([tweak], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
+        var beforeNextUndo = ChangeRecords.Length;
+
+        Assert.Equal(0, Run("revert", "--all", "--yes").Code);
+
+        var nextRecords = ChangeRecords.Skip(beforeNextUndo).ToArray();
+        Assert.Equal(new[] { nextNew, nextOld }, nextRecords.Select(record => Text(record, "batchId")));
+        var nextRunId = Assert.IsType<string>(Text(nextRecords[0], "runId"));
+        Assert.False(string.IsNullOrWhiteSpace(nextRunId));
+        Assert.NotEqual(runId, nextRunId);
+        Assert.DoesNotContain(nextRunId, new[] { nextNew, nextOld });
+        AssertChangeRun([nextRecords[0]], nextNew, "revert", "succeeded", nextRunId);
+        AssertChangeRun([nextRecords[1]], nextOld, "revert", "succeeded", nextRunId);
+        Assert.Equal(before, _platform.Dump());
+        Assert.All(Journal.List(), summary => Assert.Equal(0, summary.Active));
+        var afterUndo = ChangeLogBytes;
+        Assert.Equal(0, Run("revert", "--all", "--yes").Code);
+        Assert.Equal(afterUndo, ChangeLogBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_named_undo_rejects_a_batch_that_becomes_unreadable_during_confirmation(bool targeted)
+    {
+        Assert.Equal(0, Apply("power.plan").Code);
+        var batch = Journal.Load(Assert.Single(Journal.List()).Id)!;
+        var before = _platform.Dump();
+        var beforeLog = ChangeLogBytes;
+        var command = targeted
+            ? new[] { "revert", batch.Id, "--tweak", "power.plan", "--yes" }
+            : ["revert", batch.Id, "--yes"];
+
+        var result = RunAtConfirmation(() => SetOperation(batch.Id, batch.Entries[0].Seq, """{"kind":"futureOperation"}"""), command);
+
+        Assert.Equal(1, result.Code);
+        Assert.Contains("undo history changed", result.Error);
+        Assert.DoesNotContain("Batch ", result.Out);
+        Assert.Equal(before, _platform.Dump());
+        Assert.True(Assert.Single(Journal.List()).Active > 0);
+        Assert.Null(Lease().Current());
+        Assert.Equal(beforeLog, ChangeLogBytes);
+    }
+
+    [Fact]
+    public void Undo_everything_checks_the_complete_active_set_even_for_an_unselected_tweak()
+    {
+        Assert.Equal(0, Apply("power.plan").Code);
+        string? afterApply = null;
+        var beforeLog = ChangeLogBytes;
+
+        var result = RunAtConfirmation(() =>
+        {
+            var applied = new TweakEngine(_platform.Context, Journal).Apply([Catalog.Find("telemetry.diagnostic-data")!],
+                new ApplyOptions { CreateRestorePoint = false });
+            Assert.NotNull(applied.BatchId);
+            afterApply = _platform.Dump();
+        }, "revert", "--all", "--tweak", "power.plan", "--yes");
+
+        Assert.Equal(1, result.Code);
+        Assert.Contains("undo history changed", result.Error);
+        Assert.DoesNotContain("Batch ", result.Out);
+        Assert.Equal(afterApply, _platform.Dump());
+        Assert.All(Journal.List(), summary => Assert.True(summary.Active > 0));
+        Assert.Equal(beforeLog, ChangeLogBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Cancellation_during_undo_confirmation_leases_and_restores_nothing(bool all)
+    {
+        Assert.Equal(0, Apply("power.plan-always").Code);
+        var batchId = Assert.Single(Journal.List()).Id;
+        var before = _platform.Dump();
+        var beforeLog = ChangeLogBytes;
+        var command = all
+            ? new[] { "revert", "--all", "--yes" }
+            : ["revert", batchId, "--tweak", "power.plan", "--yes"];
+
+        Assert.Throws<OperationCanceledException>(() => RunOn(() => _platform.Context, text =>
+        {
+            if (text.StartsWith("Undo ", StringComparison.Ordinal))
+                throw new OperationCanceledException();
+        }, command));
+
+        Assert.Equal(before, _platform.Dump());
+        Assert.All(Journal.Load(batchId)!.Entries, entry => Assert.True(entry.NeedsUndo));
+        Assert.Null(Lease().Current());
+        Assert.Equal(beforeLog, ChangeLogBytes);
+    }
+
+    [Fact]
+    public void History_shows_a_batchs_registry_backup_while_it_is_in_effect()
+    {
+        var engine = new TweakEngine(_platform.Context, Journal);
+        var id = engine.Apply([Catalog.Find("telemetry.diagnostic-data")!], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
+
+        var (code, output, _) = Run("history");
+
+        Assert.Equal(0, code);
+        Assert.Contains($"{id}  ", output, StringComparison.Ordinal);
+        Assert.Contains($"{Environment.NewLine}      Registry backup: {FakeRegistryBackups.PathOf(id)}{Environment.NewLine}", output, StringComparison.Ordinal);
+        engine.Revert(Journal.Load(id)!);
+        Assert.DoesNotContain("Registry backup", Run("history").Out, StringComparison.Ordinal);
+        AssertNoChangeLog();
+    }
+
+    [Fact]
+    public void An_admin_command_links_older_batches_to_this_account()
+    {
+        var id = TweakEngine.NewBatchId(TimeProvider.System);
+        // As versions before game sessions wrote it: the account by name only.
+        Journal.CreateBatch(new JournalBatch { Id = id, CreatedAt = DateTimeOffset.UtcNow, Machine = Environment.MachineName, User = Environment.UserName });
+
+        Assert.Equal(0, Run("history").Code);
+
+        using var identity = WindowsIdentity.GetCurrent();
+        Assert.Equal(identity.User!.Value, Journal.Load(id)!.UserSid);
+        AssertNoChangeLog();
+    }
+
+    [Fact]
+    public void An_admin_command_says_how_to_undo_what_a_game_session_left_on()
+    {
+        TestSessions.Open(_db.Database, "s1");
+
+        var (_, _, error) = Run("history");
+        Assert.Contains("sc start Zeroframe", error);
+
+        // A running service undoes it by itself.
+        _platform.Services.State[SessionLeftovers.ServiceName] = new ServiceState(ServiceStart.Automatic, Running: true);
+        Assert.Equal("", Run("history").Error);
+        AssertNoChangeLog();
+    }
+
+    private const string EdgePick = "apps.package.Microsoft.MicrosoftEdge.Stable";
+
+    /// <summary>The notes for what an earlier version saved for Edge: a pick of its package and the catalog's block of its reinstall.</summary>
+    private static readonly string[] EdgeNotes =
+    [
+        $"Note:       Skipped \"{EdgePick}\": Zeroframe doesn't remove Microsoft.MicrosoftEdge.Stable. Widgets and web apps need it.",
+        "Note:       Skipped \"apps.edge\": this version has no tweak with that id.",
+    ];
+
+    /// <summary>Each note for what an earlier version saved for Edge is printed, once.</summary>
+    private static void AssertEdgeNotedOnce(string output) =>
+        Assert.All(EdgeNotes, note => Assert.Single(output.Split('\n'), line => line.Trim() == note));
+
+    /// <summary>
+    /// Edge on the fake as Windows lists it, Developer-signed and removable, and a profile file that holds what an earlier
+    /// version saved for it, with OneDrive's removal.
+    /// </summary>
+    private string EdgeProfile()
+    {
+        _platform.Appx.Installed.Add(FakeAppx.Package("Microsoft.MicrosoftEdge.Stable", displayName: "Microsoft Edge"));
+        return Profile(EdgePick, "apps.edge", "apps.onedrive");
+    }
+
+    private bool EdgeInstalled => _platform.Appx.Installed.Any(p => p.Name == "Microsoft.MicrosoftEdge.Stable");
+
+    [Fact]
+    public void Planning_or_applying_a_profile_with_Edge_notes_it_and_leaves_Edge_installed()
+    {
+        var profile = EdgeProfile();
+
+        var plan = Run("plan", "--profile", profile);
+        var applied = Run("apply", "--profile", profile, "--yes", "--no-restore-point");
+
+        Assert.Equal((0, 0), (plan.Code, applied.Code));
+        AssertEdgeNotedOnce(plan.Out);
+        Assert.DoesNotContain("Remove app Microsoft.MicrosoftEdge", plan.Out);
+        AssertEdgeNotedOnce(applied.Out);
+        Assert.True(EdgeInstalled);
+    }
+
+    private Selection? SavedSelection => new SettingsStore(_db.Database).Get<Selection>(SettingsStore.SelectionKey);
+
+    /// <summary>A selection saved as an earlier version saved it, with a pick of Edge and the block of its reinstall.</summary>
+    private void SaveEdgeSelection()
+    {
+        _platform.Appx.Installed.Add(FakeAppx.Package("Microsoft.MicrosoftEdge.Stable", displayName: "Microsoft Edge"));
+        new SettingsStore(_db.Database).Set(SettingsStore.SelectionKey, new Selection { Profiles = [], Include = [EdgePick, "apps.edge", "apps.onedrive"] });
+    }
+
+    /// <summary>The selection keeps OneDrive's removal, and neither of the ids an earlier version saved for Edge.</summary>
+    private static void AssertWithoutEdge(Selection? selection)
+    {
+        Assert.NotNull(selection);
+        Assert.Contains("apps.onedrive", selection.Include);
+        Assert.DoesNotContain(selection.Include.Concat(selection.Exclude), id => id is EdgePick or "apps.edge");
+    }
+
+    [Fact]
+    public void Applying_a_profile_with_Edge_saves_the_selection_without_Edge()
+    {
+        var applied = Run("apply", "--profile", EdgeProfile(), "--yes", "--no-restore-point");
+
+        Assert.Equal(0, applied.Code);
+        AssertEdgeNotedOnce(applied.Out);
+        AssertWithoutEdge(SavedSelection);
+    }
+
+    [Fact]
+    public void Exporting_a_selection_saved_with_Edge_notes_it_and_writes_the_file_without_Edge()
+    {
+        SaveEdgeSelection();
+        var file = _folder.Track("exported.json");
+
+        var exported = Run("export-profile", file, "--yes");
+
+        Assert.Equal(0, exported.Code);
+        AssertEdgeNotedOnce(exported.Out);
+        AssertWithoutEdge(Commands.ReadProfile(file));
+    }
+
+    /// <summary>
+    /// The CLI's other saves go through SelectionEditor.Modify, which drops them: the notes come from the selection as it
+    /// was saved, before the edit.
+    /// </summary>
+    [Theory]
+    [InlineData("setup", "--include", "apps.camera", "--yes", "--no-restore-point")]
+    [InlineData("setup", "--exclude", "apps.camera", "--yes", "--no-restore-point")]
+    [InlineData("select", "--include", "apps.camera")]
+    [InlineData("select", "--exclude", "apps.camera")]
+    [InlineData("select", "--profiles", "debloat")]
+    public void Saving_an_edit_of_a_selection_saved_with_Edge_notes_Edge_and_drops_it(params string[] command)
+    {
+        SaveEdgeSelection();
+
+        var saved = Run(command);
+
+        Assert.Equal(0, saved.Code);
+        AssertEdgeNotedOnce(saved.Out);
+        AssertWithoutEdge(SavedSelection);
+        // And the edit itself was saved.
+        var edited = SavedSelection!;
+        Assert.Contains(command[2], command[1] switch { "--include" => edited.Include, "--exclude" => edited.Exclude, _ => edited.Profiles });
+        Assert.True(EdgeInstalled);
+    }
+
+    /// <summary>A reset writes the default over the saved selection, so the notes come from that before it goes.</summary>
+    [Theory]
+    [InlineData("select", "--reset")]
+    [InlineData("select", "--reset", "--include", "apps.camera")]
+    public void Resetting_a_selection_saved_with_Edge_notes_Edge_first(params string[] command)
+    {
+        SaveEdgeSelection();
+
+        var reset = Run(command);
+
+        Assert.Equal(0, reset.Code);
+        AssertEdgeNotedOnce(reset.Out);
+        Assert.DoesNotContain(SavedSelection!.Include, id => id is EdgePick or "apps.edge" or "apps.onedrive");
+    }
+
+    /// <summary>
+    /// A profile file applied replaces the saved selection: its notes come first, each once when the file names the same ids.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Applying_a_profile_over_a_selection_saved_with_Edge_notes_Edge_once(bool fileHasEdge)
+    {
+        SaveEdgeSelection();
+        var profile = fileHasEdge ? Profile(EdgePick, "apps.edge", "apps.camera") : Profile("apps.camera");
+
+        var applied = Run("apply", "--profile", profile, "--yes", "--no-restore-point");
+
+        Assert.Equal(0, applied.Code);
+        AssertEdgeNotedOnce(applied.Out);
+        Assert.Equal(["apps.camera"], SavedSelection!.Include);
+    }
+
+    [Fact]
+    public void Showing_a_selection_saved_with_Edge_notes_Edge_and_saves_nothing()
+    {
+        SaveEdgeSelection();
+
+        var shown = Run("select");
+
+        Assert.Equal(0, shown.Code);
+        AssertEdgeNotedOnce(shown.Out);
+        // Nothing changed, so nothing was saved, and the notes show again next time.
+        Assert.Contains(EdgePick, SavedSelection!.Include);
+    }
+}

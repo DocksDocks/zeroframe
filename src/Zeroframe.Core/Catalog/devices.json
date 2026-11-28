@@ -1,0 +1,15 @@
+// E. Devices and interrupts. Most drivers already turn MSI on; zeroframe drivers shows each device's interrupt.
+[
+  {
+    "id": "devices.msi-mode", "category": "devices", "title": "Message-signaled interrupts on", "description": "MSI where drivers never chose",
+    "evidence": "situational", "tier": "moderate", "requiresReboot": true, "profiles": ["competitive"],
+    "evidenceNote": "Sets MSISupported=1 on display, network, audio and USB controllers that support MSI but whose driver never set it; drivers that turn it off on purpose, storage and bridges are left alone. Measured gains are in interrupt handling only, mostly where devices share a line; no frame-time or input-latency gain has been shown.",
+    "undoNote": "Removes the MSISupported=1 it wrote, also after a driver update or on an unplugged device, and the keys Zeroframe created. A value someone changed, or a 1 a driver installed later wrote itself, stays. Takes effect after a restart.",
+    "sources": [
+      { "label": "Microsoft: Enabling message-signaled interrupts in the registry", "url": "https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/enabling-message-signaled-interrupts-in-the-registry" },
+      { "label": "Microsoft: Introduction to message-signaled interrupts", "url": "https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/introduction-to-message-signaled-interrupts" },
+      { "label": "RigPolice: MSI mode measured (ISR, DPC and frame times)", "url": "https://rigpolice.com/system/articles/enable-msi-mode/" }
+    ],
+    "operations": [{ "kind": "msiMode" }]
+  }
+]

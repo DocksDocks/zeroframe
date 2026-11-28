@@ -1,0 +1,35 @@
+// B. Vanguard / security baseline. Path B: Memory Integrity on.
+[
+  {
+    "id": "security.memory-integrity", "category": "security", "title": "Memory integrity on", "description": "Vanguard-ready core isolation",
+    "evidence": "recommended", "tier": "safe", "vanguard": "required", "profiles": ["competitive"], "requiresReboot": true,
+    "evidenceNote": "VBS can run without HVCI; enabling HVCI adds kernel code integrity protection. Incompatible drivers block it; Windows Security lists them after the restart.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set. Takes effect after a restart.",
+    "sources": [
+      { "label": "Microsoft: Enable memory integrity", "url": "https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity" },
+      { "label": "Riot: VAN RESTRICTION", "url": "https://support.riotgames.com/en-us/riot/penalties/error-van-restriction" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SYSTEM\\CurrentControlSet\\Control\\DeviceGuard", "name": "EnableVirtualizationBasedSecurity", "value": 1 },
+      { "kind": "registryFlags", "hive": "HKLM", "path": "SYSTEM\\CurrentControlSet\\Control\\DeviceGuard", "name": "RequirePlatformSecurityFeatures", "set": 1, "createWhenMissing": true },
+      { "kind": "registry", "hive": "HKLM", "path": "SYSTEM\\CurrentControlSet\\Control\\DeviceGuard", "name": "Locked", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity", "name": "Enabled", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity", "name": "Locked", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity", "name": "WasEnabledBy", "value": 2 }
+    ]
+  },
+  {
+    "id": "security.unused-virtualization", "category": "security", "title": "Remove virtual machine features", "description": "Hyper-V, Sandbox, VM Platform",
+    "evidence": "situational", "tier": "moderate", "profiles": ["competitive"], "requiresReboot": true,
+    "askInSetup": true, "loses": "WSL 2, Android apps, Sandbox and Hyper-V",
+    "evidenceNote": "Opt-in removal disables WSL 2, Windows Sandbox and Hyper-V. Zeroframe does not check whether VM features are used by this or other accounts. Memory integrity keeps working; WSL 2 and Android apps need VM Platform.",
+    "undoNote": "Turns each feature back on if it was on. Takes effect after a restart.",
+    "sources": [{ "label": "Microsoft: Enable memory integrity", "url": "https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity" }],
+    "operations": [
+      { "kind": "optionalFeature", "name": "Microsoft-Hyper-V-All", "enabled": false },
+      { "kind": "optionalFeature", "name": "Containers-DisposableClientVM", "enabled": false },
+      { "kind": "optionalFeature", "name": "VirtualMachinePlatform", "enabled": false },
+      { "kind": "optionalFeature", "name": "HypervisorPlatform", "enabled": false }
+    ]
+  }
+]

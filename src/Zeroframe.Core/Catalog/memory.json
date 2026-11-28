@@ -1,0 +1,19 @@
+// G. Memory and storage. The pagefile stays system-managed.
+[
+  {
+    "id": "memory.compression-off", "category": "memory", "title": "Memory compression off", "description": "Less CPU when RAM is full",
+    "evidence": "situational", "tier": "moderate", "profiles": ["competitive"], "requiresReboot": true,
+    "evidenceNote": "Compression trades CPU for RAM. With 16 GB it kicks in under load; turning it off avoids that CPU cost but pages to disk sooner.",
+    "undoNote": "Turns memory compression back on if it was on. Takes effect after a restart.",
+    "sources": [{ "label": "Microsoft: Disable-MMAgent", "url": "https://learn.microsoft.com/en-us/powershell/module/mmagent/disable-mmagent" }],
+    "operations": [{ "kind": "memoryAgent", "memoryCompression": false }]
+  },
+  {
+    "id": "memory.sysmain-off", "category": "memory", "title": "SysMain service off", "description": "No prefetch on NVMe",
+    "evidence": "situational", "tier": "moderate", "profiles": ["competitive"],
+    "evidenceNote": "SysMain preloads apps into RAM; on NVMe-only systems the benefit is small and it causes background disk and CPU activity.",
+    "undoNote": "Restores the service's previous start type and starts it again if it was running.",
+    "sources": [{ "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }],
+    "operations": [{ "kind": "service", "name": "SysMain", "start": "disabled", "stop": true }]
+  }
+]

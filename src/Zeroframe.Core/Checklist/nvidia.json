@@ -1,0 +1,44 @@
+[
+  {
+    "id": "nvidia.overlay",
+    "section": "nvidia",
+    "appliesWhen": ["gpu.nvidia"],
+    "title": "Review the running NVIDIA overlay",
+    "why": "Windows can see the overlay running, but it does not report Instant Replay or all overlay preferences.",
+    "steps": [
+      "If you don't use the overlay, open the NVIDIA App and turn off NVIDIA Overlay in Settings."
+    ],
+    "sources": [
+      { "label": "NVIDIA: NVIDIA App overview", "url": "https://www.nvidia.com/en-us/software/nvidia-app/" }
+    ],
+    "optional": true
+  },
+  {
+    "id": "nvidia.gsync",
+    "section": "nvidia",
+    "appliesWhen": ["gpu.nvidia"],
+    "title": "Check NVIDIA variable refresh",
+    "why": "NVIDIA reports whether G-SYNC was requested for this display and whether its connection can use it. That does not say which display or mode VALORANT uses.",
+    "steps": [
+      "If G-SYNC is requested but unavailable, check the named monitor's manual for supported connections and its Adaptive-Sync option."
+    ],
+    "sources": [
+      { "label": "NVIDIA: System latency optimization guide", "url": "https://www.nvidia.com/en-us/geforce/guides/system-latency-optimization-guide/" },
+      { "label": "NVIDIA: G-SYNC Compatible with driver 417.71", "url": "https://www.nvidia.com/en-us/geforce/news/geforce-rtx-2060-g-sync-compatible-game-ready-driver/" }
+    ]
+  },
+  {
+    "id": "nvidia.scaling",
+    "section": "nvidia",
+    "appliesWhen": ["gpu.nvidia"],
+    "title": "Check the desktop resolution",
+    "why": "Windows reports the current desktop size and the monitor's preferred mode. This comparison does not report the driver scaling mode or the resolution the game uses.",
+    "steps": [
+      "In Settings > System > Display, select the monitor named in the result. If the difference is not intentional, review Display resolution."
+    ],
+    "sources": [
+      { "label": "Microsoft: Change your screen resolution and layout", "url": "https://support.microsoft.com/en-us/windows/hardware/display-graphics/change-your-screen-resolution-and-layout-in-windows" }
+    ],
+    "optional": true
+  }
+]

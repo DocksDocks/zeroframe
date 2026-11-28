@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The UI's RPC host without WPF or WebView2, so it runs in tests: Zeroframe.App only adds the window. -->
+
+  <ItemGroup>
+    <ProjectReference Include="..\Zeroframe.Core\Zeroframe.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Zeroframe.Core.Tests" />
+  </ItemGroup>
+
+</Project>

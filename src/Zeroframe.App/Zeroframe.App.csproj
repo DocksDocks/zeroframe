@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The desktop window: WPF + WebView2 around the React UI in ui/, over Zeroframe.Host's dispatcher. The assembly stays
+    Zeroframe.App: the CLI is zeroframe.exe, and Windows file names ignore case, so both can't be Zeroframe.exe in one folder.
+  -->
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>Zeroframe.App</RootNamespace>
+    <!-- Only the x64 WebView2Loader.dll is copied. -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Release asks for admin; Debug runs as the invoker, so changes refuse with needsAdmin. Rebuild after editing one. -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationManifest Condition="'$(Configuration)' == 'Debug'">app.debug.manifest</ApplicationManifest>
+    <!-- Also the window's: WPF falls back to the exe's icon for the title bar, taskbar and Alt+Tab. -->
+    <ApplicationIcon>..\..\assets\zeroframe.ico</ApplicationIcon>
+    <!--
+      scripts/publish.ps1 bundles it into one exe; set here too, so builds warn about this project's code that breaks in one.
+      Native libraries (WPF's and WebView2Loader.dll) stay next to the exe: extracting them would put DLLs the elevated
+      app loads in %TEMP%, which the same user's unelevated programs can write to.
+    -->
+    <PublishSingleFile>true</PublishSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Zeroframe.Host\Zeroframe.Host.csproj" />
+  </ItemGroup>
+
+  <!-- Release serves the built UI from a "ui" folder next to the exe; Debug loads the Vite dev server or the repository's ui/dist (UiSource). -->
+  <ItemGroup Condition="'$(Configuration)' == 'Release'">
+    <Content Include="..\..\ui\dist\**\*" LinkBase="ui" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
+  <!-- The glob above is read before any target runs, so the UI has to be built first. -->
+  <Target Name="RequireBuiltUi" BeforeTargets="BeforeBuild"
+          Condition="'$(Configuration)' == 'Release' And !Exists('$(MSBuildThisFileDirectory)..\..\ui\dist\index.html')">
+    <Error Text="Build the UI first: bun run --cwd ui build" />
+  </Target>
+
+</Project>

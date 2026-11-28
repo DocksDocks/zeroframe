@@ -1,0 +1,20 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>zeroframe</AssemblyName>
+    <RootNamespace>Zeroframe.Cli</RootNamespace>
+    <ApplicationIcon>..\..\assets\zeroframe.ico</ApplicationIcon>
+    <!-- scripts/publish.ps1 bundles it into one exe; set here too, so builds warn about this project's code that breaks in one. -->
+    <PublishSingleFile>true</PublishSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Zeroframe.Core\Zeroframe.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Zeroframe.Core.Tests" />
+  </ItemGroup>
+
+</Project>

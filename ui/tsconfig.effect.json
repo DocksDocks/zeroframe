@@ -1,0 +1,40 @@
+{
+  "$schema": "./node_modules/@effect/tsgo/schema.json",
+  "extends": "./tsconfig.test.json",
+  "compilerOptions": {
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "ignoreEffectErrorsInTscExitCode": false,
+        "ignoreEffectWarningsInTscExitCode": false,
+        "ignoreEffectSuggestionsInTscExitCode": true,
+        "includeSuggestionsInTsc": true,
+        "diagnosticSeverity": {
+          "outdatedApi": "error",
+          "runEffectInsideEffect": "error",
+          "globalErrorInEffectFailure": "error",
+          "anyUnknownInErrorContext": "warning",
+          "strictEffectProvide": "warning",
+          "tryCatchInEffectGen": "warning",
+          "leakingRequirements": "warning",
+          "globalDateInEffect": "warning",
+          "globalConsoleInEffect": "warning",
+          "globalFetchInEffect": "warning",
+          "globalRandomInEffect": "warning",
+          "globalTimersInEffect": "warning",
+          "globalJsonInEffect": "warning"
+        },
+        "allowedUnstableApis": ["@effect/vitest"]
+      }
+    ]
+  },
+  "files": [
+    "test/dom-harness.tsx",
+    "test/tweak-details.test.tsx",
+    "test/rpc.test.tsx",
+    "test/history.test.tsx",
+    "test/optimize.test.tsx",
+    "test/apply-flow-phases.test.ts"
+  ],
+  "include": []
+}

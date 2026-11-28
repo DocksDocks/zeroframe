@@ -1,0 +1,30 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- SQLite: Microsoft's ADO.NET provider over Windows' built-in winsqlite3.dll (no bundled native library). -->
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.14" />
+    <PackageReference Include="SQLitePCLRaw.provider.winsqlite3" Version="2.1.11" />
+    <PackageReference Include="System.Management" Version="10.0.14" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.14" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Catalog\*.json" LogicalName="Zeroframe.Catalog.%(Filename).json" />
+    <!-- A game module's tweaks join the catalog as Zeroframe.Catalog.<id>.tweaks.json. -->
+    <EmbeddedResource Include="Games\**\*.tweaks.json" LogicalName="Zeroframe.Catalog.%(Filename).json" />
+    <EmbeddedResource Include="Checklist\*.json" LogicalName="Zeroframe.Checklist.%(Filename).json" />
+    <!-- A game module's rows join the checklist as Zeroframe.Checklist.<id>.checklist.json. -->
+    <EmbeddedResource Include="Games\**\*.checklist.json" LogicalName="Zeroframe.Checklist.%(Filename).json" />
+    <EmbeddedResource Include="Checklist\Firmware\*.json" LogicalName="Zeroframe.Firmware.%(Filename).json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Zeroframe.Core.Tests" />
+    <InternalsVisibleTo Include="Zeroframe.ChangeLogProbe" />
+  </ItemGroup>
+
+</Project>

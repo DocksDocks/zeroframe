@@ -1,0 +1,460 @@
+// A1. Preinstalled apps. Names come from Win11Debloat's Config/Apps.json; the keep list lives in Guardrails.cs.
+[
+  {
+    "id": "apps.copilot", "category": "apps", "title": "Remove Copilot app", "description": "Standalone Copilot chat app",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json (Microsoft.Copilot, before Copilot moved to WinGet)", "url": "https://github.com/Raphire/Win11Debloat/blob/71e3f2e44d9bba999dfc939b5344ee0725992363/Config/Apps.json#L81-L87" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.Copilot" }]
+  },
+  {
+    "id": "apps.m365-copilot", "category": "apps", "title": "Remove Microsoft 365 Copilot", "description": "Office hub with upsell ads",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L112-L117" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.MicrosoftOfficeHub" }]
+  },
+  {
+    "id": "apps.ai-hub", "category": "apps", "title": "Remove AI Hub", "description": "Store page for AI apps",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L76-L81" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.Windows.AIHub" }]
+  },
+  {
+    "id": "apps.bing", "category": "apps", "title": "Remove Bing apps", "description": "News, weather, finance and more",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled apps; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the apps if their files remain; otherwise reinstall them from Microsoft Store.",
+    "sources": [
+      { "label": "Win11Debloat Apps.json (Bing apps)", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L22-L69" },
+      { "label": "Win11Debloat Apps.json (Microsoft.BingSearch)", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L496-L501" }
+    ],
+    "operations": [
+      { "kind": "appxRemove", "name": "Microsoft.BingSearch" },
+      { "kind": "appxRemove", "name": "Microsoft.BingNews" },
+      { "kind": "appxRemove", "name": "Microsoft.BingWeather" },
+      { "kind": "appxRemove", "name": "Microsoft.BingFinance" },
+      { "kind": "appxRemove", "name": "Microsoft.BingSports" },
+      { "kind": "appxRemove", "name": "Microsoft.BingTravel" },
+      { "kind": "appxRemove", "name": "Microsoft.BingFoodAndDrink" },
+      { "kind": "appxRemove", "name": "Microsoft.BingHealthAndFitness" },
+      { "kind": "appxRemove", "name": "Microsoft.BingTranslator" }
+    ]
+  },
+  {
+    "id": "apps.widgets", "category": "apps", "title": "Remove Widgets", "description": "News board and its runtime",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Widgets keep a WebView process alive in the background; removal ends it.",
+    "undoNote": "Re-registers the packages if their files remain; otherwise reinstall Windows Web Experience Pack from Microsoft Store.",
+    "sources": [
+      { "label": "Win11Debloat Apps.json (Microsoft.StartExperiencesApp)", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L574-L579" },
+      { "label": "Win11Debloat Apps.json (Web Experience Pack, Widgets runtime)", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L682-L693" }
+    ],
+    "operations": [
+      { "kind": "appxRemove", "name": "MicrosoftWindows.Client.WebExperience" },
+      { "kind": "appxRemove", "name": "Microsoft.WidgetsPlatformRuntime" },
+      { "kind": "appxRemove", "name": "Microsoft.StartExperiencesApp" }
+    ]
+  },
+  {
+    "id": "apps.gamebar", "category": "apps", "title": "Remove Game Bar", "description": "Overlay, capture and widgets",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat", "competitive"],
+    "evidenceNote": "Removes the overlay and its background hooks. Game Mode is part of Windows and stays on.",
+    "undoNote": "Re-registers Game Bar if its files remain; otherwise reinstall Xbox Game Bar from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L640-L651" }],
+    "operations": [
+      { "kind": "appxRemove", "name": "Microsoft.XboxGamingOverlay" },
+      { "kind": "appxRemove", "name": "Microsoft.XboxGameOverlay" }
+    ]
+  },
+  {
+    "id": "apps.teams", "category": "apps", "title": "Remove Teams (personal)", "description": "Consumer Teams chat app",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L244-L255" }],
+    "operations": [
+      { "kind": "appxRemove", "name": "MSTeams" },
+      { "kind": "appxRemove", "name": "MicrosoftTeams" }
+    ]
+  },
+  {
+    "id": "apps.clipchamp", "category": "apps", "title": "Remove Clipchamp", "description": "Video editor",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L4-L9" }],
+    "operations": [{ "kind": "appxRemove", "name": "Clipchamp.Clipchamp" }]
+  },
+  {
+    "id": "apps.solitaire", "category": "apps", "title": "Remove Solitaire Collection", "description": "Ad-supported card games",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L124-L129" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.MicrosoftSolitaireCollection" }]
+  },
+  {
+    "id": "apps.sponsored-games", "category": "apps", "title": "Remove sponsored games", "description": "Candy Crush and similar",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Sponsored installs pushed through Start; removal frees storage and background tasks.",
+    "undoNote": "Reinstall them from Microsoft Store if wanted.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L382-L399" }],
+    "operations": [
+      { "kind": "appxRemove", "name": "king.com.CandyCrushSaga" },
+      { "kind": "appxRemove", "name": "king.com.CandyCrushSodaSaga" },
+      { "kind": "appxRemove", "name": "king.com.BubbleWitch3Saga" }
+    ]
+  },
+  {
+    "id": "apps.people", "category": "apps", "title": "Remove People", "description": "Legacy contacts app",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L550-L555" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.People" }]
+  },
+  {
+    "id": "apps.feedback-hub", "category": "apps", "title": "Remove Feedback Hub", "description": "Sends feedback to Microsoft",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L202-L207" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.WindowsFeedbackHub" }]
+  },
+  {
+    "id": "apps.maps", "category": "apps", "title": "Remove Maps", "description": "Offline maps app",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L208-L213" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.WindowsMaps" }]
+  },
+  {
+    "id": "apps.mixed-reality", "category": "apps", "title": "Remove Mixed Reality Portal", "description": "Retired VR headset setup",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L136-L141" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.MixedReality.Portal" }]
+  },
+  {
+    "id": "apps.power-automate", "category": "apps", "title": "Remove Power Automate", "description": "Desktop automation tool",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L172-L177" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.PowerAutomateDesktop" }]
+  },
+  {
+    "id": "apps.todo", "category": "apps", "title": "Remove Microsoft To Do", "description": "Task list app",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L184-L189" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.Todos" }]
+  },
+  {
+    "id": "apps.family", "category": "apps", "title": "Remove Family Safety", "description": "Parental controls app",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L232-L237" }],
+    "operations": [{ "kind": "appxRemove", "name": "MicrosoftCorporationII.MicrosoftFamily" }]
+  },
+  {
+    "id": "apps.dev-home", "category": "apps", "title": "Remove Dev Home", "description": "Retired developer dashboard",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L190-L195" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.Windows.DevHome" }]
+  },
+  {
+    "id": "apps.cortana", "category": "apps", "title": "Remove Cortana", "description": "Retired voice assistant",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L16-L21" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.549981C3F5F10" }]
+  },
+  {
+    "id": "apps.tips", "category": "apps", "title": "Remove Tips", "description": "Windows tips and promos",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L88-L93" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.Getstarted" }]
+  },
+  {
+    "id": "apps.legacy-3d", "category": "apps", "title": "Remove 3D apps", "description": "3D Builder, Viewer, Print 3D",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Retired apps that older images still carry.",
+    "undoNote": "Re-registers the apps if their files remain.",
+    "sources": [
+      { "label": "Win11Debloat Apps.json (Microsoft.3DBuilder)", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L10-L15" },
+      { "label": "Win11Debloat Apps.json (Microsoft.Microsoft3DViewer)", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L100-L105" },
+      { "label": "Win11Debloat Apps.json (Microsoft.Print3D)", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L166-L171" }
+    ],
+    "operations": [
+      { "kind": "appxRemove", "name": "Microsoft.3DBuilder" },
+      { "kind": "appxRemove", "name": "Microsoft.Microsoft3DViewer" },
+      { "kind": "appxRemove", "name": "Microsoft.Print3D" }
+    ]
+  },
+  {
+    "id": "apps.legacy-extras", "category": "apps", "title": "Remove legacy extras", "description": "Skype, Sway, Journal and others",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Retired or niche apps that older images still carry.",
+    "undoNote": "Re-registers the apps if their files remain; otherwise reinstall them from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L94-L225" }],
+    "operations": [
+      { "kind": "appxRemove", "name": "Microsoft.Messaging" },
+      { "kind": "appxRemove", "name": "Microsoft.OneConnect" },
+      { "kind": "appxRemove", "name": "Microsoft.SkypeApp" },
+      { "kind": "appxRemove", "name": "Microsoft.Office.Sway" },
+      { "kind": "appxRemove", "name": "Microsoft.MicrosoftPowerBIForWindows" },
+      { "kind": "appxRemove", "name": "Microsoft.NetworkSpeedTest" },
+      { "kind": "appxRemove", "name": "Microsoft.MicrosoftJournal" },
+      { "kind": "appxRemove", "name": "Microsoft.XboxApp" }
+    ]
+  },
+  {
+    "id": "apps.movies-tv", "category": "apps", "title": "Remove Movies & TV", "description": "Retired video store app",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L226-L231" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.ZuneVideo" }]
+  },
+  {
+    "id": "apps.pc-manager", "category": "apps", "title": "Remove PC Manager", "description": "Microsoft cleanup utility",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Preinstalled app; removal frees Start, storage and background tasks.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L82-L87" }],
+    "operations": [
+      { "kind": "appxRemove", "name": "Microsoft.PCManager" },
+      { "kind": "appxRemove", "name": "Microsoft.MicrosoftPCManager" }
+    ]
+  },
+
+  // Optional: useful to some people, off by default.
+  {
+    "id": "apps.phone-link", "category": "apps", "title": "Remove Phone Link", "description": "Phone sync and cross-device",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Your phone's texts, calls and photos", "suggestRemove": true,
+    "evidenceNote": "Only worth removing if you never connect a phone.",
+    "undoNote": "Re-registers the apps if their files remain; otherwise reinstall Phone Link from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L664-L681" }],
+    "operations": [
+      { "kind": "appxRemove", "name": "Microsoft.YourPhone" },
+      { "kind": "appxRemove", "name": "MicrosoftWindows.CrossDevice" }
+    ]
+  },
+  {
+    "id": "apps.outlook", "category": "apps", "title": "Remove new Outlook", "description": "Web-based mail app",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "The new Outlook mail app", "suggestRemove": true,
+    "evidenceNote": "Only worth removing if you use another mail client.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L538-L543" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.OutlookForWindows" }]
+  },
+  {
+    "id": "apps.mail-calendar", "category": "apps", "title": "Remove Mail and Calendar", "description": "Retired mail app",
+    "evidence": "recommended", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Mail and events kept only on this PC",
+    "evidenceNote": "Support ended on December 31, 2024: it can no longer send or receive mail, and new Outlook replaces it. Microsoft says mail, events and contacts kept on this PC stay exportable, which needs the app: removing it deletes them for every account.",
+    "undoNote": "Re-registers the app if its files remain.",
+    "sources": [
+      { "label": "Microsoft Support: The future of Mail, Calendar and People", "url": "https://support.microsoft.com/en-us/office/outlook-for-windows-the-future-of-mail-calendar-and-people-on-windows-11-715fc27c-e0f4-4652-9174-47faa751b199" },
+      { "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L610-L615" }
+    ],
+    "operations": [{ "kind": "appxRemove", "name": "microsoft.windowscommunicationsapps" }]
+  },
+  {
+    "id": "apps.sticky-notes", "category": "apps", "title": "Remove Sticky Notes", "description": "Desktop notes app",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Sticky notes on the desktop",
+    "evidenceNote": "Only worth removing if you don't use it.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L130-L135" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.MicrosoftStickyNotes" }]
+  },
+  {
+    "id": "apps.media-player", "category": "apps", "title": "Remove Media Player", "description": "Music and video player",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "The music and video player",
+    "evidenceNote": "Only worth removing if you use another player.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L670-L675" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.ZuneMusic" }]
+  },
+  {
+    "id": "apps.quick-assist", "category": "apps", "title": "Remove Quick Assist", "description": "Remote help tool",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Remote help through Quick Assist",
+    "evidenceNote": "Scammers abuse it for remote access; remove it if nobody helps you remotely.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L238-L243" }],
+    "operations": [{ "kind": "appxRemove", "name": "MicrosoftCorporationII.QuickAssist" }]
+  },
+  {
+    "id": "apps.photos", "category": "apps", "title": "Remove Photos", "description": "Image viewer and editor",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "The built-in photo viewer",
+    "evidenceNote": "Only worth removing if you set another default image viewer.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L592-L597" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.Windows.Photos" }]
+  },
+  {
+    "id": "apps.snipping-tool", "category": "apps", "title": "Remove Snipping Tool", "description": "Screenshot tool",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Win+Shift+S screenshots",
+    "evidenceNote": "Win+Shift+S stops working without it.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L568-L573" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.ScreenSketch" }]
+  },
+  {
+    "id": "apps.camera", "category": "apps", "title": "Remove Camera", "description": "Webcam app",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "The webcam app",
+    "evidenceNote": "Only worth removing on a PC without a webcam.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L604-L609" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.WindowsCamera" }]
+  },
+  {
+    "id": "apps.paint", "category": "apps", "title": "Remove Paint", "description": "Image editor",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Paint",
+    "evidenceNote": "Only worth removing if you never use it.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L544-L549" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.Paint" }]
+  },
+  {
+    "id": "apps.clock", "category": "apps", "title": "Remove Clock", "description": "Alarms, timers and focus",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Alarms, timers and focus sessions",
+    "evidenceNote": "Only worth removing if you never use alarms or timers.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L196-L201" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.WindowsAlarms" }]
+  },
+  {
+    "id": "apps.sound-recorder", "category": "apps", "title": "Remove Sound Recorder", "description": "Audio recording app",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "The audio recorder",
+    "evidenceNote": "Only worth removing if you never record audio.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L214-L219" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.WindowsSoundRecorder" }]
+  },
+  {
+    "id": "apps.onenote-legacy", "category": "apps", "title": "Remove OneNote (UWP)", "description": "Legacy OneNote app",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Notes that never synced",
+    "evidenceNote": "Read-only since support ended on October 14, 2025; OneNote on Windows replaces it. Removing it deletes notes that never synced, for every account on this PC.",
+    "undoNote": "Re-registers the app if its files remain.",
+    "sources": [
+      { "label": "Microsoft Support: Moving to OneNote on Windows", "url": "https://support.microsoft.com/en-us/office/moving-to-onenote-on-windows-4ba7b498-aafc-44b1-8326-a582a6c71196" },
+      { "label": "Microsoft: OneNote for Windows 10 migration guidance", "url": "https://learn.microsoft.com/en-us/microsoft-365-apps/deploy/onenote-for-windows-10-migration-guide" },
+      { "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L148-L153" }
+    ],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.Office.OneNote" }]
+  },
+
+  {
+    "id": "apps.xbox-app", "category": "apps", "title": "Remove Xbox app", "description": "Xbox app and Gaming Services",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "PC Game Pass and Xbox PC games",
+    "evidenceNote": "PC Game Pass and Xbox PC games need both; Steam, Riot and Epic games don't.",
+    "undoNote": "Re-registers the apps if their files remain; otherwise reinstall Xbox from Microsoft Store, which brings Gaming Services back.",
+    "sources": [
+      { "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L508-L513" },
+      { "label": "Xbox Support: Gaming Services troubleshooting", "url": "https://support.xbox.com/en-US/help/games-apps/troubleshooting/gaming-services-troubleshooting" }
+    ],
+    "operations": [
+      { "kind": "appxRemove", "name": "Microsoft.GamingApp" },
+      { "kind": "appxRemove", "name": "Microsoft.GamingServices" }
+    ]
+  },
+  {
+    "id": "apps.xbox-components", "category": "apps", "title": "Remove Xbox sign-in parts", "description": "Breaks Xbox sign-in in games",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Xbox sign-in in games", "suggestRemove": true,
+    "evidenceNote": "Games with Xbox sign-in (Minecraft, Forza, Halo, Sea of Thieves) use these, even on Steam. They run nothing in the background.",
+    "undoNote": "Re-registers the apps if their files remain; otherwise reinstall them from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L634-L663" }],
+    "operations": [
+      { "kind": "appxRemove", "name": "Microsoft.XboxIdentityProvider" },
+      { "kind": "appxRemove", "name": "Microsoft.Xbox.TCUI" },
+      { "kind": "appxRemove", "name": "Microsoft.XboxSpeechToTextOverlay" }
+    ]
+  },
+  {
+    "id": "apps.onedrive", "category": "apps", "title": "Turn off OneDrive", "description": "No sync, no Explorer entry",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "OneDrive sync",
+    "evidenceNote": "The policy stops OneDrive syncing and hides it in Explorer and file pickers. Back up OneDrive-only files first.",
+    "undoNote": "Removes the policy and re-registers the shell package if its files remain; reinstall OneDrive with winget if needed.",
+    "sources": [{ "label": "Microsoft: Manage connections from Windows components (OneDrive)", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\OneDrive", "name": "DisableFileSyncNGSC", "value": 1 },
+      { "kind": "appxRemove", "name": "Microsoft.OneDriveSync" }
+    ]
+  },
+  {
+    // Listed after Turn off OneDrive, so a run with both sets the policy first, but it doesn't need it: setup asks about
+    // each, and keeping sync while removing the app (or the reverse) is the user's call.
+    "id": "apps.onedrive-app", "category": "apps", "title": "Remove OneDrive app", "description": "Desktop app, for this account",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"], "dependsOn": ["apps.onedrive-new-users"],
+    "askInSetup": true, "loses": "The OneDrive desktop app",
+    "evidenceNote": "Runs the uninstaller Windows ships (OneDriveSetup.exe /uninstall), as Microsoft's VDI guide does. Refused while a OneDrive account is signed in: unlink this PC in OneDrive first. A copy installed for all users is left alone.",
+    "undoNote": "Windows' OneDrive setup installs it again at your next sign-in. If Windows no longer has that setup, reinstall OneDrive from Microsoft.",
+    "sources": [
+      { "label": "Microsoft: Optimizing Windows 10, version 1909, for VDI (Remove OneDrive components)", "url": "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds_vdi-recommendations-1909#remove-onedrive-components" },
+      { "label": "Microsoft: Can't open OneDrive on images using Sysprep", "url": "https://learn.microsoft.com/en-us/troubleshoot/sharepoint/lists-and-libraries/cannot-open-onedrive-on-images-using-sysprep" },
+      { "label": "Microsoft: Install the sync app per-machine", "url": "https://learn.microsoft.com/en-us/sharepoint/per-machine-installation" },
+      { "label": "Sophia Script OneDrive -Uninstall", "url": "https://github.com/farag2/Sophia-Script-for-Windows/blob/3038a6086edcff2a50da0ee395578a5751e1ea28/src/Sophia_Script_for_Windows_11/Module/Sophia.psm1#L3949-L3982" }
+    ],
+    "operations": [{ "kind": "oneDriveUninstall" }]
+  },
+  {
+    "id": "apps.onedrive-new-users", "category": "apps", "title": "No OneDrive for new accounts", "description": "New accounts skip OneDrive setup",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "evidenceNote": "Microsoft's VDI guide deletes this automatic start item from the Default user's profile, which each new account copies, so a new account's first sign-in doesn't set OneDrive up. Accounts that exist already keep theirs.",
+    "undoNote": "Puts the entry back in the Default user's profile as it was.",
+    "sources": [
+      { "label": "Microsoft: Optimizing Windows 10, version 1909, for VDI (Remove OneDrive components)", "url": "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds_vdi-recommendations-1909#remove-onedrive-components" },
+      { "label": "Microsoft: Run and RunOnce registry keys", "url": "https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "DefaultUser", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Run", "name": "OneDriveSetup", "delete": true }
+    ]
+  },
+  {
+    "id": "apps.edge-shortcut", "category": "apps", "title": "No Edge desktop shortcut", "description": "Edge installs skip the shortcut",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Edge Update policy read when Edge is installed or reinstalled; unlike the install block it isn't limited to domain-joined PCs. It leaves an installed Edge, existing shortcuts and WebView2 alone.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: Edge Update policies (CreateDesktopShortcutDefault)", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-update-policies#createdesktopshortcutdefault" },
+      { "label": "Microsoft: Edge Update policies (CreateDesktopShortcut)", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-update-policies#createdesktopshortcut" },
+      { "label": "Sophia Script PreventEdgeShortcutCreation", "url": "https://github.com/farag2/Sophia-Script-for-Windows/blob/3038a6086edcff2a50da0ee395578a5751e1ea28/src/Sophia_Script_for_Windows_11/Module/Sophia.psm1#L7219-L7323" },
+      { "label": "winutil tweaks.json (WPFTweaksEdgeDebloat)", "url": "https://github.com/ChrisTitusTech/winutil/blob/2f0bdc8fca52e1ebe31a8d98216428061d3f8956/config/tweaks.json#L316-L328" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\EdgeUpdate", "name": "CreateDesktopShortcutDefault", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\EdgeUpdate", "name": "CreateDesktopShortcut{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}", "value": 0 }
+    ]
+  }
+]

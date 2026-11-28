@@ -1,0 +1,14 @@
+# Text files are LF in the repository and in every checkout, whatever core.autocrlf says: bun fmt writes lf (the
+# endOfLine in ui/.prettierrc), and the UI contract test compares ui/src/bridge/contract.ts with the generated text
+# byte for byte.
+* text=auto eol=lf
+
+# Never converted or diffed as text.
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.woff binary
+*.woff2 binary

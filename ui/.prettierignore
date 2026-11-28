@@ -1,0 +1,11 @@
+node_modules/
+coverage/
+.pnpm-store/
+pnpm-lock.yaml
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+# Written by Zeroframe.Host's TypeScriptContract; HostTests checks it byte for byte.
+src/bridge/contract.ts
+# Written by UiCatalogFixtureWriter; CatalogFixtureTests checks catalog metadata drift.
+src/bridge/catalog-fixtures.generated.ts

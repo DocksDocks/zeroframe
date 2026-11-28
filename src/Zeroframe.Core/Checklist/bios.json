@@ -1,0 +1,161 @@
+[
+  {
+    "id": "bios.version",
+    "section": "bios",
+    "appliesWhen": [],
+    "title": "Check BIOS security fixes",
+    "why": "Zeroframe compares this board's BIOS version with releases that fix specific security flaws. It does not check for the newest release or a latency gain.",
+    "steps": [
+      "Confirm the physical board revision and read its BIOS release notes on the PC maker's support site. Use only firmware for that exact revision.",
+      "Before an update, back up your data and firmware settings. If device encryption or BitLocker is on, save the recovery key and follow Microsoft's firmware-update guidance.",
+      "Follow the PC maker's update instructions for the board. Once Windows boots again, verify its startup settings and resume any protection suspended for the update."
+    ],
+    "sources": [
+      { "label": "Microsoft: BitLocker recovery overview", "url": "https://learn.microsoft.com/en-us/windows/security/operating-system-security/data-protection/bitlocker/recovery-overview" }
+    ]
+  },
+  {
+    "id": "bios.cstates",
+    "section": "bios",
+    "appliesWhen": [],
+    "title": "Keep CPU idle states enabled",
+    "why": "Windows' boot report lists the idle states the firmware offered. Idle states reduce idle power and heat.",
+    "steps": [
+      "Leave CPU idle states enabled. See the PC maker's firmware guide for the setting name if you need to check it."
+    ],
+    "sources": [
+      { "label": "UEFI Forum: ACPI processor power states", "url": "https://uefi.org/specs/ACPI/6.6/08_Processor_Configuration_and_Control.html" }
+    ]
+  },
+  {
+    "id": "bios.cppc",
+    "section": "bios",
+    "appliesWhen": ["cpu.amd"],
+    "title": "Check processor performance control",
+    "why": "ACPI CPPC lets Windows request a level of CPU performance. A boot report does not say how the firmware's Preferred Cores option is set.",
+    "steps": [
+      "Leave processor performance control enabled. No preferred-core change is implied by this check."
+    ],
+    "sources": [
+      { "label": "UEFI Forum: ACPI processor configuration and control", "url": "https://uefi.org/specs/ACPI/6.6/08_Processor_Configuration_and_Control.html" }
+    ]
+  },
+  {
+    "id": "bios.csm",
+    "section": "bios",
+    "appliesWhen": [],
+    "title": "Check Windows boot mode",
+    "why": "Secure Boot requires Windows to start in UEFI mode. A legacy boot does not by itself identify the firmware option that selected it.",
+    "steps": [
+      "Check BIOS Mode in System Information (msinfo32). If Windows already boots in UEFI mode and Secure Boot is on, leave the firmware as it is.",
+      "Before switching a legacy installation to UEFI, back up the PC, confirm firmware support, and check the Windows disk's partition style. If it uses MBR, follow Microsoft's conversion and BitLocker instructions first."
+    ],
+    "sources": [
+      { "label": "Microsoft: Windows 11 and Secure Boot", "url": "https://support.microsoft.com/en-us/windows/security/devicesecurity/windows-11-and-secure-boot" },
+      { "label": "Microsoft: MBR2GPT", "url": "https://learn.microsoft.com/en-us/windows/deployment/mbr-to-gpt" }
+    ]
+  },
+  {
+    "id": "bios.ftpm",
+    "section": "bios",
+    "appliesWhen": [],
+    "title": "Check TPM 2.0",
+    "why": "Windows 11 requires TPM 2.0, and so can a game's anti-cheat, as VALORANT's Vanguard does. A detected TPM can be a discrete module or supplied by the firmware.",
+    "steps": [
+      "Check Specification Version in Windows' TPM management (tpm.msc). If it reads 2.0, leave the TPM as it is.",
+      "If it reads 1.2, check the PC maker's documentation for support and safe instructions. Do not clear or reset the TPM."
+    ],
+    "sources": [
+      { "label": "Microsoft: Enable TPM 2.0 on your PC", "url": "https://support.microsoft.com/en-us/windows/security/devicesecurity/enable-tpm-2-0-on-your-pc" },
+      { "label": "Riot: Vanguard security requirements", "url": "https://support.riotgames.com/en-us/riot/performance/vanguard-security-requirements" }
+    ]
+  },
+  {
+    "id": "bios.secure-boot",
+    "section": "bios",
+    "appliesWhen": [],
+    "title": "Keep Secure Boot on",
+    "why": "Windows 11 requires a PC capable of Secure Boot, and a game's anti-cheat may restrict a PC when Secure Boot is off or cannot be verified, as VALORANT's Vanguard does. Secure Boot has no latency effect.",
+    "steps": [
+      "Check BIOS Mode and Secure Boot State in System Information (msinfo32). If the state is On, leave it as it is.",
+      "If Windows boots in UEFI mode and Secure Boot is Off, follow the PC maker's instructions. If Windows boots in legacy mode, check its disk and follow Microsoft's UEFI guidance before changing the firmware."
+    ],
+    "sources": [
+      { "label": "Riot: VAN: RESTRICTION 1", "url": "https://support.riotgames.com/en-us/riot/penalties/error-van-restriction-1" },
+      { "label": "Microsoft: Windows 11 and Secure Boot", "url": "https://support.microsoft.com/en-us/windows/security/devicesecurity/windows-11-and-secure-boot" }
+    ]
+  },
+  {
+    "id": "bios.iommu",
+    "section": "bios",
+    "appliesWhen": [],
+    "title": "Check IOMMU firmware evidence",
+    "why": "An IVRS or DMAR table describes the firmware's IOMMU hardware. Its presence does not establish IOMMU use, DMA protection, or that a game's anti-cheat, such as VALORANT's Vanguard, accepts the PC.",
+    "steps": [
+      "If a game's anti-cheat reports an IOMMU restriction, follow the game maker's instructions for your PC maker, as Riot gives for Vanguard."
+    ],
+    "sources": [
+      { "label": "Riot: Enabling IOMMU", "url": "https://support.riotgames.com/en-us/riot/support-tools/enabling-iommu" },
+      { "label": "Microsoft: Kernel DMA Protection", "url": "https://learn.microsoft.com/en-us/windows/security/hardware-security/kernel-dma-protection-for-thunderbolt" }
+    ]
+  },
+  {
+    "id": "bios.svm",
+    "section": "bios",
+    "appliesWhen": [],
+    "title": "Check CPU virtualization",
+    "why": "Firmware virtualization supports Windows features such as Memory integrity, which a game's anti-cheat can require, as VALORANT's Vanguard can. BIOS menus use names such as Intel Virtualization Technology or AMD SVM.",
+    "steps": [
+      "If Windows reports virtualization is enabled, leave it on. If Windows reports it is disabled on a CPU that supports it, follow the PC maker's instructions."
+    ],
+    "sources": [
+      { "label": "Microsoft: Enable virtualization on Windows", "url": "https://support.microsoft.com/en-us/windows/enable-virtualization-on-windows-c5578302-6e43-4b4b-a449-8ced115f58e1" },
+      { "label": "Riot: Vanguard security requirements", "url": "https://support.riotgames.com/en-us/riot/performance/vanguard-security-requirements" }
+    ]
+  },
+  {
+    "id": "bios.aspm",
+    "section": "bios",
+    "appliesWhen": [],
+    "title": "Check PCIe link power policy",
+    "tweak": "power.plan-always",
+    "why": "This is the active Windows power plan's plugged-in policy, not a readout of the physical PCIe link. Power savings may be worth keeping, especially on a laptop.",
+    "steps": [
+      "To review it by hand: open Power Options > PCI Express > Link State Power Management in the active plan. Change only the plugged-in value if you intend to trade power savings for responsiveness."
+    ],
+    "sources": [
+      { "label": "Microsoft: Link State Power Management", "url": "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/pci-express-settings-link-state-power-management" }
+    ],
+    "optional": true
+  },
+  {
+    "id": "bios.smt",
+    "section": "bios",
+    "appliesWhen": [],
+    "title": "Keep simultaneous multithreading enabled",
+    "why": "Windows reports more logical processors than physical cores. Extra logical threads can help games that use multithreaded rendering, such as VALORANT.",
+    "steps": [
+      "Leave simultaneous multithreading enabled. Firmware calls this SMT on AMD or Hyper-Threading on Intel."
+    ],
+    "sources": [
+      { "label": "Riot: Multithreaded Rendering", "url": "https://support.riotgames.com/en-us/valorant/support-tools/multithreaded-rendering/" }
+    ]
+  },
+  {
+    "id": "bios.app-center",
+    "section": "bios",
+    "appliesWhen": [],
+    "title": "Block firmware-supplied programs",
+    "tweak": "ads.firmware-app-installs",
+    "why": "Firmware can supply a Windows program through its WPBT table, which Windows runs at every start. PC makers use it to install their apps, and anti-theft or recovery software to reinstall itself. The check reads only whether Windows blocks it; nothing on the PC identifies the program the table supplies.",
+    "steps": [
+      "If you rely on anti-theft or recovery software from your PC maker, ask the maker whether it needs the firmware's program: the block stops Windows from running it at startup.",
+      "If your PC maker provides a firmware option for its installer, see the PC's manual."
+    ],
+    "sources": [
+      { "label": "Microsoft: Windows Platform Binary Table", "url": "https://download.microsoft.com/download/8/a/2/8a2fb72d-9b96-4e2d-a559-4a27cf905a80/windows-platform-binary-table.docx" },
+      { "label": "winutil: Windows Platform Binary Table - Disable", "url": "https://winutil.christitus.com/code-reference/tweaks/essential-tweaks/wpbt/" }
+    ],
+    "optional": true
+  }
+]

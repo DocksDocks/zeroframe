@@ -1,0 +1,231 @@
+// A4. Ads, suggestions, Start, search and widgets.
+[
+  {
+    "id": "ads.windows-suggestions", "category": "ads", "title": "Windows suggestions off", "description": "No tips, promos or nags",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "The Settings toggles for tips, Start suggestions, welcome screens and silent app installs.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Win11Debloat Disable_Windows_Suggestions.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Windows_Suggestions.reg#L4-L58" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "SubscribedContent-310093Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "SubscribedContent-338388Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "SubscribedContent-338389Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "SubscribedContent-338393Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "SubscribedContent-353694Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "SubscribedContent-353696Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "SubscribedContent-353698Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "SystemPaneSuggestionsEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "SoftLandingEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "SilentInstalledAppsEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "Start_IrisRecommendations", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "Start_AccountNotifications", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "ShowSyncProviderNotifications", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\SystemSettings\\AccountNotifications", "name": "EnableAccountNotifications", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\UserProfileEngagement", "name": "ScoobeSystemSettingEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\Windows.SystemToast.Suggested", "name": "Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\Windows.SystemToast.BackupReminder", "name": "Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Mobility", "name": "OptedIn", "value": 0 }
+    ]
+  },
+  {
+    "id": "ads.suggestions-policy", "category": "ads", "title": "Suggestion policies off", "description": "No tailored or third-party tips",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Two Cloud Content policies for this account: Windows stops using diagnostic data to tailor tips and offers, and Spotlight, Start and tips stop suggesting third-party apps.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: Experience Policy CSP (AllowTailoredExperiencesWithDiagnosticData)", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#allowtailoredexperienceswithdiagnosticdata" },
+      { "label": "Microsoft: Experience Policy CSP (AllowThirdPartySuggestionsInWindowsSpotlight)", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#allowthirdpartysuggestionsinwindowsspotlight" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Policies\\Microsoft\\Windows\\CloudContent", "name": "DisableTailoredExperiencesWithDiagnosticData", "value": 1 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Policies\\Microsoft\\Windows\\CloudContent", "name": "DisableThirdPartySuggestions", "value": 1 }
+    ]
+  },
+  {
+    "id": "ads.preinstalled-apps", "category": "ads", "title": "Promoted app installs off", "description": "No sponsored app pushes",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Stops Content Delivery Manager from installing promoted and OEM apps.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "ContentDeliveryAllowed", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "OemPreInstalledAppsEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "PreInstalledAppsEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "PreInstalledAppsEverEnabled", "value": 0 }
+    ]
+  },
+  {
+    "id": "ads.firmware-app-installs", "category": "ads", "title": "Firmware app installs off", "description": "BIOS can't push vendor apps",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Firmware can hand Windows a program in its WPBT table, which the Session Manager runs at every start: board makers use it to install their apps (Gigabyte's APP Center) even after a clean install, and anti-theft software to reinstall itself. DisableWpbtExecution = 1 stops Windows running that program from the next start; Windows 11's Session Manager (smss.exe) reads the value next to its other settings. Firmware without the table has nothing to block yet: the value guards against a BIOS update or reset that brings the table back. Microsoft documents WPBT and says the device owner should be able to turn it off, but not this value, which comes from winutil's essential tweaks.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: Windows Platform Binary Table (WPBT)", "url": "https://download.microsoft.com/download/8/a/2/8a2fb72d-9b96-4e2d-a559-4a27cf905a80/windows-platform-binary-table.docx" },
+      { "label": "winutil tweaks.json (WPFTweaksWPBT)", "url": "https://github.com/ChrisTitusTech/winutil/blob/main/config/tweaks.json" },
+      { "label": "winutil: Windows Platform Binary Table (WPBT) - Disable", "url": "https://winutil.christitus.com/code-reference/tweaks/essential-tweaks/wpbt/" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SYSTEM\\CurrentControlSet\\Control\\Session Manager", "name": "DisableWpbtExecution", "value": 1 }
+    ]
+  },
+  {
+    // The per-user Spotlight policy moved to ads.consumer-features-user (selection version 3), as ads.search-web's
+    // did to ads.search-web-user: Zeroframe's service makes machine changes, and only the user's own process per-user ones.
+    "id": "ads.consumer-features", "category": "ads", "title": "Consumer experiences off", "description": "Enterprise and Education only",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"], "appliesWhen": ["edition.enterprise"],
+    "evidenceNote": "Microsoft honours these policies only on Enterprise and Education; Home and Pro ignore them.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Microsoft: Experience policy CSP", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent", "name": "DisableWindowsConsumerFeatures", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent", "name": "DisableSoftLanding", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent", "name": "DisableCloudOptimizedContent", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent", "name": "DisableConsumerAccountStateContent", "value": 1 }
+    ]
+  },
+  {
+    "id": "ads.consumer-features-user", "category": "ads", "title": "Spotlight features policy off", "description": "Enterprise and Education only",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"], "appliesWhen": ["edition.enterprise"],
+    "evidenceNote": "The per-user Spotlight policy that went with ads.consumer-features, for this account; Microsoft honours it, like those, only on Enterprise and Education.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Microsoft: Experience policy CSP", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Policies\\Microsoft\\Windows\\CloudContent", "name": "DisableWindowsSpotlightFeatures", "value": 1 }
+    ]
+  },
+  {
+    "id": "ads.lockscreen-tips", "category": "ads", "title": "Lock screen tips off", "description": "No fun facts overlay",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "The \"Get fun facts, tips and more\" lock screen toggle.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Lockscreen_Tips.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Lockscreen_Tips.reg#L4-L6" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "SubscribedContent-338387Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager", "name": "RotatingLockScreenOverlayEnabled", "value": 0 }
+    ]
+  },
+  {
+    "id": "ads.start-phone-link", "category": "ads", "title": "Phone Link in Start off", "description": "No phone pane in Start",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Removes the mobile device companion pane from Start.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Phone_Link_In_Start.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Phone_Link_In_Start.reg#L4-L5" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Start\\Companions\\Microsoft.YourPhone_8wekyb3d8bbwe", "name": "IsEnabled", "value": 0 }
+    ]
+  },
+  {
+    "id": "ads.settings-home", "category": "ads", "title": "Hide Settings home", "description": "No promo cards in Settings",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Settings home shows Microsoft 365 and Game Pass promotions; hiding it opens Settings on System.",
+    "undoNote": "Removes only this page from the hide list.",
+    "sources": [{ "label": "Win11Debloat Disable_Settings_Home.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Settings_Home.reg#L3-L4" }],
+    "operations": [{ "kind": "settingsPageVisibility", "token": "home" }]
+  },
+  {
+    "id": "ads.search-web", "category": "ads", "title": "Web results in search off", "description": "Search stays on this PC",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Stops search highlights, Cortana and web results for every account. The web-results policy is ignored on Pro, so the per-user value in ads.search-web-user covers it.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: Search policy CSP", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search" },
+      { "label": "Win11Debloat Disable_Bing_Cortana_In_Search.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Bing_Cortana_In_Search.reg#L4-L9" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search", "name": "AllowCortana", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search", "name": "ConnectedSearchUseWeb", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Search", "name": "EnableDynamicContentInWSB", "value": 0 }
+    ]
+  },
+  {
+    "id": "ads.search-web-user", "category": "ads", "title": "Search box suggestions off", "description": "No Bing suggestions in search",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "The per-user policy that stops Bing suggestions in the search box, for this account. Pro ignores the web-results policy in ads.search-web, so this one covers it.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: Search policy CSP", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-search" },
+      { "label": "Win11Debloat Disable_Bing_Cortana_In_Search.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Bing_Cortana_In_Search.reg#L4-L9" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Policies\\Microsoft\\Windows\\Explorer", "name": "DisableSearchBoxSuggestions", "value": 1 }
+    ]
+  },
+  {
+    "id": "ads.search-web-setting", "category": "ads", "title": "Bing in search off", "description": "No Bing results in search",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "The per-user Bing switch winutil sets, which Sophia Script reads as web results off. Microsoft doesn't document it and privacy.sexy calls it obsolete since Windows 10 20H2, so the policies in ads.search-web stay the main switch.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "winutil tweaks.json (WPFToggleBingSearch)", "url": "https://github.com/ChrisTitusTech/winutil/blob/a94bf5d7008ddf87731a476f148c1334cca10ed2/config/tweaks.json#L1704-L1721" },
+      { "label": "Sophia Script SearchHighlights", "url": "https://github.com/farag2/Sophia-Script-for-Windows/blob/3038a6086edcff2a50da0ee395578a5751e1ea28/src/Sophia_Script_for_Windows_11/Module/Sophia.psm1#L2172-L2175" },
+      { "label": "privacy.sexy windows.yaml (Disable Bing search in start menu)", "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L7317-L7345" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Search", "name": "BingSearchEnabled", "value": 0 }
+    ]
+  },
+  {
+    "id": "ads.widgets-policy", "category": "ads", "title": "Widgets policy off", "description": "Widgets can't return",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "The documented \"Allow widgets\" and \"Disable Widgets On Lock Screen\" policies (Microsoft lists the second for Insider builds); taskbar toggles are blocked by UCPD, so these are the reliable switch.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: NewsAndInterests policy CSP", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-newsandinterests" },
+      { "label": "Microsoft: NewsAndInterests policy CSP (DisableWidgetsOnLockScreen)", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-newsandinterests#disablewidgetsonlockscreen" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Dsh", "name": "AllowNewsAndInterests", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Dsh", "name": "DisableWidgetsOnLockScreen", "value": 1 }
+    ]
+  },
+  {
+    "id": "ads.edge", "category": "ads", "title": "Edge ads off", "description": "No shopping, news or nags",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Edge policies; they only matter while Edge is installed and keep a reinstall clean.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Win11Debloat Disable_Edge_Ads_And_Suggestions.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Edge_Ads_And_Suggestions.reg#L4-L17" },
+      { "label": "Microsoft Edge policies", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "NewTabPageContentEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "NewTabPageHideDefaultTopSites", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "EdgeShoppingAssistantEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "TabServicesEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "AlternateErrorPagesEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "UserFeedbackAllowed", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "ShowRecommendationsEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "WalletDonationEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "DefaultBrowserSettingEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "DefaultBrowserSettingsCampaignEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "SpotlightExperiencesAndRecommendationsEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "ShowAcrobatSubscriptionButton", "value": 0 }
+    ]
+  },
+  {
+    "id": "ads.start-recommended", "category": "ads", "title": "Hide Start Recommended", "description": "Removes recent files section",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Recent files in Start", "suggestRemove": true,
+    "evidenceNote": "Also hides recent files you may use; some builds also turn off lock screen Spotlight.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Start_Recommended.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Start_Recommended.reg#L3-L4" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Policies\\Microsoft\\Windows\\Explorer", "name": "HideRecommendedSection", "value": 1 }
+    ]
+  },
+  {
+    "id": "ads.desktop-spotlight", "category": "ads", "title": "Desktop Spotlight off", "description": "No rotating wallpaper ads",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"], "appliesWhen": ["edition.enterprise"],
+    "evidenceNote": "Removes Spotlight from the desktop background choices. Microsoft honours this policy only on Enterprise and Education; Home and Pro ignore it.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: Experience policy CSP, AllowSpotlightCollection", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#allowspotlightcollection" },
+      { "label": "Win11Debloat Disable_Desktop_Spotlight.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Desktop_Spotlight.reg#L3-L4" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Policies\\Microsoft\\Windows\\CloudContent", "name": "DisableSpotlightCollectionOnDesktop", "value": 1 }
+    ]
+  }
+]

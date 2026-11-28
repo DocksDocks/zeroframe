@@ -1,0 +1,284 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/source-serif-4";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Claude design language mapped onto shadcn variables.
+ * Surfaces layer page (background) → card → panel → popover.
+ * Text layers foreground → foreground-secondary → muted-foreground.
+ * Status roles come in triples: strong (icons), tint (badge fill), tint-foreground (badge text).
+ */
+@theme inline {
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-sans);
+  --font-serif: 'Source Serif 4 Variable', Georgia, serif;
+  /* Consolas ships with Windows. Cascadia Mono, shared by Windows Terminal, renders bold at weight 400 in WebView2. */
+  --font-mono: Consolas, ui-monospace, monospace;
+
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-control: var(--control);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-panel: var(--panel);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground-secondary: var(--foreground-secondary);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --color-overlay: var(--overlay);
+
+  --color-success: var(--success);
+  --color-success-tint: var(--success-tint);
+  --color-success-tint-foreground: var(--success-tint-foreground);
+  --color-warning: var(--warning);
+  --color-warning-tint: var(--warning-tint);
+  --color-warning-tint-foreground: var(--warning-tint-foreground);
+  --color-danger: var(--danger);
+  --color-danger-tint: var(--danger-tint);
+  --color-danger-tint-foreground: var(--danger-tint-foreground);
+  --color-info: var(--info);
+  --color-info-tint: var(--info-tint);
+  --color-info-tint-foreground: var(--info-tint-foreground);
+  --color-neutral-tint: var(--neutral-tint);
+  --color-neutral-tint-foreground: var(--neutral-tint-foreground);
+
+  --shadow-popover: var(--popover-shadow);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --background: oklch(0.982 0.005 95.1);
+  --card: oklch(1 0 0);
+  --panel: oklch(0.966 0.009 100);
+  --popover: oklch(1 0 0);
+  --sidebar: oklch(0.966 0.009 100);
+  --overlay: oklch(0.191 0.002 106.6 / 32%);
+
+  /* Text */
+  --foreground: oklch(0.191 0.002 106.6);
+  --foreground-secondary: oklch(0.359 0.005 106.7);
+  --muted-foreground: oklch(0.523 0.009 99);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --sidebar-foreground: var(--foreground-secondary);
+
+  /* Actions */
+  --primary: oklch(0.556 0.139 39.2);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.948 0.011 95.2);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.948 0.011 95.2);
+  --accent: oklch(0.948 0.011 95.2);
+  --accent-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: oklch(0.924 0.014 97.5);
+  --sidebar-accent-foreground: var(--foreground);
+
+  /* Lines */
+  --border: oklch(0.924 0.014 97.5);
+  --input: oklch(0.893 0.015 98.3);
+  --control: oklch(0.63 0.012 95);
+  --ring: oklch(0.608 0.138 39);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+
+  /* Status roles */
+  --success: oklch(0.475 0.1 147.7);
+  --success-tint: oklch(0.941 0.021 136.6);
+  --success-tint-foreground: oklch(0.475 0.1 147.7);
+  --warning: oklch(0.58 0.12 73.3);
+  --warning-tint: oklch(0.948 0.033 88.1);
+  --warning-tint-foreground: oklch(0.508 0.108 73.3);
+  --danger: oklch(0.5 0.182 29.5);
+  --danger-tint: oklch(0.944 0.02 32.5);
+  --danger-tint-foreground: oklch(0.5 0.182 29.5);
+  --info: oklch(0.471 0.091 249.9);
+  --info-tint: oklch(0.942 0.014 248);
+  --info-tint-foreground: oklch(0.471 0.091 249.9);
+  --neutral-tint: oklch(0.948 0.011 95.2);
+  --neutral-tint-foreground: oklch(0.359 0.005 106.7);
+  --destructive: var(--danger);
+
+  --chart-1: oklch(0.608 0.138 39);
+  --chart-2: oklch(0.471 0.091 249.9);
+  --chart-3: oklch(0.475 0.1 147.7);
+  --chart-4: oklch(0.58 0.12 73.3);
+  --chart-5: oklch(0.523 0.009 99);
+
+  --popover-shadow:
+    0 1px 2px oklch(0.191 0.002 106.6 / 6%),
+    0 8px 24px oklch(0.191 0.002 106.6 / 12%);
+  --radius: 0.5rem;
+
+  /* Motion */
+  --motion-fast: 100ms;
+  --motion-base: 160ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --background: oklch(0.268 0.004 106.6);
+  --card: oklch(0.308 0.004 106.6);
+  --panel: oklch(0.345 0.005 91.5);
+  --popover: oklch(0.378 0.006 95);
+  --sidebar: oklch(0.236 0.002 67.7);
+  --overlay: oklch(0.12 0.002 67.7 / 60%);
+
+  /* Text */
+  --foreground: oklch(0.982 0.005 95.1);
+  --foreground-secondary: oklch(0.807 0.014 97.5);
+  --muted-foreground: oklch(0.76 0.012 95);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --sidebar-foreground: var(--foreground-secondary);
+
+  /* Actions */
+  --primary: oklch(0.672 0.131 38.8);
+  --primary-foreground: oklch(0.191 0.002 106.6);
+  --secondary: oklch(0.345 0.005 91.5);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.345 0.005 91.5);
+  --accent: oklch(0.345 0.005 91.5);
+  --accent-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: oklch(0.308 0.004 106.6);
+  --sidebar-accent-foreground: var(--foreground);
+
+  /* Lines */
+  --border: oklch(0.386 0.008 97.5);
+  --input: oklch(0.42 0.008 97.5);
+  --control: oklch(0.62 0.008 95);
+  --ring: oklch(0.672 0.131 38.8);
+  --sidebar-border: oklch(0.32 0.004 90);
+  --sidebar-ring: var(--ring);
+
+  /* Status roles */
+  --success: oklch(0.777 0.088 151.3);
+  --success-tint: oklch(0.314 0.031 153.6);
+  --success-tint-foreground: oklch(0.777 0.088 151.3);
+  --warning: oklch(0.794 0.117 81.4);
+  --warning-tint: oklch(0.318 0.028 80.2);
+  --warning-tint-foreground: oklch(0.794 0.117 81.4);
+  --danger: oklch(0.738 0.128 27.6);
+  --danger-tint: oklch(0.309 0.045 28.4);
+  --danger-tint-foreground: oklch(0.738 0.128 27.6);
+  --info: oklch(0.756 0.073 250.1);
+  --info-tint: oklch(0.303 0.029 248.8);
+  --info-tint-foreground: oklch(0.756 0.073 250.1);
+  --neutral-tint: oklch(0.386 0.008 97.5);
+  --neutral-tint-foreground: oklch(0.807 0.014 97.5);
+  --destructive: var(--danger);
+
+  --chart-1: oklch(0.672 0.131 38.8);
+  --chart-2: oklch(0.756 0.073 250.1);
+  --chart-3: oklch(0.777 0.088 151.3);
+  --chart-4: oklch(0.794 0.117 81.4);
+  --chart-5: oklch(0.72 0.012 95);
+
+  --popover-shadow:
+    0 1px 2px oklch(0 0 0 / 30%), 0 12px 32px oklch(0 0 0 / 40%);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans antialiased;
+  }
+  body {
+    @apply bg-background text-sm text-foreground;
+  }
+  :where(a, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
+  ::selection {
+    background: color-mix(in oklch, var(--primary) 22%, transparent);
+  }
+  /*
+   * Tailwind v4 leaves buttons at the default cursor; everything clickable gets the pointer instead. Disabled and
+   * read-only controls keep theirs: their cursor-not-allowed utilities win over this layer.
+   */
+  :is(
+    button,
+    [role="button"],
+    [role="switch"],
+    [role="checkbox"],
+    [role="radio"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="option"],
+    summary,
+    select,
+    label:has(input:is([type="checkbox"], [type="radio"]):not(:disabled)):not(
+        :has([data-readonly], [data-disabled])
+      )
+  ):not(:disabled, [aria-disabled="true"], [data-disabled]) {
+    @apply cursor-pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Set on <html> for two frames while the theme class swaps, so colors change at once (theme-provider.tsx). */
+.theme-switching,
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  -webkit-transition: none !important;
+  transition: none !important;
+}

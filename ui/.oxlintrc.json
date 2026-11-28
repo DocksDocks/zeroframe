@@ -1,0 +1,44 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react"],
+  "categories": { "correctness": "error" },
+  "env": { "builtin": true, "browser": true },
+  // ESLint's rules that correctness leaves out or sets otherwise, at ESLint's severity and with its options.
+  "rules": {
+    "no-array-constructor": "error",
+    "no-case-declarations": "error",
+    "no-constant-binary-expression": [
+      "error",
+      { "checkRelationalComparisons": false }
+    ],
+    "no-empty": "error",
+    "no-fallthrough": "error",
+    "no-irregular-whitespace": [
+      "error",
+      { "skipJSXText": false, "skipRegExps": false, "skipTemplates": false }
+    ],
+    "no-prototype-builtins": "error",
+    "no-regex-spaces": "error",
+    "no-unexpected-multiline": "error",
+    "no-unused-vars": ["error", { "ignoreRestSiblings": true }],
+    "no-useless-assignment": "error",
+    "no-var": "error",
+    "prefer-const": "error",
+    "prefer-rest-params": "error",
+    "prefer-spread": "error",
+    "preserve-caught-error": "error",
+    "typescript/ban-ts-comment": "error",
+    "typescript/no-empty-object-type": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-namespace": "error",
+    "typescript/no-require-imports": "error",
+    "typescript/no-unnecessary-type-constraint": "error",
+    "typescript/no-unsafe-function-type": "error",
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "warn",
+    "react/incompatible-library": "warn",
+    "react/unsupported-syntax": "warn",
+    // Off, as under ESLint: shadcn files and providers export variants and hooks next to their components.
+    "react/only-export-components": "off"
+  }
+}

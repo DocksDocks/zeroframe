@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Zeroframe.App/Zeroframe.App.csproj" />
+    <Project Path="src/Zeroframe.Cli/Zeroframe.Cli.csproj" />
+    <Project Path="src/Zeroframe.Core/Zeroframe.Core.csproj" />
+    <Project Path="src/Zeroframe.Host/Zeroframe.Host.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Zeroframe.Core.Tests/Zeroframe.Core.Tests.csproj" />
+    <Project Path="tests/Zeroframe.LeaseProbe/Zeroframe.LeaseProbe.csproj" />
+  </Folder>
+</Solution>

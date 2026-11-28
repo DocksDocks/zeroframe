@@ -1,0 +1,624 @@
+using Zeroframe.Core.Catalog;
+using Zeroframe.Core.Engine;
+using Zeroframe.Core.Engine.Handlers;
+using Zeroframe.Core.Games;
+using Zeroframe.Core.Model;
+using Zeroframe.Core.Platform;
+using Zeroframe.Core.Scan;
+using Zeroframe.Core.Storage;
+using Zeroframe.Core.Tests.Fakes;
+
+namespace Zeroframe.Core.Tests;
+
+public sealed class ScannerTests : IDisposable
+{
+    private readonly TempDatabase _db = new();
+    private readonly SqliteJournalStore _journal;
+
+    public ScannerTests() => _journal = new SqliteJournalStore(_db.Database);
+
+    public void Dispose() => _db.Dispose();
+
+    /// <summary>A gigabit Realtek adapter's *SpeedDuplex options: auto-negotiation, then 10 and 100 Mbps half and full, then 1 Gbps full.</summary>
+    private static readonly string[] SpeedDuplexValues = ["0", "1", "2", "3", "4", "6"];
+
+    /// <summary>The values a default Windows install has for everything the scanner reads.</summary>
+    private static FakePlatform Clean()
+    {
+        var fake = new FakePlatform();
+        fake.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex", RegValue.Dword(10));
+        fake.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "SystemResponsiveness", RegValue.Dword(20));
+        fake.Registry.Set(RegHive.HKLM, Scanner.PriorityControl, "Win32PrioritySeparation", RegValue.Dword(2));
+        fake.Registry.Set(RegHive.HKLM, Scanner.MemoryManagement, "PagingFiles", RegValue.MultiString([@"?:\pagefile.sys"]));
+        fake.Registry.Set(RegHive.HKLM, Scanner.MemoryManagement, "LargeSystemCache", RegValue.Dword(0));
+        fake.Registry.Set(RegHive.HKLM, Scanner.SecureBootState, "UEFISecureBootEnabled", RegValue.Dword(1));
+        fake.Registry.CreateKey(RegHive.HKLM, Scanner.Tcpip6);
+        fake.Power.AddScheme(PowerSchemes.Balanced);
+        fake.Power.Active = PowerSchemes.Balanced;
+        foreach (var ac in new[] { true, false })
+            fake.Power.Write(PowerSchemes.Balanced, Scanner.ProcessorSubgroup, Scanner.IdleDisable, ac, 0);
+        foreach (var keyword in Scanner.OffloadKeywords)
+            fake.NetAdapters.Properties.Add(new NetAdapterProperty("Ethernet", keyword, "1", ["0", "1"], Default: "1"));
+        fake.NetAdapters.Properties.Add(new NetAdapterProperty("Ethernet", "*SpeedDuplex", "0", SpeedDuplexValues, Default: "0"));
+        return fake;
+    }
+
+    private static ScanResult Scan(FakePlatform fake, FakeScanSources? sources = null, bool elevated = true) =>
+        new Scanner(fake.Context with { IsElevated = elevated }, sources ?? new FakeScanSources()).Run();
+
+    private static string[] Ids(ScanResult result) => result.Findings.Select(f => f.Id).Order(StringComparer.Ordinal).ToArray();
+
+    [Fact]
+    public void A_default_install_has_no_findings()
+    {
+        var result = Scan(Clean());
+
+        Assert.Empty(result.Findings);
+        Assert.Empty(result.Skipped);
+    }
+
+    [Fact]
+    public void Fixes_restore_the_defaults_and_undo_brings_the_tweaks_back()
+    {
+        var fake = Clean();
+        fake.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex", RegValue.Dword(0xFFFFFFFF));
+        fake.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "SystemResponsiveness", RegValue.Dword(100));
+        fake.Registry.Set(RegHive.HKLM, Scanner.PriorityControl, "Win32PrioritySeparation", RegValue.Dword(0x16));
+        fake.Registry.Set(RegHive.HKLM, Scanner.MemoryManagement, "FeatureSettingsOverride", RegValue.Dword(3));
+        fake.Registry.Set(RegHive.HKLM, Scanner.MemoryManagement, "FeatureSettingsOverrideMask", RegValue.Dword(3));
+        fake.Registry.Set(RegHive.HKLM, Scanner.MemoryManagement, "LargeSystemCache", RegValue.Dword(1));
+        fake.Registry.Set(RegHive.HKLM, Scanner.Tcpip6, "DisabledComponents", RegValue.Dword(0xFF));
+        fake.Power.Write(PowerSchemes.Balanced, Scanner.ProcessorSubgroup, Scanner.IdleDisable, ac: true, 1);
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.BoostMode, ac: true, 0);
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxState, ac: false, 80);
+        fake.NetAdapters.Set("Ethernet", "*RSS", "0");
+        fake.NetAdapters.Set("Ethernet", "*LsoV2IPv4", "0");
+        fake.NetAdapters.Set("Ethernet", "*SpeedDuplex", "4");
+        var before = fake.Dump();
+
+        var found = Scan(fake);
+
+        string[] expected =
+        [
+            "boost-disabled", "idle-disabled", "ipv6-disabled", "large-system-cache", "max-state-capped", "network-throttling",
+            "offloads-off", "priority-separation", "speculation-mitigations-off", "speed-duplex-forced", "system-responsiveness",
+        ];
+        Assert.Equal(expected, Ids(found));
+        Assert.All(found.Findings, f => Assert.NotNull(f.Fix));
+        // A power fix under the wrong subgroup would read as "this PC doesn't have this setting" on every PC.
+        Assert.All(found.Findings.SelectMany(f => f.Fix!.Operations).OfType<PowerSettingOp>(),
+            p => Assert.Null(PowerSettings.SubgroupProblem(p.Subgroup, p.Setting)));
+        // Each sets only the sides flagged, so undo can't put back a value over a change made on the other since.
+        Assert.Equal(
+            new (Guid, uint?, uint?)[] { (Scanner.IdleDisable, 0, null), (PowerSettings.BoostMode, 2, null), (PowerSettings.MaxState, null, 100) },
+            found.Findings.SelectMany(f => f.Fix!.Operations).OfType<PowerSettingOp>().Select(p => (p.Setting, p.Ac, p.Dc)));
+        Assert.Equal(Severity.Placebo, found.Findings[^1].Severity);
+
+        var engine = new TweakEngine(fake.Context, _journal);
+        var applied = engine.Apply(found.Findings.Select(f => f.Fix!).ToList(), new ApplyOptions());
+        Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
+        Assert.True(applied.RebootNeeded);
+        Assert.Empty(Scan(fake).Findings);
+        Assert.Equal("1", fake.NetAdapters.Get("*RSS").Single().Value);
+        Assert.Equal("0", fake.NetAdapters.Get("*SpeedDuplex").Single().Value);
+        // 0xFF includes the prefer-IPv4 bit, which the fix keeps.
+        Assert.Equal(0x20u, fake.Registry.Get(RegHive.HKLM, Scanner.Tcpip6, "DisabledComponents")?.ToNative());
+        // Only what was flagged changes: boost on AC, the maximum state on DC.
+        Assert.Equal(2u, fake.Power.Read(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.BoostMode, ac: true));
+        Assert.Equal(100u, fake.Power.Read(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxState, ac: false));
+
+        var batch = _journal.Load(applied.BatchId!);
+        Assert.NotNull(batch);
+        var reverted = engine.Revert(batch);
+        Assert.Empty(reverted.Errors);
+        Assert.Equal(before, fake.Dump());
+        Assert.Equal(expected, Ids(Scan(fake)));
+    }
+
+    [Fact]
+    public void A_laptop_s_lower_battery_values_are_its_own_choice()
+    {
+        var fake = Clean();
+        fake.Facts.Remove(Facts.Desktop);
+        fake.Facts.Add(Facts.Laptop);
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.BoostMode, ac: false, 0);
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxState, ac: false, 70);
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxFrequency, ac: false, 2000);
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxStates[1], ac: false, 70);
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxFrequencies[2], ac: false, 2000);
+
+        Assert.Empty(Scan(fake).Findings);
+
+        // On AC they are flagged there too, and the fix leaves the battery values alone.
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxState, ac: true, 90);
+        var fix = Assert.Single(Scan(fake).Findings).Fix!;
+        Assert.Equal(new PowerSettingOp
+        {
+            Scheme = PowerSchemes.Balanced, Subgroup = PowerSettings.ProcessorSubgroup, Setting = PowerSettings.MaxState,
+            Label = "Maximum processor state (%)", Ac = 100,
+        }, Assert.Single(fix.Operations));
+    }
+
+    [Fact]
+    public void A_frequency_cap_is_left_to_the_user()
+    {
+        var fake = Clean();
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxFrequency, ac: true, 3000);
+
+        var finding = Assert.Single(Scan(fake).Findings);
+
+        Assert.Equal("max-frequency-capped", finding.Id);
+        Assert.Null(finding.Fix);
+        Assert.Contains("PROCFREQMAX 0", finding.Instructions);
+        Assert.Contains("3000", finding.Current);
+    }
+
+    [Fact]
+    public void A_capped_efficiency_class_is_fixed_alone_and_undo_brings_the_cap_back()
+    {
+        var fake = Clean();
+        var class1 = PowerSettings.MaxStates[1];
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, class1, ac: true, 50);
+        var before = fake.Dump();
+
+        var finding = Assert.Single(Scan(fake).Findings);
+
+        Assert.Equal(("max-state-capped", Severity.Harmful), (finding.Id, finding.Severity));
+        Assert.Equal($"Maximum processor state for efficiency class 1 (%) = 50 on AC in the active power plan ({PowerSchemes.Balanced})", finding.Current);
+        var op = Assert.IsType<PowerSettingOp>(Assert.Single(finding.Fix!.Operations));
+        Assert.Equal(new PowerSettingOp
+        {
+            Scheme = PowerSchemes.Balanced, Subgroup = PowerSettings.ProcessorSubgroup, Setting = class1,
+            Label = "Maximum processor state for efficiency class 1 (%)", Ac = 100,
+        }, op);
+        Assert.Null(PowerSettings.SubgroupProblem(op.Subgroup, op.Setting));
+
+        var engine = new TweakEngine(fake.Context, _journal);
+        var applied = engine.Apply([finding.Fix!], new ApplyOptions());
+        Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
+        Assert.Empty(Scan(fake).Findings);
+        // Only that class's AC value changed: the other classes and DC keep theirs.
+        Assert.Equal(
+            new[] { $"power {PowerSchemes.Balanced} {PowerSettings.ProcessorSubgroup} {class1} ac=True = 100" },
+            fake.Dump().Split(Environment.NewLine).Except(before.Split(Environment.NewLine)));
+
+        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Equal(before, fake.Dump());
+        Assert.Equal(new[] { "max-state-capped" }, Ids(Scan(fake)));
+    }
+
+    [Theory]
+    [InlineData(0, false, true)]
+    [InlineData(1, false, true)]
+    [InlineData(2, false, true)]
+    [InlineData(1, true, false)]
+    public void Undoing_a_fix_leaves_the_side_it_didnt_change_as_the_user_set_it(int @class, bool cappedOnAc, bool desktop)
+    {
+        var fake = Clean();
+        if (!desktop)
+        {
+            fake.Facts.Remove(Facts.Desktop);
+            fake.Facts.Add(Facts.Laptop);
+        }
+        var setting = PowerSettings.MaxStates[@class];
+        uint? Read(bool ac) => fake.Power.Read(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, setting, ac);
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, setting, cappedOnAc, 50);
+        var engine = new TweakEngine(fake.Context, _journal);
+
+        var applied = engine.Apply([Assert.Single(Scan(fake).Findings).Fix!], new ApplyOptions());
+        Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
+        Assert.Equal((100u, 100u), (Read(cappedOnAc), Read(!cappedOnAc)));
+        // The user lowers the side the fix found nothing on, a fair choice for that side.
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, setting, !cappedOnAc, 80);
+
+        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Equal((50u, 80u), (Read(cappedOnAc), Read(!cappedOnAc)));
+    }
+
+    [Fact]
+    public void A_frequency_cap_on_an_efficiency_class_is_reported_with_its_alias()
+    {
+        var fake = Clean();
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxFrequencies[2], ac: false, 2000);
+
+        var finding = Assert.Single(Scan(fake).Findings);
+
+        Assert.Equal(("max-frequency-capped", Severity.Harmful), (finding.Id, finding.Severity));
+        Assert.Null(finding.Fix);
+        Assert.Equal($"Maximum processor frequency for efficiency class 2 (MHz) = 2000 on DC in the active power plan ({PowerSchemes.Balanced})", finding.Current);
+        Assert.Contains("powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCFREQMAX2 0", finding.Instructions);
+        Assert.DoesNotContain("PROCFREQMAX 0", finding.Instructions);
+        Assert.DoesNotContain("/setacvalueindex", finding.Instructions);
+    }
+
+    [Fact]
+    public void An_efficiency_class_the_PC_lacks_is_skipped()
+    {
+        var fake = Clean();
+        fake.Power.Missing.Add((PowerSettings.ProcessorSubgroup, PowerSettings.MaxStates[2]));
+        fake.Power.Missing.Add((PowerSettings.ProcessorSubgroup, PowerSettings.MaxFrequencies[1]));
+        fake.Power.Missing.Add((PowerSettings.ProcessorSubgroup, PowerSettings.MaxFrequencies[2]));
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxStates[1], ac: true, 50);
+
+        var result = Scan(fake);
+
+        Assert.Empty(result.Skipped);
+        var finding = Assert.Single(result.Findings);
+        Assert.Equal(PowerSettings.MaxStates[1], Assert.IsType<PowerSettingOp>(Assert.Single(finding.Fix!.Operations)).Setting);
+    }
+
+    [Fact]
+    public void Settings_only_the_user_can_change_come_with_instructions()
+    {
+        var fake = Clean();
+        fake.Registry.Set(RegHive.HKLM, Scanner.MemoryManagement, "PagingFiles", RegValue.MultiString([""]));
+        fake.Registry.Set(RegHive.HKLM, Scanner.SecureBootState, "UEFISecureBootEnabled", RegValue.Dword(0));
+        fake.Registry.Set(RegHive.HKLM, Scanner.Hvci, "Enabled", RegValue.Dword(1));
+        var sources = new FakeScanSources { TpmState = null };
+        sources.Mitigations["Cfg.Enable"] = "OFF";
+        sources.AutoTuning["Internet"] = "Disabled";
+        sources.Boot.Clear();
+        sources.Boot.Add(new BootElement(Scanner.UsePlatformClock, true, null));
+        sources.Boot.Add(new BootElement(Scanner.TestSigning, true, null));
+        sources.Boot.Add(new BootElement(Scanner.HypervisorLaunchType, null, 0));
+
+        var result = Scan(fake, sources);
+
+        Assert.Equal(
+            new[]
+            {
+                "autotuning-off", "boot-debug-timers", "exploit-protection-off", "hypervisor-off", "memory-integrity-not-running",
+                "page-file-off", "secure-boot-off", "tpm-missing", "unsigned-drivers-allowed",
+            },
+            Ids(result));
+        Assert.All(result.Findings, f =>
+        {
+            Assert.Null(f.Fix);
+            Assert.False(string.IsNullOrWhiteSpace(f.Instructions));
+            Assert.NotEmpty(f.Sources);
+        });
+        Assert.Contains("bcdedit /deletevalue {current} useplatformclock", result.Findings.Single(f => f.Id == "boot-debug-timers").Instructions);
+        Assert.Equal(1, sources.BootReads);
+    }
+
+    [Fact]
+    public void Admin_only_checks_are_skipped_without_admin()
+    {
+        var sources = new FakeScanSources { TpmState = null };
+
+        var result = Scan(Clean(), sources, elevated: false);
+
+        Assert.Empty(result.Findings);
+        Assert.Equal(new[] { "Boot timer options: needs admin", "Boot signing options: needs admin", "TPM: needs admin" }, result.Skipped);
+        Assert.Equal(0, sources.BootReads);
+    }
+
+    [Fact]
+    public void A_check_that_fails_is_reported_and_the_rest_still_run()
+    {
+        var fake = Clean();
+        fake.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex", RegValue.Dword(0xFFFFFFFF));
+        var sources = new FakeScanSources { MitigationsFailure = new InvalidOperationException("cmdlet missing") };
+
+        var result = Scan(fake, sources);
+
+        Assert.Equal(new[] { "network-throttling" }, Ids(result));
+        Assert.Equal(new[] { "Exploit protection: cmdlet missing" }, result.Skipped);
+    }
+
+    [Theory]
+    [InlineData(0u, Severity.Placebo)]
+    [InlineData(9u, Severity.Placebo)]
+    [InlineData(100u, Severity.Harmful)]
+    [InlineData(150u, Severity.Placebo)]
+    public void System_responsiveness_outside_the_valid_range_is_flagged(uint value, Severity severity)
+    {
+        var fake = Clean();
+        fake.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "SystemResponsiveness", RegValue.Dword(value));
+
+        Assert.Equal(severity, Scan(fake).Findings.Single().Severity);
+    }
+
+    [Theory]
+    [InlineData(0u, 0u)]
+    [InlineData(8u, 0x20u)]
+    [InlineData(72u, 0x01u)]
+    [InlineData(64u, 0x21u)]
+    public void Supported_mitigation_and_ipv6_values_are_not_flagged(uint featureSettingsOverride, uint disabledComponents)
+    {
+        var fake = Clean();
+        fake.Registry.Set(RegHive.HKLM, Scanner.MemoryManagement, "FeatureSettingsOverride", RegValue.Dword(featureSettingsOverride));
+        fake.Registry.Set(RegHive.HKLM, Scanner.Tcpip6, "DisabledComponents", RegValue.Dword(disabledComponents));
+
+        Assert.Empty(Scan(fake).Findings);
+    }
+
+    [Theory]
+    [InlineData(0x26u)]
+    [InlineData(0x18u)]
+    public void Values_windows_writes_itself_are_not_flagged(uint prioritySeparation)
+    {
+        var fake = Clean();
+        fake.Registry.Set(RegHive.HKLM, Scanner.PriorityControl, "Win32PrioritySeparation", RegValue.Dword(prioritySeparation));
+        fake.Registry.Set(RegHive.HKLM, Scanner.MemoryManagement, "PagingFiles", RegValue.String(@"C:\pagefile.sys 0 0"));
+
+        Assert.Empty(Scan(fake).Findings);
+    }
+
+    [Fact]
+    public void Offload_fixes_use_each_adapters_own_default_and_leave_the_rest_alone()
+    {
+        var fake = Clean();
+        void Put(string adapter, string keyword, string value, string @default)
+        {
+            fake.NetAdapters.Properties.RemoveAll(p => p.Adapter == adapter && p.Keyword == keyword);
+            fake.NetAdapters.Properties.Add(new NetAdapterProperty(adapter, keyword, value, ["0", "1", "2", "3"], @default));
+        }
+        Put("Ethernet", "*UDPChecksumOffloadIPv4", "0", "3");
+        Put("Ethernet", "*TCPChecksumOffloadIPv4", "0", "3");
+        Put("Ethernet", "*LsoV2IPv4", "0", "1");
+        Put("Ethernet 2", "*UDPChecksumOffloadIPv4", "0", "1");
+        // Not findings: a user's Rx-only choice, and off because that driver's default is off.
+        Put("Ethernet 2", "*TCPChecksumOffloadIPv4", "2", "3");
+        Put("Ethernet 2", "*LsoV2IPv4", "0", "0");
+
+        var finding = Assert.Single(Scan(fake).Findings);
+        var applied = new TweakEngine(fake.Context, _journal).Apply([finding.Fix!], new ApplyOptions());
+
+        Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
+        string? Value(string adapter, string keyword) => fake.NetAdapters.Get(keyword).Single(p => p.Adapter == adapter).Value;
+        Assert.Equal("3", Value("Ethernet", "*UDPChecksumOffloadIPv4"));
+        Assert.Equal("3", Value("Ethernet", "*TCPChecksumOffloadIPv4"));
+        Assert.Equal("1", Value("Ethernet", "*LsoV2IPv4"));
+        Assert.Equal("1", Value("Ethernet 2", "*UDPChecksumOffloadIPv4"));
+        Assert.Equal("2", Value("Ethernet 2", "*TCPChecksumOffloadIPv4"));
+        Assert.Equal("0", Value("Ethernet 2", "*LsoV2IPv4"));
+    }
+
+    [Fact]
+    public void A_forced_speed_goes_back_to_auto_negotiation_on_that_adapter_only()
+    {
+        var fake = Clean();
+        fake.NetAdapters.Set("Ethernet", "*SpeedDuplex", "6");
+        // Not findings: auto-negotiation, a value the driver never set, and a driver that offers only one speed.
+        fake.NetAdapters.Properties.Add(new NetAdapterProperty("Ethernet 2", "*SpeedDuplex", "0", SpeedDuplexValues, Default: "0"));
+        fake.NetAdapters.Properties.Add(new NetAdapterProperty("Ethernet 3", "*SpeedDuplex", null, SpeedDuplexValues, Default: "0"));
+        fake.NetAdapters.Properties.Add(new NetAdapterProperty("Fiber", "*SpeedDuplex", "7", ["7"], Default: "7"));
+
+        var finding = Assert.Single(Scan(fake).Findings);
+
+        Assert.Equal(("speed-duplex-forced", Severity.Harmful), (finding.Id, finding.Severity));
+        Assert.Equal("Ethernet: *SpeedDuplex = 6", finding.Current);
+        var op = Assert.IsType<NetAdapterPropertyOp>(Assert.Single(finding.Fix!.Operations));
+        Assert.Equal(("Ethernet", "0"), (op.Adapter, op.Value));
+
+        var engine = new TweakEngine(fake.Context, _journal);
+        var applied = engine.Apply([finding.Fix!], new ApplyOptions());
+        Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
+        string? Value(string adapter) => fake.NetAdapters.Get("*SpeedDuplex").Single(p => p.Adapter == adapter).Value;
+        Assert.Equal(("0", "0", (string?)null, "7"), (Value("Ethernet"), Value("Ethernet 2"), Value("Ethernet 3"), Value("Fiber")));
+
+        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Equal("6", Value("Ethernet"));
+    }
+
+    [Theory]
+    [InlineData("Cfg.Enable", Severity.VanguardRisk)]
+    [InlineData("Dep.Enable", Severity.Harmful)]
+    [InlineData("Heap.TerminateOnError", Severity.Harmful)]
+    public void Control_flow_guard_off_is_a_vanguard_risk_and_other_exploit_protections_harmful(string mitigation, Severity severity)
+    {
+        var sources = new FakeScanSources();
+        sources.Mitigations[mitigation] = "OFF";
+
+        var finding = Assert.Single(Scan(Clean(), sources).Findings);
+
+        Assert.Equal(("exploit-protection-off", severity), (finding.Id, finding.Severity));
+        Assert.Contains(finding.Sources, s => s.Url.EndsWith("error-van-9002", StringComparison.Ordinal));
+        Assert.Contains("Program settings", finding.Instructions);
+    }
+
+    [Fact]
+    public void Hypervisor_off_is_only_flagged_when_memory_integrity_needs_it()
+    {
+        var fake = Clean();
+        var sources = new FakeScanSources();
+        sources.Boot.Clear();
+        sources.Boot.Add(new BootElement(Scanner.HypervisorLaunchType, null, 0));
+
+        Assert.Empty(Scan(fake, sources).Findings);
+
+        fake.Registry.Set(RegHive.HKLM, Scanner.DeviceGuard, "EnableVirtualizationBasedSecurity", RegValue.Dword(1));
+        Assert.Equal(new[] { "hypervisor-off" }, Ids(Scan(fake, sources)));
+    }
+
+    [Fact]
+    public void Memory_integrity_is_flagged_only_when_it_didnt_start_at_a_restart_after_it_was_turned_on()
+    {
+        var fake = Clean();
+        fake.Registry.Set(RegHive.HKLM, Scanner.Hvci, "Enabled", RegValue.Dword(1));
+        var sources = new FakeScanSources();
+
+        // Turned on since Windows started: it starts at the next restart.
+        sources.Written[Scanner.Hvci] = sources.Started.AddMinutes(30);
+        Assert.Empty(Scan(fake, sources).Findings);
+
+        // Turned on, then Windows restarted right away, and it still doesn't run.
+        sources.Written[Scanner.Hvci] = sources.Started.AddSeconds(-20);
+        var finding = Assert.Single(Scan(fake, sources).Findings);
+        Assert.Equal(("memory-integrity-not-running", Severity.VanguardRisk), (finding.Id, finding.Severity));
+        // Never an automatic fix: setup applies every one, and turning Memory integrity off is the user's call.
+        Assert.Null(finding.Fix);
+        Assert.Contains("Core isolation details", finding.Instructions);
+        var tweak = TweakCatalog.LoadEmbedded().Find("security.memory-integrity");
+        Assert.NotNull(tweak);
+        Assert.Contains($"Undo \"{tweak.Title}\" in History", finding.Instructions);
+        Assert.Contains($"--tweak {tweak.Id}", finding.Instructions);
+
+        // Running, Windows doesn't say, or turned off again.
+        sources.MemoryIntegrity = true;
+        Assert.Empty(Scan(fake, sources).Findings);
+        sources.MemoryIntegrity = null;
+        Assert.Empty(Scan(fake, sources).Findings);
+        sources.MemoryIntegrity = false;
+        fake.Registry.Set(RegHive.HKLM, Scanner.Hvci, "Enabled", RegValue.Dword(0));
+        Assert.Empty(Scan(fake, sources).Findings);
+    }
+
+    [Theory]
+    [InlineData("1.2, 2, 3", true, true, "TPM version 1.2")]
+    [InlineData("2.0, 0, 1.59", false, true, "TPM is turned off")]
+    [InlineData("2.0, 0, 1.59", true, false, "TPM is turned off")]
+    public void An_old_or_disabled_tpm_is_flagged(string version, bool enabled, bool activated, string current)
+    {
+        var sources = new FakeScanSources { TpmState = new TpmInfo(version, enabled, activated) };
+
+        var finding = Assert.Single(Scan(Clean(), sources).Findings);
+
+        Assert.Equal("tpm-missing", finding.Id);
+        Assert.Equal(current, finding.Current);
+    }
+
+    [Fact]
+    public void Drivers_vanguard_rejects_are_flagged_only_while_loaded()
+    {
+        var sources = new FakeScanSources();
+        sources.DriverList.Add(FakeScanSources.Driver("secnvme", owner: "oem3.inf", company: "Samsung Electronics"));
+        sources.DriverList.Add(FakeScanSources.Driver("iaStorVD", owner: "oem4.inf", running: false));
+
+        var finding = Assert.Single(Scan(Clean(), sources).Findings);
+
+        Assert.Equal(("vanguard-oem-driver", Severity.VanguardRisk), (finding.Id, finding.Severity));
+        Assert.Equal("secnvme.sys (third-party NVMe storage driver)", finding.Current);
+        Assert.Contains("NVM Express Controller", finding.Instructions);
+        Assert.Null(finding.Fix);
+    }
+
+    [Theory]
+    [InlineData("3.4.1.0", true)]
+    [InlineData("3.5.0.0", false)]
+    [InlineData(null, true)]
+    public void Mediatek_wifi_drivers_before_3_5_are_flagged(string? version, bool flagged)
+    {
+        var sources = new FakeScanSources();
+        sources.DriverList.Add(FakeScanSources.Driver("mtkwl6ex", owner: "oem5.inf", version: version));
+
+        Assert.Equal(flagged ? new[] { "vanguard-oem-driver" } : [], Ids(Scan(Clean(), sources)));
+    }
+
+    [Fact]
+    public void WinRing0_is_flagged_even_when_not_loaded()
+    {
+        var sources = new FakeScanSources();
+        sources.DriverList.Add(FakeScanSources.Driver("R0FanControl", running: false, file: @"C:\Program Files\Fan Control\WinRing0x64.sys"));
+        // GIGABYTE's fixed drivers can't be told apart by version, so they're only in the driver report.
+        sources.DriverList.Add(FakeScanSources.Driver("gdrv3", company: "GIGA-BYTE TECHNOLOGY CO., LTD."));
+
+        var finding = Assert.Single(Scan(Clean(), sources).Findings);
+
+        Assert.Equal(("vulnerable-driver", Severity.Harmful), (finding.Id, finding.Severity));
+        Assert.Equal("WinRing0x64.sys (installed)", finding.Current);
+        Assert.Contains(@"sc.exe delete R0FanControl, restart, then delete C:\Program Files\Fan Control\WinRing0x64.sys", finding.Instructions);
+    }
+
+    [Fact]
+    public void MSI_Afterburners_driver_is_flagged_with_the_winget_command_that_removes_it()
+    {
+        var sources = new FakeScanSources();
+        sources.DriverList.Add(FakeScanSources.Driver("RTCore64", company: "Micro-Star Int'l Co., Ltd.", file: @"C:\Program Files (x86)\MSI Afterburner\RTCore64.sys"));
+
+        var finding = Assert.Single(Scan(Clean(), sources).Findings);
+
+        Assert.Equal(("vulnerable-driver", Severity.Harmful), (finding.Id, finding.Severity));
+        Assert.Equal("RTCore64.sys (running)", finding.Current);
+        Assert.Contains("CVE-2019-16098", finding.Explanation);
+        Assert.Contains("winget uninstall --id Guru3D.Afterburner --exact", finding.Instructions);
+        Assert.Contains(finding.Sources, s => s.Url.EndsWith("CVE-2019-16098", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(60.0, 240, true)]
+    [InlineData(120.0, 144, true)]
+    [InlineData(239.757, 240, false)]
+    [InlineData(143.998, 144, false)]
+    public void A_monitor_below_its_top_rate_is_flagged(double hz, int max, bool flagged)
+    {
+        var sources = new FakeScanSources();
+        sources.Screens[0] = sources.Screens[0] with { RefreshHz = hz, MaxRefreshHz = max };
+        // A virtual screen (Parsec, Miracast) is never where the game runs.
+        sources.Screens.Add(new DisplayInfo("ParsecVDA", @"\\.\DISPLAY2", "Virtual", 1920, 1080, 60, 240));
+
+        var result = Scan(Clean(), sources);
+
+        Assert.Equal(flagged ? new[] { "refresh-below-max" } : [], Ids(result));
+        if (flagged)
+        {
+            Assert.Equal(FormattableString.Invariant($"LG ULTRAGEAR at {hz:0.##} Hz"), result.Findings[0].Current);
+            Assert.Equal($"{max} Hz", result.Findings[0].Expected);
+            var fix = result.Findings[0].Fix;
+            Assert.NotNull(fix);
+            Assert.Equal(TweakScope.User, fix.Scope);
+            // It waits for every game module's processes, as the graphics.highest-refresh-rate tweak does.
+            var op = Assert.IsType<DisplayRefreshOp>(Assert.Single(fix.Operations));
+            Assert.Equal(GameModules.All.SelectMany(m => m.Processes).Distinct(StringComparer.OrdinalIgnoreCase), op.RequiresClosed);
+            var tweak = TweakCatalog.LoadEmbedded().Find("graphics.highest-refresh-rate")!;
+            Assert.Equal(Assert.IsType<DisplayRefreshOp>(Assert.Single(tweak.Operations)).RequiresClosed, op.RequiresClosed);
+        }
+    }
+
+    [Theory]
+    [InlineData("RainbowSix")]
+    [InlineData("League of Legends")]
+    public void The_refresh_fix_waits_while_a_session_only_game_runs(string process)
+    {
+        var sources = new FakeScanSources();
+        sources.Screens[0] = sources.Screens[0] with { RefreshHz = 60, MaxRefreshHz = 240 };
+        var fake = Clean();
+        fake.Displays.Add("LG ULTRAGEAR", 1920, 1080, 60, [60, 240]);
+        fake.Processes.Running.Add(process);
+
+        var op = Assert.IsType<DisplayRefreshOp>(Assert.Single(Scan(fake, sources).Findings.Single(f => f.Id == "refresh-below-max").Fix!.Operations));
+
+        Assert.Equal($"Close {process} before applying.", new DisplayRefreshHandler(fake.Context).Evaluate(op).Note);
+    }
+
+    [Fact]
+    public void The_refresh_fix_sets_the_top_rate_and_undo_puts_the_old_one_back()
+    {
+        var fake = Clean();
+        fake.Displays.Add("LG ULTRAGEAR", 1920, 1080, 60, [60, 144, 240]);
+        var sources = new FakeScanSources();
+        sources.Screens[0] = sources.Screens[0] with { RefreshHz = 60, MaxRefreshHz = 240 };
+        var before = fake.Dump();
+        var engine = new TweakEngine(fake.Context, _journal);
+
+        var applied = engine.Apply([Scan(fake, sources).Findings.Single().Fix!], new ApplyOptions());
+
+        Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
+        Assert.Equal(240u, fake.Displays.Screens.Single().Hz);
+        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Equal(before, fake.Dump());
+    }
+
+    [Fact]
+    public void Access_denied_reads_as_needs_admin_and_a_boot_failure_skips_both_boot_checks()
+    {
+        var sources = new FakeScanSources
+        {
+            MitigationsFailure = new UnauthorizedAccessException("Access denied"),
+            BootFailure = new InvalidOperationException("Could not open the boot configuration."),
+        };
+
+        var result = Scan(Clean(), sources);
+
+        Assert.Empty(result.Findings);
+        Assert.Equal(
+            new[]
+            {
+                "Exploit protection: needs admin",
+                "Boot timer options: Could not open the boot configuration.",
+                "Boot signing options: Could not open the boot configuration.",
+            },
+            result.Skipped);
+    }
+}

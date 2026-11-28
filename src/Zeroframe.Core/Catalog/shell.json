@@ -1,0 +1,97 @@
+// A7. Explorer and taskbar preferences. Opt-in: these change how Windows looks, not how fast it is.
+[
+  {
+    "id": "shell.file-extensions", "category": "shell", "title": "Show file extensions", "description": "See .exe, .pdf and others",
+    "evidence": "recommended", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Makes disguised files (\"photo.jpg.exe\") easy to spot.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Show_Extensions_For_Known_File_Types.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Show_Extensions_For_Known_File_Types.reg#L3-L4" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "HideFileExt", "value": 0 }
+    ]
+  },
+  {
+    "id": "shell.hidden-files", "category": "shell", "title": "Show hidden files", "description": "Hidden folders become visible",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Useful for config files such as VALORANT's under AppData.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Show_Hidden_Folders.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Show_Hidden_Folders.reg#L3-L4" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "Hidden", "value": 1 }
+    ]
+  },
+  {
+    "id": "shell.open-this-pc", "category": "shell", "title": "Explorer opens This PC", "description": "Drives instead of Home",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Preference only.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Launch_File_Explorer_To_This_PC.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Launch_File_Explorer_To_This_PC.reg#L3-L4" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "LaunchTo", "value": 1 }
+    ]
+  },
+  {
+    "id": "shell.classic-context-menu", "category": "shell", "title": "Classic right-click menu", "description": "Skip \"Show more options\"",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Restores the full Windows 10 context menu. Takes effect after Explorer restarts.",
+    "undoNote": "Removes the key it created.",
+    "sources": [{ "label": "Win11Debloat Disable_Show_More_Options_Context_Menu.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Show_More_Options_Context_Menu.reg#L3-L4" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32", "name": "", "type": "string", "value": "" }
+    ]
+  },
+  {
+    "id": "shell.end-task", "category": "shell", "title": "End task on taskbar", "description": "Right-click to kill apps",
+    "evidence": "recommended", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Adds End task to taskbar right-click menus; handy for frozen games.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Enable_End_Task.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Enable_End_Task.reg#L3-L4" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarDeveloperSettings", "name": "TaskbarEndTask", "value": 1 }
+    ]
+  },
+  {
+    "id": "shell.taskview-button", "category": "shell", "title": "Hide Task view button", "description": "Cleaner taskbar",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Preference only; Win+Tab still works.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Hide_Taskview_Taskbar.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Hide_Taskview_Taskbar.reg#L3-L4" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "ShowTaskViewButton", "value": 0 }
+    ]
+  },
+  {
+    "id": "shell.search-icon", "category": "shell", "title": "Search as icon", "description": "Smaller taskbar search",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Preference only.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Show_Search_Icon.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Show_Search_Icon.reg#L3-L4" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Search", "name": "SearchboxTaskbarMode", "value": 1 }
+    ]
+  },
+  {
+    "id": "shell.animations-off", "category": "shell", "title": "Window animations off", "description": "Snappier window feel",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Removes animation delays in the desktop: no minimize, maximize or taskbar animations, menus, lists and tooltips don't slide or fade, and menus open after 200 ms instead of 400 ms. Other visual effects stay as you set them. No effect inside games.",
+    "undoNote": "Turns the animation bits it cleared back on, and restores each other value as it was or removes it if it wasn't set. Sign out to see the change.",
+    "requiresReboot": true,
+    // Win11Debloat writes the whole mask (9012078010000000). Of the bits it clears from Windows' 9E1E078012000000,
+    // only 1-3, 10 and 11 are in Microsoft's UserPreferencesMask table; bit 33 isn't, so it stays as the user has it.
+    "sources": [
+      { "label": "Microsoft: UserPreferencesMask (Windows 2000 registry reference)", "url": "https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc957204(v=technet.10)" },
+      { "label": "Win11Debloat Disable_Animations.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Animations.reg#L3-L4" },
+      { "label": "winutil tweaks.json (WPFTweaksDisplay: MenuShowDelay, MinAnimate)", "url": "https://github.com/ChrisTitusTech/winutil/blob/a94bf5d7008ddf87731a476f148c1334cca10ed2/config/tweaks.json#L782-L795" },
+      { "label": "winutil tweaks.json (WPFTweaksDisplay: TaskbarAnimations)", "url": "https://github.com/ChrisTitusTech/winutil/blob/a94bf5d7008ddf87731a476f148c1334cca10ed2/config/tweaks.json#L817-L823" },
+      { "label": "Microsoft: MinAnimate (Windows 2000 registry reference)", "url": "https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc938230(v=technet.10)" },
+      { "label": "Microsoft: MenuShowDelay (Windows 2000 registry reference)", "url": "https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978617(v=technet.10)" }
+    ],
+    "operations": [
+      // Bits 1 menu animation, 2 combo box animation, 3 list box smooth scrolling, 10 selection fade, 11 tooltip animation.
+      { "kind": "registryFlags", "hive": "HKCU", "path": "Control Panel\\Desktop", "name": "UserPreferencesMask", "clear": 3086 },
+      { "kind": "registry", "hive": "HKCU", "path": "Control Panel\\Desktop\\WindowMetrics", "name": "MinAnimate", "type": "string", "value": "0" },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "TaskbarAnimations", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Control Panel\\Desktop", "name": "MenuShowDelay", "type": "string", "value": "200" }
+    ]
+  }
+]

@@ -1,0 +1,6 @@
+# Bun sends anonymous crash reports unless this is off; it's the same as DO_NOT_TRACK=1.
+telemetry = false
+
+[install]
+# bun add writes the exact version, not a ^ range.
+exact = true

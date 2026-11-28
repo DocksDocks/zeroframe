@@ -1,0 +1,12 @@
+bin/
+obj/
+publish/
+artifacts/
+TestResults/
+*.user
+*.suo
+.vs/
+node_modules/
+ui/dist/
+.claude/worktrees/
+.claude/settings.local.json

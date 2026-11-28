@@ -1,0 +1,41 @@
+// H. Network. VALORANT plays over UDP, so TCP-only tweaks (Nagle, ACK frequency, autotuning, congestion
+// provider) don't affect it and aren't offered. Harmful changes (IPv6 off, autotuning off, offloads off,
+// NetworkThrottlingIndex) belong to the scanner, which undoes them.
+// Adapter properties are matched by registry keyword and applied to physical adapters only, never
+// to VPN adapters such as Tailscale's.
+[
+  {
+    "id": "network.eee-off", "category": "network", "title": "Energy-Efficient Ethernet off", "description": "No link sleep between packets",
+    "evidence": "measured", "tier": "safe", "profiles": ["competitive"],
+    "evidenceNote": "EEE puts the link to sleep between packets; waking costs up to 16.5 µs per burst and causes link drops on some Intel NICs.",
+    "undoNote": "Writes back each adapter's previous value. The adapter restarts for a few seconds.",
+    "sources": [
+      { "label": "Microsoft: Power management INF keywords", "url": "https://learn.microsoft.com/en-us/windows-hardware/drivers/network/standardized-inf-keywords-for-power-management" },
+      { "label": "Intel: I225/I226 EEE guidance", "url": "https://www.intel.com/content/www/us/en/support/articles/000093989/ethernet-products.html" }
+    ],
+    "operations": [{ "kind": "netAdapterProperty", "keyword": "*EEE", "value": "0" }]
+  },
+  {
+    "id": "network.realtek-green-ethernet-off", "category": "network", "title": "Green Ethernet off", "description": "Realtek power saving off",
+    "evidence": "situational", "tier": "safe", "profiles": ["competitive"], "appliesWhen": ["nic.realtek"],
+    "evidenceNote": "Realtek's power-saving variants. Realtek doesn't document them and there's no latency data, but turning them off is harmless on a desktop.",
+    "undoNote": "Writes back each adapter's previous value. The adapter restarts for a few seconds.",
+    "sources": [{ "label": "Microsoft: Power management INF keywords", "url": "https://learn.microsoft.com/en-us/windows-hardware/drivers/network/standardized-inf-keywords-for-power-management" }],
+    "operations": [
+      { "kind": "netAdapterProperty", "keyword": "EnableGreenEthernet", "value": "0" },
+      { "kind": "netAdapterProperty", "keyword": "PowerSavingMode", "value": "0" },
+      { "kind": "netAdapterProperty", "keyword": "AdvancedEEE", "value": "0" }
+    ]
+  },
+  {
+    "id": "network.interrupt-moderation-off", "category": "network", "title": "Interrupt moderation off", "description": "Microseconds, more CPU",
+    "evidence": "recommended", "tier": "moderate", "profiles": ["competitive"],
+    "evidenceNote": "Microsoft lists it for the lowest latency at a CPU cost. The gain is microseconds against millisecond ping; harmless at game packet rates.",
+    "undoNote": "Writes back each adapter's previous value. The adapter restarts for a few seconds.",
+    "sources": [
+      { "label": "Microsoft: Performance tuning network adapters", "url": "https://learn.microsoft.com/en-us/windows-server/networking/technologies/network-subsystem/net-sub-performance-tuning-nics" },
+      { "label": "djdallmann GamingPCSetup network research", "url": "https://github.com/djdallmann/GamingPCSetup/blob/master/CONTENT/RESEARCH/NETWORK/README.md" }
+    ],
+    "operations": [{ "kind": "netAdapterProperty", "keyword": "*InterruptModeration", "value": "0" }]
+  }
+]

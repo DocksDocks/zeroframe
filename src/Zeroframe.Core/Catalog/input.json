@@ -1,0 +1,50 @@
+// K. Input. VALORANT reads raw input, but desktop acceleration still affects menus and other games.
+[
+  {
+    "id": "input.mouse-acceleration-off", "category": "input", "title": "Mouse acceleration off", "description": "1:1 pointer movement",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat", "competitive"],
+    "evidenceNote": "Turns off \"Enhance pointer precision\" through the Windows API, so it applies immediately and is saved to your profile.",
+    "undoNote": "Restores the previous acceleration values.",
+    "sources": [
+      { "label": "Microsoft: SystemParametersInfo (SPI_SETMOUSE)", "url": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow" },
+      { "label": "Win11Debloat Disable_Enhance_Pointer_Precision.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Enhance_Pointer_Precision.reg#L3-L6" }
+    ],
+    "operations": [{ "kind": "pointer", "acceleration": false }]
+  },
+  {
+    "id": "input.pointer-speed-default", "category": "input", "title": "Pointer speed 6/11", "description": "No skipped or doubled pixels",
+    "evidence": "recommended", "tier": "moderate", "scope": "user", "profiles": ["competitive"],
+    "evidenceNote": "Speed 10 (the 6th notch) is the only setting that maps one count to one pixel. Changes how the desktop feels if you use another speed.",
+    "undoNote": "Restores the previous pointer speed.",
+    "sources": [{ "label": "Microsoft: SystemParametersInfo (SPI_SETMOUSESPEED)", "url": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow" }],
+    "operations": [{ "kind": "pointer", "speed": 10 }]
+  },
+  {
+    "id": "input.accessibility-hotkeys-off", "category": "input", "title": "Accessibility hotkeys off", "description": "No Sticky Keys popup mid-game",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat", "competitive"],
+    "evidenceNote": "Clears only the hotkey bit for Sticky, Filter and Toggle Keys (Shift five times, right Shift held, Num Lock held). The features themselves stay as you set them.",
+    "undoNote": "Restores each flags value as it was.",
+    "sources": [
+      { "label": "Microsoft: STICKYKEYS structure", "url": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-stickykeys" },
+      { "label": "Microsoft: FILTERKEYS structure", "url": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-filterkeys" },
+      { "label": "Microsoft: TOGGLEKEYS structure", "url": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-togglekeys" }
+    ],
+    "operations": [
+      { "kind": "registryFlags", "hive": "HKCU", "path": "Control Panel\\Accessibility\\StickyKeys", "name": "Flags", "clear": 4 },
+      { "kind": "registryFlags", "hive": "HKCU", "path": "Control Panel\\Accessibility\\Keyboard Response", "name": "Flags", "clear": 4 },
+      { "kind": "registryFlags", "hive": "HKCU", "path": "Control Panel\\Accessibility\\ToggleKeys", "name": "Flags", "clear": 4 }
+    ]
+  },
+  {
+    "id": "input.keyboard-repeat", "category": "input", "title": "Fastest key repeat", "description": "Shortest delay, fastest rate",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["competitive"],
+    "evidenceNote": "Typing preference. Games read key down and up, so movement isn't affected. Applies after sign-out.",
+    "undoNote": "Restores each value as it was.",
+    "requiresReboot": true,
+    "sources": [{ "label": "Microsoft: SystemParametersInfo (SPI_SETKEYBOARDDELAY)", "url": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfow" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Control Panel\\Keyboard", "name": "KeyboardDelay", "type": "string", "value": "0" },
+      { "kind": "registry", "hive": "HKCU", "path": "Control Panel\\Keyboard", "name": "KeyboardSpeed", "type": "string", "value": "31" }
+    ]
+  }
+]

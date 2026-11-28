@@ -1,0 +1,153 @@
+// A3. AI features. Values from Win11Debloat's Regfiles and Microsoft's WindowsAI policy documentation.
+[
+  {
+    "id": "ai.recall", "category": "ai", "title": "Recall off and removed", "description": "No screen snapshots",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Blocks Recall from saving snapshots and from being enabled, for every account; the feature is also removed if present.",
+    "undoNote": "Restores each policy value and the optional feature's previous state.",
+    "sources": [
+      { "label": "Microsoft: Manage Recall", "url": "https://learn.microsoft.com/en-us/windows/client-management/manage-recall" },
+      { "label": "Win11Debloat Disable_AI_Recall.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_AI_Recall.reg#L6-L13" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI", "name": "DisableAIDataAnalysis", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI", "name": "AllowRecallEnablement", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI", "name": "TurnOffSavingSnapshots", "value": 1 },
+      { "kind": "optionalFeature", "name": "Recall", "enabled": false }
+    ]
+  },
+  {
+    // Of the Recall policies, Microsoft documents only DisableAIDataAnalysis for users; AllowRecallEnablement is
+    // device-only and TurnOffSavingSnapshots isn't in the WindowsAI Policy CSP, so they stay machine-wide in ai.recall.
+    "id": "ai.recall-user", "category": "ai", "title": "Recall snapshots off", "description": "No snapshots for this account",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "The per-user copy of \"Turn off saving snapshots for use with Recall\": Recall saves no snapshots for this account, and deletes any it saved.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: WindowsAI Policy CSP (DisableAIDataAnalysis)", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-windowsai#disableaidataanalysis" },
+      { "label": "Win11Debloat Disable_AI_Recall.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_AI_Recall.reg#L3-L4" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Policies\\Microsoft\\Windows\\WindowsAI", "name": "DisableAIDataAnalysis", "value": 1 }
+    ]
+  },
+  {
+    // The per-user copies of this policy and ai.copilot's moved to ai.click-to-do-user and ai.copilot-user (selection
+    // version 3): Zeroframe's service makes machine changes, and only the user's own process per-user ones.
+    "id": "ai.click-to-do", "category": "ai", "title": "Click to Do off", "description": "No AI screen actions",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "The Click to Do policy for every account on this PC: turns off the on-screen AI action overlay.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Click_to_Do.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Click_to_Do.reg#L3-L7" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI", "name": "DisableClickToDo", "value": 1 }
+    ]
+  },
+  {
+    "id": "ai.click-to-do-user", "category": "ai", "title": "Click to Do account policy", "description": "Off for this account too",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "The per-user copy of the Click to Do policy in ai.click-to-do, for this account.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Click_to_Do.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Click_to_Do.reg#L3-L7" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Policies\\Microsoft\\Windows\\WindowsAI", "name": "DisableClickToDo", "value": 1 }
+    ]
+  },
+  {
+    "id": "ai.copilot", "category": "ai", "title": "Windows Copilot off", "description": "No Copilot button or service",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "The \"Turn off Windows Copilot\" policy for every account on this PC; it also hides the taskbar button.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: WindowsAI Policy CSP (TurnOffWindowsCopilot)", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-windowsai#turnoffwindowscopilot" },
+      { "label": "Win11Debloat Disable_Copilot.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Copilot.reg#L7-L13" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsCopilot", "name": "TurnOffWindowsCopilot", "value": 1 }
+    ]
+  },
+  {
+    "id": "ai.copilot-user", "category": "ai", "title": "Windows Copilot account policy", "description": "Off for this account too",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "The per-user copy of the \"Turn off Windows Copilot\" policy in ai.copilot, for this account.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: WindowsAI Policy CSP (TurnOffWindowsCopilot)", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-windowsai#turnoffwindowscopilot" },
+      { "label": "Win11Debloat Disable_Copilot.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Copilot.reg#L7-L13" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Policies\\Microsoft\\Windows\\WindowsCopilot", "name": "TurnOffWindowsCopilot", "value": 1 }
+    ]
+  },
+  {
+    "id": "ai.copilot-button", "category": "ai", "title": "Hide Copilot button", "description": "No Copilot on the taskbar",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "The taskbar's own Copilot button setting, next to the policy in ai.copilot.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Copilot.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Copilot.reg#L3-L5" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "ShowCopilotButton", "value": 0 }
+    ]
+  },
+  {
+    "id": "ai.fabric-service", "category": "ai", "title": "AI service on demand", "description": "No AI service at boot",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "WSAIFabricSvc stops starting at boot; Disabled already counts as done.",
+    "undoNote": "Restores the service's previous start type.",
+    "sources": [{ "label": "Win11Debloat Disable_AI_Service_Auto_Start.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_AI_Service_Auto_Start.reg#L3-L4" }],
+    "operations": [{ "kind": "service", "name": "WSAIFabricSvc", "start": "manual" }]
+  },
+  {
+    "id": "ai.paint", "category": "ai", "title": "Paint AI off", "description": "No Cocreator or generative tools",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Paint policies for its five AI features.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Paint_AI_Features.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Paint_AI_Features.reg#L3-L8" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Paint", "name": "DisableCocreator", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Paint", "name": "DisableGenerativeFill", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Paint", "name": "DisableImageCreator", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Paint", "name": "DisableGenerativeErase", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Paint", "name": "DisableRemoveBackground", "value": 1 }
+    ]
+  },
+  {
+    "id": "ai.notepad", "category": "ai", "title": "Notepad AI off", "description": "No rewrite or summarize",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Notepad policy for its AI features.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Notepad_AI_Features.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Notepad_AI_Features.reg#L3-L4" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\WindowsNotepad", "name": "DisableAIFeatures", "value": 1 }
+    ]
+  },
+  {
+    "id": "ai.edge", "category": "ai", "title": "Edge AI off", "description": "No Copilot in Edge",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Edge policies; they only matter while Edge is installed and keep a reinstall clean.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Win11Debloat Disable_Edge_AI_Features.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Edge_AI_Features.reg#L3-L12" },
+      { "label": "Microsoft Edge policies", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "CopilotCDPPageContext", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "CopilotPageContext", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "HubsSidebarEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "Microsoft365CopilotChatIconEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "EdgeEntraCopilotPageContext", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "EdgeHistoryAISearchEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "ComposeInlineEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "GenAILocalFoundationalModelSettings", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "NewTabPageBingChatEnabled", "value": 0 }
+    ]
+  },
+  {
+    "id": "ai.settings-page", "category": "ai", "title": "Hide AI settings page", "description": "Settings stops promoting AI",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Adds aicomponents to the Settings hide list, merged with pages already hidden.",
+    "undoNote": "Removes only this page from the hide list.",
+    "sources": [{ "label": "Microsoft: Settings page visibility policy", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-settings#pagevisibilitylist" }],
+    "operations": [{ "kind": "settingsPageVisibility", "token": "aicomponents" }]
+  }
+]
