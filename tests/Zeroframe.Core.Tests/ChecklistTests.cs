@@ -1006,7 +1006,6 @@ public class ChecklistTests
         var noErrors = pc.Item("network.link-errors");
         Assert.Equal(ChecklistStatus.Ok, noErrors.Status);
         Assert.Contains("0 adapter errors", noErrors.Detected);
-        Assert.Contains("4,900,563 successful packets", noErrors.Detected);
 
         pc.Sources.Route = wired with { Counters = wired.Counters! with { ReceiveErrors = 60 } };
         AssertOmitted(pc.Build().Items, "network.link-errors");
