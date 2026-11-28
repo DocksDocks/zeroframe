@@ -62,6 +62,17 @@ function Get-PublishFile([string]$Root, [string]$Relative) {
     $item
 }
 
+function Copy-PublishNotices([string]$Repository, [string]$Staging) {
+    foreach ($name in 'LICENSE', 'THIRD_PARTY_NOTICES.md') {
+        $source = Get-PublishFile $Repository $name
+        if (-not $source -or $source.Length -eq 0) {
+            throw "Missing or empty publish notice: $name."
+        }
+        $null = Get-PublishFile $Staging $name
+        [IO.File]::Copy($source.FullName, (Join-Path $Staging $name), $false)
+    }
+}
+
 function Get-PreviousPublish([string]$Output) {
     Assert-PublishDirectory $Output
     $manifest = Get-PublishFile $Output $PublishManifest
