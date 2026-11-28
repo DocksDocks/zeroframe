@@ -96,7 +96,6 @@ export function AppSidebar({ route }: { route: Route }) {
   )
 }
 
-/** The app icon, from assets/icon/make.mjs. */
 function Logo() {
   return <img src="/zeroframe.png" alt="" className="size-6 shrink-0" />
 }
