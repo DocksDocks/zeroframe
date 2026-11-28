@@ -275,26 +275,35 @@ public class MsiModeTests
 
         Assert.NotEmpty(devices);
         Assert.All(devices, d => Assert.StartsWith(@"PCI\", d.InstanceId, StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(devices, d => d.Messages > 0 || d.Lines.Length > 0);
-        // Display adapters on PCI report their class and interrupt support, and their driver's INF writes the MSI keys. A virtual
-        // machine's display adapter, such as a GitHub runner's, isn't on PCI.
+        var physical = !new WindowsChecklistSources().Processor().VirtualMachine;
+        if (physical)
+            Assert.Contains(devices, d => d.Messages > 0 || d.Lines.Length > 0);
+        // A virtual PCI display can expose its identity without interrupt resources or MSI settings.
         var displays = Wmi.Query(@"root\cimv2", "SELECT PNPDeviceID FROM Win32_VideoController")
             .Select(o => o["PNPDeviceID"] as string)
             .OfType<string>()
             .Where(id => id.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase));
-        Assert.All(displays, id => Assert.Contains(devices, d => d.InstanceId.Equals(id, StringComparison.OrdinalIgnoreCase)
-            && d.ClassCode >> 8 == 0x03 && d.Supports != PciInterruptSupport.None && d.Driver is not null && d.Keys != MsiKeys.None));
+        foreach (var id in displays)
+        {
+            var display = Assert.Single(devices, d => d.InstanceId.Equals(id, StringComparison.OrdinalIgnoreCase));
+            if (physical)
+                Assert.True(display.ClassCode >> 8 == 0x03 && display.Supports != PciInterruptSupport.None && display.Driver is not null && display.Keys != MsiKeys.None);
+        }
         Assert.All(InterruptAudit.Run(devices), a => Assert.True(a.Status is MsiStatus.On or MsiStatus.Switchable || a.Why is not null));
         // Device Manager's problem codes, as WMI reports them (0 = working).
         var codes = Wmi.Query(@"root\cimv2", @"SELECT DeviceID, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE DeviceID LIKE 'PCI\\%'")
             .ToDictionary(o => (string)o["DeviceID"], o => Convert.ToUInt32(o["ConfigManagerErrorCode"]), StringComparer.OrdinalIgnoreCase);
         Assert.All(devices, d => Assert.Equal(codes[d.InstanceId] is 0 ? (uint?)null : codes[d.InstanceId], d.Problem));
         // The single-device read (which also reaches unplugged devices) agrees with the listing, and dates the key.
-        var withValue = devices.First(d => d.MsiSupported is not null);
-        var setting = new WindowsPciDevices().GetMsiSupported(withValue.InstanceId);
-        Assert.Equal(withValue.MsiSupported, setting?.Value);
-        Assert.InRange(setting!.Written, new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero), DateTimeOffset.UtcNow);
-        Assert.InRange(setting.Installed!.Value, new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero), DateTimeOffset.UtcNow);
+        var withValue = devices.FirstOrDefault(d => d.MsiSupported is not null);
+        if (physical) Assert.NotNull(withValue);
+        if (withValue is not null)
+        {
+            var setting = new WindowsPciDevices().GetMsiSupported(withValue.InstanceId);
+            Assert.Equal(withValue.MsiSupported, setting?.Value);
+            Assert.InRange(setting!.Written, new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero), DateTimeOffset.UtcNow);
+            Assert.InRange(setting.Installed!.Value, new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero), DateTimeOffset.UtcNow);
+        }
         Assert.Null(new WindowsPciDevices().GetMsiSupported(@"PCI\VEN_FFFF&DEV_FFFF\0"));
     }
 

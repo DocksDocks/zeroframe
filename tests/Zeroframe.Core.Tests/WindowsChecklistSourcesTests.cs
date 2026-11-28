@@ -184,8 +184,17 @@ public sealed class WindowsChecklistSourcesTests
         Assert.Empty(_sources.SystemEvents("Zeroframe-No-Such-Provider", [], TimeSpan.FromDays(3650)));
         var events = _sources.SystemEvents("Microsoft-Windows-Kernel-Processor-Power", [55], TimeSpan.MaxValue);
         Assert.All(events, e => Assert.Equal(("Microsoft-Windows-Kernel-Processor-Power", 55), (e.Provider, e.Id)));
-        // Logged once per CPU at every boot, so a PC that has booted twice shows the order.
-        Assert.True(events.Count < 2 || events[0].Time >= events[^1].Time);
+        for (int i = 1; i < events.Count; i++)
+            Assert.True(events[i - 1].Time >= events[i].Time);
+    }
+
+    [Fact]
+    public void System_log_clock_corrections_preserve_events_in_timestamp_order()
+    {
+        var start = DateTimeOffset.UnixEpoch;
+        List<LoggedEvent> events = [new("test", 1, start), new("test", 2, start.AddMinutes(1)), new("test", 3, start.AddMinutes(-1))];
+        WindowsChecklistSources.OrderByEventTime(events);
+        Assert.Equal(new[] { 2, 1, 3 }, events.Select(e => e.Id));
     }
 
     [Fact]

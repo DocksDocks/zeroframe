@@ -117,7 +117,19 @@ public sealed class WindowsChecklistSources : IChecklistSources
                     events.Add(new LoggedEvent(record.ProviderName ?? provider, record.Id, new DateTimeOffset(time)));
             }
         }
+        OrderByEventTime(events);
         return events;
+    }
+
+    internal static void OrderByEventTime(List<LoggedEvent> events)
+    {
+        // Windows returns record order. A clock correction can put timestamps out of order.
+        for (int i = 1; i < events.Count; i++)
+        {
+            if (events[i - 1].Time >= events[i].Time) continue;
+            events.Sort(static (a, b) => b.Time.CompareTo(a.Time));
+            break;
+        }
     }
 
     private static FirmwareInfo ReadFirmware()
