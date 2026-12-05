@@ -78,6 +78,12 @@ public static class NvidiaSettings
             new("DEFAULT", 0x4000, "16 GB"),
             new("MAX", 0xFFFFFFFF, "Unlimited"),
         ]),
+        // NvidiaAudit finds a user value of Off. No catalog tweak sets it.
+        new("PS_SHADERDISKCACHE", 0x00198FFF, "Shader Cache", Default: 1,
+        [
+            new("OFF", 0, "Off"),
+            new("ON", 1, "On"),
+        ]),
     ];
 
     public static NvidiaSetting? Find(string name) => All.FirstOrDefault(s => s.Name.Equals(name, StringComparison.Ordinal));
