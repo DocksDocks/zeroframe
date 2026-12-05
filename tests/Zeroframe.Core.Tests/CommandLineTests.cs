@@ -28,8 +28,8 @@ public class CommandLineTests
     {
         string[] verbs =
         [
-            "help", "--help", "-h", "/?", "status", "list", "show", "operations", "plan", "scan", "drivers", "checklist", "apply",
-            "setup", "select", "history", "revert", "export-profile",
+            "help", "--help", "-h", "/?", "status", "list", "show", "operations", "plan", "scan", "drivers", "nvidia", "checklist",
+            "apply", "setup", "select", "history", "revert", "export-profile",
         ];
 
         Assert.Equal(verbs.Order(StringComparer.Ordinal), Commands.Verbs.Keys.Order(StringComparer.Ordinal));
@@ -106,6 +106,18 @@ public class CommandLineTests
         var line = CommandLine.Parse(["select", "--include", "apps.maps,apps.xbox-app", "--include=apps.onedrive"]);
 
         Assert.Equal(["apps.maps", "apps.xbox-app", "apps.onedrive"], line.Values("include"));
+    }
+
+    [Fact]
+    public void File_options_keep_a_comma_in_the_path()
+    {
+        var nip = CommandLine.Parse(["nvidia", "--nip", @"C:\Saves, old\profiles.nip"]);
+        var html = CommandLine.Parse(["checklist", @"--html=C:\Pages\a,b.html"]);
+        var profile = CommandLine.Parse(["plan", "--profile", " home,office.json"]);
+
+        Assert.Equal(@"C:\Saves, old\profiles.nip", nip.Value("nip"));
+        Assert.Equal(@"C:\Pages\a,b.html", html.Value("html"));
+        Assert.Equal(" home,office.json", profile.Value("profile"));
     }
 
     [Fact]

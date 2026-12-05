@@ -93,6 +93,7 @@ public sealed class CliChangeTests : IDisposable
         (["plan"], 0, "  Selection:  ", null),
         (["scan"], 0, "Scanning...", "  Selection:  "),
         (["drivers"], 0, "Drivers that didn't come with Windows:", null),
+        (["nvidia"], 0, "Reading the NVIDIA driver settings (nothing changes)...", null),
         (["checklist"], 0, "Reading the PC (nothing changes)...", null),
         (["apply", "--restart"], 2, "\"apply\" doesn't take --restart.", null),
         (["setup", "--dry-run"], 2, "\"setup\" doesn't take --dry-run.", null),
@@ -147,6 +148,146 @@ public sealed class CliChangeTests : IDisposable
         Assert.Contains("Interrupts of PCI devices", output, StringComparison.Ordinal);
         Assert.Contains("use message-signaled interrupts (MSI)", output, StringComparison.Ordinal);
         Assert.DoesNotContain("can't read them", output, StringComparison.Ordinal);
+    }
+
+    // Setting IDs from NvApiDriverSettings.h (github.com/NVIDIA/nvapi).
+    private const uint PowerMode = 0x1057EB71;
+    private const uint MaxFrameRate = 0x10835002;
+    private const uint ShaderCache = 0x00198FFF;
+    private const string ValorantExe = "VALORANT-Win64-Shipping.exe";
+
+    [Fact]
+    public void The_Nvidia_report_prints_values_and_saves_a_nip_file()
+    {
+        // The report and the file need no admin rights.
+        _elevated = false;
+        // On a fresh install, the base profile forces V-Sync on, and VALORANT's profile is one that someone made.
+        var valorant = _platform.Nvidia.Profiles.Single(p => p.Apps.Contains(ValorantExe));
+        valorant.User[MaxFrameRate] = 141;
+        valorant.User[ShaderCache] = 0;
+        valorant.Programs.Add(new NvidiaProgram("VALORANT.exe", FriendlyName: "VALORANT"));
+        _platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Tool") { Apps = { "tool.exe" }, User = { [PowerMode] = 1 } });
+        _platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Float tool")
+        {
+            Apps = { "float.exe" }, UserTyped = { [0x10000001] = new NvidiaTypedValue.Float(1.5f) },
+        });
+        _platform.Processes.Running.Add("VALORANT-Win64-Shipping");
+        _sources.ServiceList.Add(new ServiceInfo("NVDisplay.ContainerLocalSystem", "NVIDIA Display Container LS", ServiceStart.Automatic));
+        var file = _folder.Track("profiles.nip");
+
+        var (code, output, _) = Run("nvidia", "--nip", file);
+
+        Assert.Equal(0, code);
+        var lines = Lines(output);
+        Assert.Equal("Reading the NVIDIA driver settings (nothing changes)...", lines[0]);
+        // The verify flows look for the driver line and for the headings, which come before their values.
+        Assert.Equal(new[]
+        {
+            "NVIDIA driver 610.88", "Global profile: Base Profile", "Game: VALORANT (VALORANT-Win64-Shipping.exe)",
+            "Game: Rainbow Six Siege (RainbowSix.exe)", "Game: League of Legends (League of Legends.exe)",
+        }, lines.Where(l => l.StartsWith("NVIDIA driver ", StringComparison.Ordinal) || l.StartsWith("Global profile", StringComparison.Ordinal)
+            || l.StartsWith("Game", StringComparison.Ordinal)));
+        AssertFollow(lines,
+            "NVIDIA driver 610.88",
+            "  G-SYNC on the fastest display: not reported as on",
+            "  NVIDIA services that this account can see:",
+            "    NVIDIA Display Container LS (NVDisplay.ContainerLocalSystem): Automatic");
+        AssertFollow(lines, "Global profile: Base Profile", "  Vertical Sync = On");
+        // The engine evaluates the tweaks: pending, with the step first.
+        AssertFollow(lines,
+            "Game: VALORANT (VALORANT-Win64-Shipping.exe)",
+            "  Profile: VALORANT-Win64-Shipping.exe",
+            "    Shader Cache = Off",
+            "    Max Frame Rate = 141 FPS",
+            "  Settings that matter in a competitive game:",
+            "    Vertical Sync: On (a user value in the global profile \"Base Profile\")",
+            "      Zeroframe tweak nvidia.valorant-vsync-app sets Use the application setting: pending",
+            "        First: Close VALORANT-Win64-Shipping.exe before applying.");
+        Assert.Contains("    Max Frame Rate: 141 FPS (a user value in the profile \"VALORANT-Win64-Shipping.exe\")", lines);
+        Assert.Contains("    Shader disk cache maximum size: 16 GB (the driver default)", lines);
+        AssertFollow(lines, "Game: Rainbow Six Siege (RainbowSix.exe)", "  No profile lists RainbowSix.exe, so the global profile applies.");
+        AssertFollow(lines,
+            "Other profiles with user values",
+            "  Tool",
+            "    Power management mode = Prefer maximum performance",
+            "  Float tool",
+            "    0x10000001 = 1.5");
+        AssertFollow(lines,
+            "Shader cache problems",
+            "  The profile \"VALORANT-Win64-Shipping.exe\" of VALORANT",
+            "    Shader Cache = Off (driver default: On)");
+        Assert.Contains("    " + NvidiaAudit.PerGameStatement, lines);
+        // The file leaves out the profile with a FLOAT value, and names it.
+        AssertFollow(lines,
+            "NVIDIA Profile Inspector file",
+            "  The file does not hold these profiles, because it cannot hold all of their data:",
+            "    Float tool: a FLOAT value (setting 0x10000001)",
+            $"  Saved {file} with 3 profiles:",
+            "    Base Profile",
+            "    VALORANT-Win64-Shipping.exe",
+            "    Tool",
+            "  The file does not keep the friendly names of programs. A friendly name is only a label: it does not change the program that the driver finds.",
+            "  The result of an import depends on NVIDIA Profile Inspector and on the driver that gets the file. Examples:",
+            "    A program that the profile lists already keeps its own find file.",
+            "    A value that is the same as the NVIDIA value comes back as the NVIDIA value.",
+            "    The driver skips a setting that it does not know.");
+        Assert.Equal(new[] { "Base Profile", ValorantExe, "Tool" }, NvidiaNipTests.Read(file).Select(p => p.ProfileName));
+    }
+
+    [Fact]
+    public void The_Nvidia_nip_file_is_not_overwritten_without_yes()
+    {
+        var file = _folder.Write("profiles.nip", "kept");
+
+        var refused = Assert.Throws<UsageException>(() => Run("nvidia", "--nip", file));
+
+        Assert.Equal($"{file} already exists. Pass --yes to overwrite it.", refused.Message);
+        Assert.Equal("kept", File.ReadAllText(file));
+
+        var (code, output, _) = Run("nvidia", "--nip", file, "--yes");
+
+        Assert.Equal(0, code);
+        Assert.Contains($"  Saved {file} with 2 profiles:", Lines(output));
+        Assert.Equal(new[] { "Base Profile", ValorantExe }, NvidiaNipTests.Read(file).Select(p => p.ProfileName));
+    }
+
+    [Fact]
+    public void The_Nvidia_report_without_a_driver_saves_nothing()
+    {
+        var file = _folder.Track("profiles.nip");
+        // With a driver but no profile that someone changed, there is nothing to save either.
+        _platform.Nvidia.Global.User.Clear();
+        _platform.Nvidia.Profiles.RemoveAll(p => !p.Predefined);
+
+        var unchanged = Run("nvidia", "--nip", file);
+
+        Assert.Equal(0, unchanged.Code);
+        AssertFollow(Lines(unchanged.Out),
+            "NVIDIA Profile Inspector file",
+            "  No profile has a user value, and a user added no profile or program.",
+            $"  There is nothing to save, so Zeroframe did not write {file}.");
+        Assert.False(File.Exists(file));
+
+        _platform.Nvidia.Available = false;
+        var (code, output, _) = Run("nvidia", "--nip", file);
+
+        Assert.Equal(0, code);
+        Assert.Equal(new[]
+        {
+            "Reading the NVIDIA driver settings (nothing changes)...", "No NVIDIA driver answered on this PC.",
+            $"There is nothing to save, so Zeroframe did not write {file}.", "",
+        }, Lines(output));
+        Assert.False(File.Exists(file));
+    }
+
+    private static List<string> Lines(string output) => [.. output.Split('\n').Select(line => line.TrimEnd('\r'))];
+
+    /// <summary>The lines hold <paramref name="block"/>, one line after another, from the first line that is its first line.</summary>
+    private static void AssertFollow(List<string> lines, params string[] block)
+    {
+        var start = lines.IndexOf(block[0]);
+        Assert.True(start >= 0, $"No line \"{block[0]}\".");
+        Assert.Equal(block, lines.Skip(start).Take(block.Length));
     }
 
     private JsonElement[] ChangeRecords => File.Exists(_changeLog.Current) ? ChangeLogWriterTests.ReadRecords(_changeLog.Current) : [];
