@@ -159,9 +159,10 @@ internal sealed unsafe class NvApi
         return profile;
     }
 
-    /// <summary>The profile the driver uses for the program; 0 when no profile lists it.</summary>
-    internal nint FindApplication(nint session, string app) => FindApplication(session, app, out _);
-
+    /// <summary>
+    /// The profile that the lookup of the name in the driver gives, and the program entry that it found; 0 when no profile
+    /// lists the name. Refuses an ambiguous name.
+    /// </summary>
     private nint FindApplication(nint session, string app, out DrsApplication application)
     {
         var status = FindApplicationByName(session, app, out var profile, out application);

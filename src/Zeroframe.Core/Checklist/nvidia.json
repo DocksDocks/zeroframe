@@ -40,5 +40,20 @@
       { "label": "Microsoft: Change your screen resolution and layout", "url": "https://support.microsoft.com/en-us/windows/hardware/display-graphics/change-your-screen-resolution-and-layout-in-windows" }
     ],
     "optional": true
+  },
+  {
+    "id": "nvidia.shader-cache",
+    "section": "nvidia",
+    "appliesWhen": ["gpu.nvidia"],
+    "title": "Check the shader cache",
+    "why": "The NVIDIA Control Panel help says that shader compilation is a common cause of stutter, and that the shader cache keeps compiled shaders for the next runs of a game. The check shows the shader cache values that someone set in a global profile or in the profile of a supported game.",
+    "steps": [
+      "In the NVIDIA Control Panel, open Manage 3D settings. For a global profile, use the Global Settings tab. For the profile of a game, use the Program Settings tab and select the game.",
+      "Set Shader Cache Size to a limit that is large enough for the games that you play and not larger than your free disk space. For a game, you can also select Use global setting.",
+      "If the check finds the value again, remove the user value of the shader cache setting in NVIDIA Profile Inspector."
+    ],
+    "sources": [
+      { "label": "NVIDIA Control Panel help: Manage 3D settings", "url": "https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-us/mergedProjects/nv3d/Manage_3D_Settings_(reference).htm" }
+    ]
   }
 ]

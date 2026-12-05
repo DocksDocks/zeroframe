@@ -841,6 +841,137 @@ public class ChecklistTests
         AssertOmitted(pc.Build().Items, "nvidia.low-latency");
     }
 
+    [Theory]
+    [InlineData("off by a user value in a game profile")]
+    [InlineData("small size in the global profile")]
+    [InlineData("unlimited size in the global profile")]
+    [InlineData("nothing stored")]
+    public void Nvidia_cache_row_shows_stored_values(string state)
+    {
+        const string id = "nvidia.shader-cache";
+        using var pc = new TestPc();
+        var cache = NvidiaSettings.Find("PS_SHADERDISKCACHE")!;
+        var size = NvidiaSettings.Find("PS_SHADERDISKCACHE_MAX_SIZE")!;
+        var off = cache.Parse("OFF")!.Value;
+        // No supported game uses this profile, so its value is in the chain of no game.
+        pc.Platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Tool") { Apps = { "tool.exe" }, User = { [cache.Id] = off } });
+        switch (state)
+        {
+            case "off by a user value in a game profile":
+                pc.Platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Valorant", predefined: true)
+                {
+                    Apps = { "VALORANT-Win64-Shipping.exe", "VALORANT.exe" },
+                    User = { [cache.Id] = off },
+                });
+                break;
+            case "small size in the global profile":
+                pc.Platform.Nvidia.Global.User[size.Id] = 256;
+                break;
+            case "unlimited size in the global profile":
+                pc.Platform.Nvidia.Global.User[size.Id] = size.Parse("MAX")!.Value;
+                break;
+            case "nothing stored":
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(state));
+        }
+
+        var rows = pc.Build().Items.Where(i => i.Id == id).ToList();
+
+        // The row reads only the driver settings, so the settings files of a game do not change it.
+        Assert.Equal(rows.Select(Shown), pc.BuildWithoutProfile().Items.Where(i => i.Id == id).Select(Shown));
+        switch (state)
+        {
+            case "off by a user value in a game profile":
+                var game = Assert.Single(rows);
+                AssertItem(game, ChecklistStatus.Action, "Profile \"Valorant\" of VALORANT: Shader Cache = Off (driver default: On)");
+                Assert.Contains("Shader Cache is off", game.Note);
+                Assert.Contains(NvidiaAudit.PerGameStatement, game.Note);
+                break;
+            case "small size in the global profile":
+                var small = Assert.Single(rows);
+                AssertItem(small, ChecklistStatus.Action,
+                    "Global profile \"Base Profile\": Shader disk cache maximum size = 256 MB (driver default: 16 GB)");
+                Assert.Contains("below the driver default", small.Note);
+                Assert.DoesNotContain(NvidiaAudit.PerGameStatement, small.Note);
+                break;
+            case "unlimited size in the global profile":
+                AssertItem(Assert.Single(rows), ChecklistStatus.Ok,
+                    "Global profile \"Base Profile\": Shader disk cache maximum size = Unlimited (driver default: 16 GB)");
+                break;
+            default:
+                // The row applies to this PC, so only the driver settings leave it out.
+                var entry = Catalog.Find(id);
+                Assert.NotNull(entry);
+                Assert.True(Facts.Holds(entry.AppliesWhen!, pc.Platform.Facts));
+                Assert.Empty(rows);
+                break;
+        }
+
+        static (ChecklistStatus, string?, string?) Shown(ChecklistItem item) => (item.Status, item.Detected, item.Note);
+    }
+
+    [Theory]
+    [InlineData("selected global preset")]
+    [InlineData("ambiguous lookup")]
+    [InlineData("qualified binding")]
+    public void VALORANT_rows_use_the_shared_lookup(string state)
+    {
+        const string game = "VALORANT-Win64-Shipping.exe";
+        using var pc = new TestPc();
+        // With Reflex off, the low latency row reads the queue limit of the driver.
+        pc.Synced("EAresIntSettingName::NvidiaReflexLowLatencySetting=0");
+        var vsync = NvidiaSettings.Find("VSYNCMODE")!;
+        var forceOff = vsync.Parse("FORCEOFF")!.Value;
+        var preRendered = NvidiaSettings.Find("PRERENDERLIMIT")!.Id;
+        // The base profile has a value for each row: Use the 3D application setting (TestPc) and a queue limit of 1.
+        pc.Platform.Nvidia.Global.User[preRendered] = 1;
+        switch (state)
+        {
+            case "selected global preset":
+                // No profile lists the game, so the preset supplies its values before the base profile.
+                pc.Platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Preset", predefined: true)
+                {
+                    IsSelectedGlobal = true,
+                    User = { [vsync.Id] = forceOff },
+                });
+                break;
+            case "ambiguous lookup":
+                // Two installations, each with a path in a different profile.
+                pc.Platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Valorant")
+                {
+                    Programs = { new NvidiaProgram(@"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\" + game) },
+                    User = { [vsync.Id] = forceOff, [preRendered] = 1 },
+                });
+                pc.Platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Copy") { Programs = { new NvidiaProgram(@"D:\Games\" + game) } });
+                break;
+            case "qualified binding":
+                // The only program entry of the game has a condition.
+                pc.Platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Valorant")
+                {
+                    Apps = { game },
+                    Qualified = true,
+                    User = { [vsync.Id] = forceOff, [preRendered] = 1 },
+                });
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(state));
+        }
+
+        var items = pc.Build().Items;
+
+        if (state == "selected global preset")
+        {
+            AssertItem(Assert.Single(items, i => i.Id == "nvidia.vsync"), ChecklistStatus.Ok, "Off (driver override)");
+            AssertItem(Assert.Single(items, i => i.Id == "nvidia.low-latency"), ChecklistStatus.Ok, "Reflex Off, driver queue limit: 1 frame");
+        }
+        else
+        {
+            // The driver settings do not establish the profile of the game: no value, also not the value of the global profile.
+            AssertOmitted(items, "nvidia.vsync", "nvidia.low-latency");
+        }
+    }
+
     [Fact]
     public void Informational_game_results_are_omitted_and_cannot_be_marked()
     {

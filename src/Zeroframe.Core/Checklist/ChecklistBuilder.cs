@@ -107,6 +107,7 @@ public sealed partial class ChecklistBuilder(
         ["nvidia.overlay"] = Overlay,
         ["nvidia.gsync"] = GSync,
         ["nvidia.scaling"] = Scaling,
+        ["nvidia.shader-cache"] = ShaderCache,
         ["network.wired"] = Wired,
         ["network.link-speed"] = LinkSpeed,
         ["network.link-errors"] = LinkErrors,
@@ -333,6 +334,38 @@ public sealed partial class ChecklistBuilder(
             : Action($"{display.Label}: {display.Width}x{display.Height}, preferred {preferred}",
                 "Windows is using a different desktop mode than the display's preferred mode. Change only if the current resolution isn't intentional.");
     }
+
+    /// <summary>
+    /// The shader cache values that someone set in the profiles that the supported games use: the selected global profile,
+    /// the base profile under a global preset, and the established profile of each game (<see cref="NvidiaAudit.ShaderCache"/>).
+    /// No row without such a user value: then NVIDIA's values apply.
+    /// </summary>
+    private ChecklistFinding? ShaderCache()
+    {
+        if (!platform.Nvidia.IsAvailable())
+            return null;
+        var stored = NvidiaAudit.ShaderCache(NvidiaAudit.Read(platform.Nvidia, customized: false));
+        if (stored.Count == 0)
+            return null;
+        var detected = string.Join("; ", stored.Select(p => $"{CacheProfile(p)}: {string.Join(", ", p.Values.Select(CacheValue))}"));
+        var problems = stored.Where(p => p.Problems.Count > 0).ToList();
+        if (problems.Count == 0)
+            return Ok(detected, "None of these values turns the shader cache off or limits its size below the driver default.");
+        var why = problems.SelectMany(p => p.Problems).Select(v => v.Why).Distinct();
+        // For the profile of a game, the note also says that NVIDIA does not document whether the driver reads a per-game value.
+        var statements = problems.Select(p => p.Statement).Distinct();
+        return Action(detected, Sentences([.. why, .. statements]));
+    }
+
+    private static string CacheProfile(NvidiaCacheProfile profile) => profile.Role switch
+    {
+        NvidiaProfileRole.Global => $"Global profile \"{profile.Profile}\"",
+        NvidiaProfileRole.Base => $"Base profile \"{profile.Profile}\" under the global preset",
+        _ => $"Profile \"{profile.Profile}\" of {AndList(profile.Games.Select(g => g.Name))}",
+    };
+
+    private static string CacheValue(NvidiaCacheValue value) =>
+        $"{value.Setting} = {value.ValueText}" + (value.DefaultText is { } fallback ? $" (driver default: {fallback})" : "");
 
     // Games
 

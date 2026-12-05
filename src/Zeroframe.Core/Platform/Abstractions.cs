@@ -724,10 +724,6 @@ public interface INvidiaProfiles
 {
     /// <summary>False when there is no NVIDIA driver to ask.</summary>
     bool IsAvailable();
-    /// <summary>Read-only profile lookup for the checklist; never authorizes a write.</summary>
-    NvidiaProfile? Find(string? app);
-    /// <summary>The effective value stored by a profile or inherited; null for the driver built-in default.</summary>
-    NvidiaSettingValue? Get(string profile, uint setting);
     /// <summary>Reads a dedicated, unambiguous application profile or explains why no write may be attempted.</summary>
     NvidiaAppSetting ReadApp(string app, uint setting);
     /// <summary>Changes only the captured local override, when the binding and prior value still match.</summary>

@@ -17,20 +17,6 @@ public sealed class WindowsNvidiaProfiles : INvidiaProfiles
             return _api.Value is not null;
     }
 
-    public NvidiaProfile? Find(string? app) => Read(api =>
-    {
-        if (app is null)
-            return api.Api.ProfileInfo(api.Session, Global(api));
-        var profile = api.Api.FindApplication(api.Session, app);
-        // A program can be listed on the base profile itself; a "program" change there would change every program.
-        return profile == 0 || profile == -1 || profile == api.Api.BaseProfile(api.Session) || profile == api.Api.CurrentGlobalProfile(api.Session)
-            ? null
-            : api.Api.ProfileInfo(api.Session, profile);
-    });
-
-    public NvidiaSettingValue? Get(string profile, uint setting) =>
-        Read(api => api.Api.GetSetting(api.Session, Require(api, profile), setting)?.Value);
-
     public NvidiaAppSetting ReadApp(string app, uint setting) => Read(api => ReadApp(api, app, setting).Setting);
 
     public void UpdateApp(string app, uint setting, NvidiaAppTarget target, uint? expected, uint? value, bool restoring, Action beforeWrite) =>
@@ -74,27 +60,6 @@ public sealed class WindowsNvidiaProfiles : INvidiaProfiles
     }
 
     private readonly record struct Open(NvApi Api, nint Session);
-
-    // Programs take the selected global preset's values over the base profile's, so a base profile value
-    // would be hidden by another preset. GeForce drivers normally select the base profile itself.
-    private static nint Global(Open api)
-    {
-        var baseProfile = api.Api.BaseProfile(api.Session);
-        var selected = api.Api.CurrentGlobalProfile(api.Session);
-        if (selected != baseProfile)
-        {
-            var name = api.Api.ProfileInfo(api.Session, selected).Name;
-            if (name != api.Api.ProfileInfo(api.Session, baseProfile).Name)
-                throw new InvalidOperationException($"The NVIDIA global preset \"{name}\" is selected; Zeroframe only edits global settings on the base profile.");
-        }
-        return baseProfile;
-    }
-
-    private static nint Require(Open api, string profile)
-    {
-        var handle = api.Api.FindProfile(api.Session, profile);
-        return handle != 0 ? handle : throw new InvalidOperationException($"NVIDIA profile {profile} no longer exists.");
-    }
 
     /// <summary>One snapshot. It reads each profile once, and only when a part of the snapshot needs that profile.</summary>
     private sealed class SnapshotRead(NvApi api, nint session) : IDisposable

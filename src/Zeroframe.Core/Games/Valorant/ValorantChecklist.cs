@@ -2,6 +2,7 @@ using System.Globalization;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Checklist;
 using Zeroframe.Core.Platform;
+using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Core.Games.Valorant;
 
@@ -14,7 +15,10 @@ internal sealed class ValorantChecklist(string gameId) : IGameChecklist
     private const string DriverVsyncId = "nvidia.vsync";
     private const string LowLatencyId = "nvidia.low-latency";
 
-    /// <summary>The program whose NVIDIA driver profile holds VALORANT's driver settings.</summary>
+    /// <summary>
+    /// The program whose NVIDIA driver profile holds VALORANT's driver settings: the executable of the game session, which
+    /// <see cref="NvidiaAudit.Read"/> looks up.
+    /// </summary>
     private const string GameExe = "VALORANT-Win64-Shipping.exe";
 
     // Riot's minimum for multithreaded rendering. Decimal GB: the dedicated memory DXGI reports can be a little under a
@@ -55,10 +59,12 @@ internal sealed class ValorantChecklist(string gameId) : IGameChecklist
         if (ChecklistBuilder.Read(() => ValorantSettings.CheckRecorded(account, readings.Platform.Facts, threads)) is not { } checks)
             return null;
         var recorded = checks.Where(IsRecorded).ToList();
+        // Both driver rows read one snapshot of the driver settings, and only when a row needs a driver value.
+        var driver = new Lazy<NvidiaSnapshot?>(() => DriverSettings(readings.Platform));
         return new GameRows(account.ShortName, SettingRows(recorded, readings.Sources), new Dictionary<string, Func<ChecklistFinding?>>
         {
-            [DriverVsyncId] = () => DriverVsync(recorded, readings.Platform),
-            [LowLatencyId] = () => LowLatency(recorded, readings.Platform),
+            [DriverVsyncId] = () => DriverVsync(recorded, driver),
+            [LowLatencyId] = () => LowLatency(recorded, driver),
         });
     }
 
@@ -104,9 +110,9 @@ internal sealed class ValorantChecklist(string gameId) : IGameChecklist
         return $"This PC meets Riot's minimum for it: {cpu.LogicalProcessors} logical processors, {Size(ram)} of RAM and {videoMemory}.";
     }
 
-    private static ChecklistFinding? DriverVsync(IReadOnlyList<SettingCheck> recorded, PlatformContext platform)
+    private static ChecklistFinding? DriverVsync(IReadOnlyList<SettingCheck> recorded, Lazy<NvidiaSnapshot?> driver)
     {
-        if (NvidiaValue(platform, VsyncMode.Id) is not { } vsync)
+        if (NvidiaValue(driver, VsyncMode.Id) is not { } vsync)
             return null;
         if (vsync == VsyncForceOff)
             return Ok("Off (driver override)");
@@ -119,14 +125,14 @@ internal sealed class ValorantChecklist(string gameId) : IGameChecklist
                 "Turn off V-Sync in VALORANT if you prefer less latency to tear prevention.");
     }
 
-    private static ChecklistFinding? LowLatency(IReadOnlyList<SettingCheck> recorded, PlatformContext platform)
+    private static ChecklistFinding? LowLatency(IReadOnlyList<SettingCheck> recorded, Lazy<NvidiaSnapshot?> driver)
     {
         if (Recorded(recorded, "NVIDIA Reflex") is not { } reflex)
             return null;
         if (reflex.Current is "On" or "On + Boost")
             return Ok($"Reflex {reflex.Current} in VALORANT", "When active in the game, Reflex takes priority over driver Low Latency Mode.");
         // PRERENDERLIMIT reads a queue limit, not the driver's undocumented Ultra setting.
-        return NvidiaValue(platform, PreRenderLimit.Id) switch
+        return NvidiaValue(driver, PreRenderLimit.Id) switch
         {
             0 => Action("Reflex Off, app-controlled driver queue", "Turn on Reflex in VALORANT."),
             1 => Ok("Reflex Off, driver queue limit: 1 frame"),
@@ -134,14 +140,17 @@ internal sealed class ValorantChecklist(string gameId) : IGameChecklist
         };
     }
 
-    /// <summary>The driver setting in VALORANT's profile, or the global profile's when the game has none.</summary>
-    private static uint? NvidiaValue(PlatformContext platform, uint setting)
-    {
-        if (!platform.Nvidia.IsAvailable())
-            return null;
-        var profile = platform.Nvidia.Find(GameExe) ?? platform.Nvidia.Find(null);
-        return profile is null ? null : platform.Nvidia.Get(profile.Name, setting)?.Value;
-    }
+    /// <summary>
+    /// The value of a driver setting for VALORANT: from the profile of the game, then the selected global profile, then the
+    /// base profile (<see cref="NvidiaAudit.EffectiveValue"/>). Null without an NVIDIA driver, when no profile in that chain
+    /// stores the setting, and when the driver settings do not establish the profile of the game.
+    /// </summary>
+    private static uint? NvidiaValue(Lazy<NvidiaSnapshot?> driver, uint setting) =>
+        driver.Value is { } snapshot ? NvidiaAudit.EffectiveValue(snapshot, GameExe, setting)?.Value : null;
+
+    /// <summary>One read of the driver settings, which changes nothing; null without an NVIDIA driver.</summary>
+    private static NvidiaSnapshot? DriverSettings(PlatformContext platform) =>
+        platform.Nvidia.IsAvailable() ? NvidiaAudit.Read(platform.Nvidia, customized: false) : null;
 
     private static ChecklistFinding Ok(string detected, string? note = null) => new(ChecklistStatus.Ok, detected, note);
 

@@ -7,6 +7,7 @@ using Zeroframe.Core.Engine.Handlers;
 using Zeroframe.Core.Games.Valorant;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
+using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Core.Tests.Fakes;
 
@@ -1032,7 +1033,10 @@ internal sealed class FakeShell : IShell
     }
 }
 
-/// <summary>Profiles hold NVIDIA's shipped values and user values; a program profile inherits what it lacks from the global one.</summary>
+/// <summary>
+/// Profiles hold NVIDIA's shipped values and user values. A program takes what its profile lacks from the selected global
+/// profile, then from the base profile, as <see cref="NvidiaAudit.EffectiveValue"/> reads a snapshot.
+/// </summary>
 internal sealed class FakeNvidia : INvidiaProfiles
 {
     internal sealed class FakeProfile(string name, bool predefined = false)
@@ -1075,7 +1079,8 @@ internal sealed class FakeNvidia : INvidiaProfiles
             }),
         ];
 
-        // Get, ReadApp and UpdateApp read DWORD values from Shipped and User only, so the typed dictionaries hold the other types.
+        // UpdateApp writes and removes DWORD values in User, so a DWORD value goes in Shipped or User, and the typed
+        // dictionaries hold the other types.
         private static NvidiaTypedValue? Value(Dictionary<uint, uint> dwords, Dictionary<uint, NvidiaTypedValue> others, uint id)
         {
             var dword = dwords.TryGetValue(id, out var number);
@@ -1102,31 +1107,12 @@ internal sealed class FakeNvidia : INvidiaProfiles
 
     public bool IsAvailable() => Available;
 
-    public NvidiaProfile? Find(string? app) =>
-        (app is null ? Global : Profiles.FirstOrDefault(p => p.Listed().Any(entry => entry.Name.Equals(app, StringComparison.OrdinalIgnoreCase)))) is { } p
-            ? new NvidiaProfile(p.Name, p.Predefined, p.Stored().Count, p.Listed().Count)
-            : null;
-
-    public NvidiaSettingValue? Get(string profile, uint setting)
-    {
-        var p = Require(profile);
-        if (Stored(p, setting) is { } own)
-            return own;
-        if (p != Global && Stored(Global, setting) is { } inherited)
-            return inherited with { Source = NvidiaSettingSource.Global };
-        return null;
-    }
-
-    public NvidiaAppSetting ReadApp(string app, uint setting)
-    {
-        var (p, target) = Dedicated(app);
-        return new(target, Get(p.Name, setting));
-    }
+    public NvidiaAppSetting ReadApp(string app, uint setting) => new(Dedicated(app).Target, Effective(app, setting));
 
     public void UpdateApp(string app, uint setting, NvidiaAppTarget target, uint? expected, uint? value, bool restoring, Action beforeWrite)
     {
         var (p, current) = Dedicated(app);
-        if (!NvidiaAppSafety.NeedsWrite(app, new(current, Get(p.Name, setting)), target, expected, value, restoring))
+        if (!NvidiaAppSafety.NeedsWrite(app, new(current, Effective(app, setting)), target, expected, value, restoring))
             return;
         try
         {
@@ -1197,11 +1183,7 @@ internal sealed class FakeNvidia : INvidiaProfiles
             .Append($"nvidia profile {p.Name} apps={string.Join(",", p.Apps.Order(StringComparer.OrdinalIgnoreCase))}")
             .Concat(p.Programs.Select(program => $"nvidia profile {p.Name} program {program}")));
 
-    private static NvidiaSettingValue? Stored(FakeProfile p, uint setting) =>
-        p.User.TryGetValue(setting, out var user) ? new(user, NvidiaSettingSource.Profile, UserValue: true)
-        : p.Shipped.TryGetValue(setting, out var shipped) ? new(shipped, NvidiaSettingSource.Profile, UserValue: false)
-        : null;
-
-    private FakeProfile Require(string profile) =>
-        Profiles.Find(p => p.Name == profile) ?? throw new InvalidOperationException($"No NVIDIA profile {profile}.");
+    /// <summary>The value that the driver applies to the program, as the audit reads it from a snapshot.</summary>
+    private NvidiaSettingValue? Effective(string app, uint setting) =>
+        NvidiaAudit.EffectiveValue(Snapshot([app], [setting], customized: false), app, setting);
 }
