@@ -2,7 +2,7 @@
 name: verify
 description: "Use when checking a change to Zeroframe end to end: build it, drive the CLI's read-only plan and checklist page and its usage error, open the browser preview on demo data and click every page, run the desktop app's smoke run, and stop everything. Not for unit tests (run scripts\\gates.ps1), a release, or changing this PC."
 metadata:
-  updated: "2026-11-19"
+  updated: "2026-12-05"
 ---
 
 # Verify Zeroframe
@@ -33,7 +33,7 @@ changing this PC.
 
 | Changed | Run |
 |---|---|
-| `src/Zeroframe.Core`, `src/Zeroframe.Cli` | the CLI: P1, P2, B1, V1 to V3 |
+| `src/Zeroframe.Core`, `src/Zeroframe.Cli` | the CLI: P1, P2, B1, V1 to V3, V8, V9 |
 | `ui` | the preview and the smoke: P1 to P4, B1, B2, U1, V4, V5, U3, V6 |
 | `src/Zeroframe.Host`, `src/Zeroframe.App` | the smoke: P1 to P4, B1, B2, V6 |
 | `.agents/skills/verify/scripts` | every command, in order |
@@ -54,6 +54,8 @@ Run them in this order. Each expected result holds until a change breaks it.
 | V1 | CLI plan, read-only | `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/run.ps1 -Seconds 300 -- src/Zeroframe.Cli/bin/Debug/net10.0-windows/zeroframe.exe plan` | Exit 0, `Scanning...` and `default (run as admin to use your saved selection)` |
 | V2 | Checklist page | `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/checklist-html.ps1` | `checklist html: ok`, exit 0 |
 | V3 | CLI usage error | `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/run.ps1 -Seconds 60 -- src/Zeroframe.Cli/bin/Debug/net10.0-windows/zeroframe.exe plan --bogus` | Exit 2, `Unknown option --bogus.` |
+| V8 | NVIDIA report, read-only | `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/nvidia-report.ps1` | `nvidia report: ok`, exit 0 |
+| V9 | NVIDIA Profile Inspector file | `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/nvidia-nip.ps1` | `nvidia nip: ok`, exit 0 |
 | U1 | Start the preview | `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/ui-preview.ps1` as a background command; it supervises the server until U3 | `ui preview: ready http://127.0.0.1:5173/verify-<id>/?mock=1` |
 | V4 | Demo data page | open the URL U1 printed with the harness browser tool; read the page text and the console messages | `Demo data.` and `This browser preview shows a made-up PC.`, no console error |
 | V5 | Every page | click each link in the sidebar, reading the console after each | Each page renders, no console error |
@@ -67,6 +69,11 @@ of its output and exits with the program's exit code, or 124 after a time-out. W
 end, it prints `run: processes did not end` and exits 125, whatever the program's code. `<program>` is `dotnet` or
 `bun` (found as `scripts/tools.ps1` finds them), a path, or an .exe on PATH.
 
+V8 and V9 pass also on a PC without an NVIDIA driver, and V9 passes when the CLI has nothing to save. On a PC with an
+NVIDIA driver, `nvidia-report.ps1 -ExpectDriver` also needs the line that starts `NVIDIA driver ` and prints the heading
+lines it found (`NVIDIA driver`, `Global profile`, each `Game`); `nvidia-nip.ps1 -ExpectProfile <name>` needs the file
+and, in it, the profile with that name and at least one `ProfileSetting`.
+
 ## Failure signs
 
 | Sign | Meaning | Next step |
@@ -74,7 +81,11 @@ end, it prints `run: processes did not end` and exits 125, whatever the program'
 | `<script>: refusing to run elevated` | The shell is elevated | Run it from a shell that is not elevated |
 | `run: timed out after <s> s` on P4, B1 or B2 | A restore, build or install hung or ran long | Read the output printed below that line, after `job closed, process ended` (the last 64 KB); run the command again with more seconds only when it was still making progress |
 | V1 prints `This needs admin rights` | `plan` stopped reading only | `Plan` in `src/Zeroframe.Cli/Commands.cs` and `Session` in `src/Zeroframe.Cli/Session.cs`: an unelevated `plan` must use the default selection |
-| `checklist html: no Debug CLI at <path>` or `app smoke: no Debug app at <path>` | B1 did not run, or the Debug output path moved | Run B1; otherwise find the new path in the project's `bin\Debug` folder and update the script |
+| `checklist html: no Debug CLI at <path>`, `nvidia report: no Debug CLI at <path>`, `nvidia nip: no Debug CLI at <path>` or `app smoke: no Debug app at <path>` | B1 did not run, or the Debug output path moved | Run B1; otherwise find the new path in the project's `bin\Debug` folder and update the script |
+| `nvidia report: no line starts "NVIDIA driver "; the CLI says: No NVIDIA driver answered on this PC.` with `-ExpectDriver` | NVAPI did not answer: the PC has no NVIDIA driver, or the driver did not load | Use `-ExpectDriver` only on a PC with an NVIDIA driver; else `IsAvailable` in `src/Zeroframe.Core/Platform/Windows/WindowsNvidiaProfiles.cs` |
+| Another `nvidia report: ...` line, after the CLI's output | `zeroframe nvidia` failed, ran longer than 120 s, or printed no reading line or driver line | `Nvidia` and `NvidiaLines` in `src/Zeroframe.Cli/Commands.cs` print these lines; the output above names the error |
+| `nvidia nip: the CLI saved no file ...` with `-ExpectProfile <name>` | No profile has a user value, a user-added profile or program, or the file cannot hold the data of each one; the CLI's line follows `it says:` | Use `-ExpectProfile` only with a profile that holds a user value; the CLI's output above names each profile that it left out |
+| Another `nvidia nip: ...` line, after the CLI's output | `zeroframe nvidia --nip <file>` failed, or the file is not the XML of a Profile Inspector export, or it does not hold the expected profile and its settings | `SaveNip` in `src/Zeroframe.Cli/Commands.cs` and `NvidiaNip` in `src/Zeroframe.Core/Scan/NvidiaNip.cs` |
 | `ui preview: port 5173 already answers` | Another server holds 127.0.0.1:5173: another worktree's preview, or a dev server bound to that address | Stop it where it was started; never end a process this skill did not start |
 | `ui preview: a supervisor already runs in this worktree` | An earlier U1 still runs | `ui-preview.ps1 -Stop`, then U1 again |
 | `ui preview: this launch's dev server did not answer ... within 30 s` or `the dev server ended with code <n>` | Vite did not start, or another server took 127.0.0.1:5173 first and strictPort made Vite exit; the log's tail is printed above | Run P4; read the tail; for a taken port, stop that server where it was started |
