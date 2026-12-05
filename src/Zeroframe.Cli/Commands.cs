@@ -38,9 +38,9 @@ internal static class Commands
           operations              Every change tweaks and the undo history make, as JSON for scripts
           scan                    Find harmful or pointless tweaks left by other tools
             --fix <ids|all>       Fix what it found (can be undone)
-          drivers                 Drivers and filters that didn't come with Windows, and interrupts
           nvidia                  NVIDIA driver settings that affect games (works without admin)
             --nip <file>          Also save the changed profiles as an NVIDIA Profile Inspector file
+          drivers                 Drivers and filters that didn't come with Windows, and interrupts
         """;
 
     private const string HelpAfterGames = """
