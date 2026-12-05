@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Zeroframe.Core.Model;
 
 namespace Zeroframe.Core.Platform;
@@ -577,6 +578,147 @@ public sealed record NvidiaAppSetting(NvidiaAppTarget Target, NvidiaSettingValue
 /// <summary>The requested profile or setting was not safe to change; no settings were saved.</summary>
 public sealed class NvidiaProfileRefusedException(string message) : InvalidOperationException(message);
 
+/// <summary>A value of a driver setting, typed as its NVDRS_SETTING_TYPE says. The cases that hold bytes compare them by content.</summary>
+public abstract record NvidiaTypedValue
+{
+    private NvidiaTypedValue()
+    {
+    }
+
+    /// <summary>NVDRS_DWORD_TYPE: a 32-bit number. Nearly every setting has this type.</summary>
+    public sealed record Dword(uint Value) : NvidiaTypedValue;
+
+    /// <summary>NVDRS_BINARY_TYPE: at most 4096 bytes.</summary>
+    public sealed record Binary(ImmutableArray<byte> Data) : NvidiaTypedValue
+    {
+        public bool Equals(Binary? other) => other is not null && Data.AsSpan().SequenceEqual(other.Data.AsSpan());
+
+        public override int GetHashCode() => ContentHash(Data);
+
+        public override string ToString() => $"Binary {{ {Convert.ToHexString(Data.AsSpan())} }}";
+    }
+
+    /// <summary>
+    /// NVDRS_STRING_TYPE as text in the system ANSI code page, which is how NVIDIA Profile Inspector reads it. The text
+    /// encodes back to the bytes that the driver stores.
+    /// </summary>
+    public sealed record AnsiText(string Text) : NvidiaTypedValue;
+
+    /// <summary>
+    /// NVDRS_STRING_TYPE bytes that do not decode, in the system ANSI code page, to text that encodes back to the same
+    /// bytes. Only the bytes keep such a value.
+    /// </summary>
+    public sealed record AnsiBytes(ImmutableArray<byte> Data) : NvidiaTypedValue
+    {
+        public bool Equals(AnsiBytes? other) => other is not null && Data.AsSpan().SequenceEqual(other.Data.AsSpan());
+
+        public override int GetHashCode() => ContentHash(Data);
+
+        public override string ToString() => $"AnsiBytes {{ {Convert.ToHexString(Data.AsSpan())} }}";
+    }
+
+    /// <summary>NVDRS_WSTRING_TYPE: UTF-16 text.</summary>
+    public sealed record WideText(string Text) : NvidiaTypedValue;
+
+    /// <summary>NVDRS_QWORD_TYPE: a 64-bit number.</summary>
+    public sealed record Qword(ulong Value) : NvidiaTypedValue;
+
+    /// <summary>NVDRS_FLOAT_TYPE: a 32-bit floating-point number.</summary>
+    public sealed record Float(float Value) : NvidiaTypedValue;
+
+    private static int ContentHash(ImmutableArray<byte> data)
+    {
+        var hash = new HashCode();
+        hash.AddBytes(data.AsSpan());
+        return hash.ToHashCode();
+    }
+}
+
+/// <summary>A setting that a profile stores itself (NVDRS_CURRENT_PROFILE_LOCATION), as NvAPI_DRS_EnumSettings lists it.</summary>
+/// <param name="Id">The setting ID, e.g. 0x00A879CF for Vertical Sync.</param>
+/// <param name="Name">The name that the driver gives the setting; empty when the driver gives none, as for most settings.</param>
+/// <param name="Value">The value that the profile applies: the user's value when <paramref name="UserValue"/> is true, else NVIDIA's.</param>
+/// <param name="UserValue">Someone set the value; false when it is the value that NVIDIA ships.</param>
+/// <param name="Shipped">NVIDIA's value for the setting on this profile; null when NVIDIA ships none.</param>
+public sealed record NvidiaStoredSetting(uint Id, string Name, NvidiaTypedValue Value, bool UserValue, NvidiaTypedValue? Shipped);
+
+/// <summary>A program that a profile lists (NVDRS_APPLICATION_V4): the driver applies the profile to that program.</summary>
+/// <param name="Name">The executable: a file name such as "VALORANT-Win64-Shipping.exe", or a path.</param>
+/// <param name="Predefined">NVIDIA ships the program on the profile; false when someone added it.</param>
+/// <param name="FriendlyName">A label for the program. It does not change which program the driver finds.</param>
+/// <param name="FindFile">Files that must be in the folder of the program, separated by ':'; empty for none.</param>
+/// <param name="Launcher">The launcher that starts the program; empty for none.</param>
+/// <param name="CommandLine">The command line that the program must have; empty for none.</param>
+/// <param name="Metro">The program is a Windows 8 style app (isMetro).</param>
+/// <param name="MatchesCommandLine">The driver finds the program by its command line (isCommandLine).</param>
+public sealed record NvidiaProgram(string Name, bool Predefined = false, string FriendlyName = "", string FindFile = "",
+    string Launcher = "", string CommandLine = "", bool Metro = false, bool MatchesCommandLine = false)
+{
+    /// <summary>
+    /// The driver finds the program by its name alone: no find file, launcher, command line or flag. A snapshot does not
+    /// keep the 30 reserved flag bits; nvapi.h says that they are 0.
+    /// </summary>
+    public bool Simple => FindFile.Length == 0 && Launcher.Length == 0 && CommandLine.Length == 0 && !Metro && !MatchesCommandLine;
+}
+
+/// <summary>A program entry and the profile that lists it.</summary>
+public sealed record NvidiaBinding(string ProfileName, NvidiaProgram Program);
+
+/// <summary>A profile with all that a snapshot read from it.</summary>
+/// <param name="Predefined">NVIDIA ships the profile with the driver; false for a profile that someone created.</param>
+/// <param name="Programs">The programs that the profile lists, in the order of the driver.</param>
+/// <param name="Settings">The settings that the profile stores itself, NVIDIA's and the user's, in the order of the driver.</param>
+public sealed record NvidiaSnapshotProfile(string Name, bool Predefined, IReadOnlyList<NvidiaProgram> Programs,
+    IReadOnlyList<NvidiaStoredSetting> Settings);
+
+/// <summary>
+/// The profile that the driver applies to one program, as far as the database establishes it. NVIDIA promises the result
+/// of its lookup only for a full path, and the path of a game is not known, so the program entries of all profiles decide.
+/// </summary>
+/// <param name="Program">The file name of the executable, as asked, e.g. "VALORANT-Win64-Shipping.exe".</param>
+/// <param name="Bindings">Each program entry, in each profile, whose file name (the last part of a path) is the program's.</param>
+public abstract record NvidiaLookup(string Program, IReadOnlyList<NvidiaBinding> Bindings)
+{
+    /// <summary>No profile lists the program, so the selected global profile applies, and then the base profile.</summary>
+    public sealed record Unlisted(string Program) : NvidiaLookup(Program, []);
+
+    /// <summary>
+    /// Only one entry, in one profile, has the file name of the program, and that entry lists the bare name without a
+    /// condition. NvApi.ScanBindings asks for the same before a write.
+    /// </summary>
+    public sealed record Established(string Program, IReadOnlyList<NvidiaBinding> Bindings, NvidiaSnapshotProfile Profile)
+        : NvidiaLookup(Program, Bindings);
+
+    /// <summary>
+    /// The entries do not establish a profile: there are more than one, or the one entry has a path or a condition. The
+    /// lookup of the bare name in the driver gives this profile, which can be different for the real path of the game.
+    /// </summary>
+    public sealed record Candidate(string Program, IReadOnlyList<NvidiaBinding> Bindings, NvidiaSnapshotProfile Profile)
+        : NvidiaLookup(Program, Bindings);
+
+    /// <summary>The entries do not establish a profile, and the lookup of the bare name in the driver gives no profile.</summary>
+    public sealed record Ambiguous(string Program, IReadOnlyList<NvidiaBinding> Bindings) : NvidiaLookup(Program, Bindings);
+}
+
+/// <summary>What one session read from the driver settings database. The read changed nothing.</summary>
+/// <param name="DriverVersion">The driver version, e.g. "610.88"; null when the driver does not give it.</param>
+/// <param name="Base">The base profile, which each program starts from.</param>
+/// <param name="Global">
+/// The selected global profile, whose values a program takes before those of the base profile. It is the base profile
+/// itself, unless someone selected a global preset.
+/// </param>
+/// <param name="Lookups">The profile that applies to each asked program, in the asked order.</param>
+/// <param name="Defaults">
+/// The default of the driver for each asked setting that the driver knows (NvAPI_DRS_EnumAvailableSettingValues). The
+/// driver does not know an asked setting that is not here.
+/// </param>
+/// <param name="Customized">
+/// When asked, each profile that someone changed (<see cref="NvidiaProfileRead.IsCustomized"/>), in the order of the
+/// driver; empty when not asked.
+/// </param>
+public sealed record NvidiaSnapshot(string? DriverVersion, NvidiaSnapshotProfile Base, NvidiaSnapshotProfile Global,
+    IReadOnlyList<NvidiaLookup> Lookups, IReadOnlyDictionary<uint, NvidiaTypedValue> Defaults, IReadOnlyList<NvidiaSnapshotProfile> Customized);
+
 /// <summary>The NVIDIA driver's settings database. Per-application mutations are checked and saved in one session.</summary>
 public interface INvidiaProfiles
 {
@@ -590,6 +732,45 @@ public interface INvidiaProfiles
     NvidiaAppSetting ReadApp(string app, uint setting);
     /// <summary>Changes only the captured local override, when the binding and prior value still match.</summary>
     void UpdateApp(string app, uint setting, NvidiaAppTarget target, uint? expected, uint? value, bool restoring, Action beforeWrite);
+    /// <summary>
+    /// Reads the database in one session and changes nothing: the driver version, the base and the selected global
+    /// profile, the profile that applies to each program (the file name of an executable), the default of the driver for
+    /// each setting ID, and, when <paramref name="customized"/> is true, each profile that someone changed.
+    /// </summary>
+    NvidiaSnapshot Snapshot(IReadOnlyCollection<string> programs, IReadOnlyCollection<uint> settings, bool customized);
+}
+
+/// <summary>The snapshot rules that each <see cref="INvidiaProfiles"/> implementation uses.</summary>
+public static class NvidiaProfileRead
+{
+    /// <summary>Someone changed the profile: they created it, set a value on it, or added a program to it.</summary>
+    public static bool IsCustomized(NvidiaSnapshotProfile profile) =>
+        !profile.Predefined || profile.Settings.Any(s => s.UserValue) || profile.Programs.Any(p => !p.Predefined);
+
+    /// <summary>The entry can apply to the program: its file name, the last part of a path, is the name of the program.</summary>
+    internal static bool Binds(NvidiaProgram entry, string program)
+    {
+        var name = entry.Name.AsSpan();
+        return name[(name.LastIndexOfAny('/', '\\') + 1)..].Equals(program, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Finds the profile from the bindings of the program, which <see cref="Binds"/> selected. One binding, of the bare
+    /// name and without a condition, establishes its profile, as NvApi.ScanBindings reasons; otherwise the lookup of the
+    /// bare name in the driver (<paramref name="bareLookup"/>, null for no profile) gives a candidate.
+    /// </summary>
+    /// <param name="profileOf">The profile that lists a binding.</param>
+    internal static NvidiaLookup Lookup(string program, IReadOnlyList<NvidiaBinding> bindings,
+        Func<NvidiaBinding, NvidiaSnapshotProfile> profileOf, Func<NvidiaSnapshotProfile?> bareLookup)
+    {
+        if (bindings.Count == 0)
+            return new NvidiaLookup.Unlisted(program);
+        if (bindings is [var only] && only.Program.Name.Equals(program, StringComparison.OrdinalIgnoreCase) && only.Program.Simple)
+            return new NvidiaLookup.Established(program, bindings, profileOf(only));
+        return bareLookup() is { } candidate
+            ? new NvidiaLookup.Candidate(program, bindings, candidate)
+            : new NvidiaLookup.Ambiguous(program, bindings);
+    }
 }
 
 internal static class NvidiaAppSafety

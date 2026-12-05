@@ -60,6 +60,12 @@ public sealed record DriverInfo(
     string Start,
     IReadOnlyList<DriverOwner> Owners);
 
+/// <summary>An installed service that is not a driver, as the service manager lists it for this account.</summary>
+/// <param name="Name">The service name, e.g. "NVDisplay.ContainerLocalSystem".</param>
+/// <param name="DisplayName">The name that Services shows, e.g. "NVIDIA Display Container LS".</param>
+/// <param name="Start">The start type in the registry key of the service; null when that read fails.</param>
+public sealed record ServiceInfo(string Name, string DisplayName, ServiceStart? Start);
+
 /// <summary>A filter driver stacked on a device, or on every device of a class.</summary>
 /// <param name="Device">Device name, e.g. "Contoso Receiver (USB\VID_FFF0&amp;PID_0001)", or "every mouse" for a class filter.</param>
 /// <param name="Service">The filter's driver service name.</param>
@@ -115,6 +121,12 @@ public interface IScanSources
 
     /// <summary>Every kernel driver service, loaded or not.</summary>
     IReadOnlyList<DriverInfo> Drivers();
+
+    /// <summary>
+    /// The installed services that are not drivers, each with its display name and start type. The service manager does
+    /// not list a service that this account cannot query.
+    /// </summary>
+    IReadOnlyList<ServiceInfo> Services();
 
     /// <summary>Which of these files carry Windows' own signature. Slow (about 150 ms a file), so callers pass only the files they can't place otherwise.</summary>
     IReadOnlySet<string> WindowsSigned(IReadOnlyCollection<string> files);

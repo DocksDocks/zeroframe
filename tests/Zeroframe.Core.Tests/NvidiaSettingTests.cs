@@ -1,4 +1,7 @@
+using System.Buffers.Binary;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json.Nodes;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Engine;
@@ -436,32 +439,106 @@ public class NvidiaSettingTests
         Assert.Equal(12320, Marshal.SizeOf<NvApi.DrsSetting>());
         Assert.Equal(4116, Marshal.SizeOf<NvApi.DrsProfile>());
         Assert.Equal(20492, Marshal.SizeOf<NvApi.DrsApplication>());
+        Assert.Equal(414112, Marshal.SizeOf<NvApi.DrsSettingValues>());
         // MAKE_NVAPI_VERSION(type, ver) = sizeof(type) | ver << 16
         Assert.Equal(0x13020u, NvApi.DrsSetting.Version1);
         Assert.Equal(0x11014u, NvApi.DrsProfile.Version1);
         Assert.Equal(0x4500Cu, NvApi.DrsApplication.Version4);
+        // NVDRS_SETTING_VALUES has more than 0xFFFF bytes, so its size and the version use the same bits: 0x651A0 | 0x10000.
+        Assert.Equal(0x751A0u, NvApi.DrsSettingValues.Version1);
         Assert.Equal(4100, (int)Marshal.OffsetOf<NvApi.DrsProfile>(nameof(NvApi.DrsProfile.GpuSupport)));
         Assert.Equal(16392, (int)Marshal.OffsetOf<NvApi.DrsApplication>(nameof(NvApi.DrsApplication.Flags)));
+        // The default and each of the 100 values is an NVDRS_BINARY_SETTING union of 4100 bytes (#pragma pack(4)).
+        Assert.Equal(8, (int)Marshal.OffsetOf<NvApi.DrsSettingValues>(nameof(NvApi.DrsSettingValues.SettingType)));
+        Assert.Equal(12, (int)Marshal.OffsetOf<NvApi.DrsSettingValues>(nameof(NvApi.DrsSettingValues.DefaultValue)));
+        Assert.Equal(4112, (int)Marshal.OffsetOf<NvApi.DrsSettingValues>(nameof(NvApi.DrsSettingValues.SettingValues)));
+    }
+
+    [Fact]
+    public void Values_decode_by_type()
+    {
+        const uint id = 0x00AC8497;
+        const string name = "Shader disk cache maximum size";
+        // NVIDIA Profile Inspector reads STRING values in the system ANSI code page (Encoding.Default on .NET Framework).
+        var systemCodePage = (string)new WindowsRegistry().Get(RegHive.HKLM, @"SYSTEM\CurrentControlSet\Control\Nls\CodePage", "ACP")!.ToNative();
+        Assert.Equal(systemCodePage, NvApi.Ansi.CodePage.ToString(CultureInfo.InvariantCulture));
+        // In Shift-JIS, a lead byte without its second byte becomes a character that encodes to other bytes.
+        var shiftJis = CodePagesEncodingProvider.Instance.GetEncoding(932)!;
+        (uint Type, byte[] Current, Encoding Ansi, NvidiaTypedValue Expected)[] userValues =
+        [
+            (0, [0x00, 0x40, 0x00, 0x00], NvApi.Ansi, new NvidiaTypedValue.Dword(0x4000)),
+            (1, [0x03, 0x00, 0x00, 0x00, 0x01, 0xFE, 0x00, 0x7F], NvApi.Ansi, new NvidiaTypedValue.Binary([0x01, 0xFE, 0x00])),
+            (2, "Zeroframe\0x"u8.ToArray(), NvApi.Ansi, new NvidiaTypedValue.AnsiText("Zeroframe")),
+            (2, [0x81, 0x00], shiftJis, new NvidiaTypedValue.AnsiBytes([0x81])),
+            (3, Encoding.Unicode.GetBytes("Grüße ✓\0x"), NvApi.Ansi, new NvidiaTypedValue.WideText("Grüße ✓")),
+            (4, BitConverter.GetBytes(0x0123456789ABCDEFUL), NvApi.Ansi, new NvidiaTypedValue.Qword(0x0123456789ABCDEF)),
+            (5, BitConverter.GetBytes(1.5f), NvApi.Ansi, new NvidiaTypedValue.Float(1.5f)),
+        ];
+
+        foreach (var (type, current, ansi, expected) in userValues)
+            Assert.Equal(new NvidiaStoredSetting(id, name, expected, UserValue: true, Shipped: null),
+                NvApi.ToStored(RawSetting(id, name, type, current, userValue: true, shipped: null), ansi));
+        // NVIDIA's value comes from the predefined union, also under a user value.
+        byte[] size = [0x00, 0x40, 0x00, 0x00];
+        Assert.Equal(new NvidiaStoredSetting(id, name, new NvidiaTypedValue.Dword(0x4000), UserValue: false, Shipped: new NvidiaTypedValue.Dword(0x4000)),
+            NvApi.ToStored(RawSetting(id, name, 0, size, userValue: false, shipped: size), NvApi.Ansi));
+        Assert.Equal(new NvidiaStoredSetting(id, name, new NvidiaTypedValue.Dword(0), UserValue: true, Shipped: new NvidiaTypedValue.Dword(0x4000)),
+            NvApi.ToStored(RawSetting(id, name, 0, [0x00, 0x00, 0x00, 0x00], userValue: true, shipped: size), NvApi.Ansi));
+        // A type that nvapi.h does not define is not read as another type.
+        var unknown = Assert.Throws<InvalidOperationException>(() => NvApi.ToStored(RawSetting(id, name, 6, size, userValue: true, shipped: null), NvApi.Ansi));
+        Assert.Contains("0x00AC8497", unknown.Message);
+    }
+
+    // NVDRS_SETTING_V1 at the offsets of nvapi.h (#pragma pack(4)): settingName 4, settingId 4100, settingType 4104,
+    // isCurrentPredefined 4112, isPredefinedValid 4116, the predefined value 4120 and the current value 8220.
+    private static NvApi.DrsSetting RawSetting(uint id, string name, uint type, byte[] current, bool userValue, byte[]? shipped)
+    {
+        var setting = new NvApi.DrsSetting();
+        var bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref setting, 1));
+        Encoding.Unicode.GetBytes(name).CopyTo(bytes[4..]);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes[4100..], id);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes[4104..], type);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes[4112..], userValue ? 0u : 1u);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes[4116..], shipped is null ? 0u : 1u);
+        shipped?.CopyTo(bytes[4120..]);
+        current.CopyTo(bytes[8220..]);
+        return setting;
     }
 
     /// <summary>Reads the real driver database; never writes it. Passes without checking on PCs without an NVIDIA GPU.</summary>
     [Fact]
-    public void The_driver_database_is_read()
+    public void The_driver_snapshot_is_read()
     {
         if (!WindowsPlatform.DetectFacts(new WindowsRegistry()).Contains(Facts.GpuNvidia))
             return;
         var nvidia = new WindowsNvidiaProfiles();
+        var unlisted = "zeroframe-no-such-program-" + Guid.NewGuid().ToString("N") + ".exe";
+        var vsync = NvidiaSettings.Find("VSYNCMODE")!;
+        const uint invalidSetting = 0xFFFFFFFF; // INVALID_SETTING_ID in NvApiDriverSettings.h
 
         Assert.True(nvidia.IsAvailable());
-        var global = nvidia.Find(null);
-        Assert.NotNull(global);
-        Assert.False(string.IsNullOrWhiteSpace(global.Name));
-        foreach (var setting in NvidiaSettings.All)
-        {
-            if (nvidia.Get(global.Name, setting.Id) is { } value)
-                Assert.InRange((int)value.Source, (int)NvidiaSettingSource.Profile, (int)NvidiaSettingSource.Default);
-        }
-        Assert.Null(nvidia.Find("zeroframe-no-such-program-" + Guid.NewGuid().ToString("N") + ".exe"));
+        var snapshot = nvidia.Snapshot([unlisted, NvidiaAppSafety.ValorantGame], [.. NvidiaSettings.All.Select(s => s.Id), invalidSetting], customized: true);
+
+        Assert.Matches(@"^\d+\.\d\d$", snapshot.DriverVersion);
+        Assert.False(string.IsNullOrWhiteSpace(snapshot.Base.Name));
+        Assert.False(string.IsNullOrWhiteSpace(snapshot.Global.Name));
+        // The driver knows each setting on Zeroframe's list. Its V-Sync default is the one in NVIDIA's header.
+        Assert.All(NvidiaSettings.All, s => Assert.IsType<NvidiaTypedValue.Dword>(snapshot.Defaults[s.Id]));
+        Assert.Equal(new NvidiaTypedValue.Dword(vsync.Default), snapshot.Defaults[vsync.Id]);
+        Assert.False(snapshot.Defaults.ContainsKey(invalidSetting));
+        // No profile lists a new name, so the global profile applies to it.
+        Assert.Equal(new[] { unlisted, NvidiaAppSafety.ValorantGame }, snapshot.Lookups.Select(l => l.Program));
+        Assert.IsType<NvidiaLookup.Unlisted>(snapshot.Lookups[0]);
+        var valorant = snapshot.Lookups[1];
+        Assert.All(valorant.Bindings, b => Assert.Equal(NvidiaAppSafety.ValorantGame, Path.GetFileName(b.Program.Name), ignoreCase: true));
+        if (valorant is NvidiaLookup.Established established)
+            Assert.Equal(established.Profile.Name, Assert.Single(valorant.Bindings).ProfileName);
+        // NVIDIA's own values read the same from the current and the predefined union.
+        var read = new[] { snapshot.Base, snapshot.Global }.Concat(snapshot.Customized).ToList();
+        Assert.All(read.SelectMany(p => p.Settings).Where(s => !s.UserValue && s.Shipped is not null), s => Assert.Equal(s.Shipped, s.Value));
+        Assert.All(snapshot.Customized, p => Assert.True(NvidiaProfileRead.IsCustomized(p), p.Name));
+        Assert.Equal(NvidiaProfileRead.IsCustomized(snapshot.Base), snapshot.Customized.Any(p => p.Name == snapshot.Base.Name));
+        Assert.Empty(nvidia.Snapshot([], [], customized: false).Customized);
     }
 
     // Through JSON, as the journal stores it.

@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Zeroframe.Core.Platform.Windows;
 
 /// <summary>
@@ -58,6 +60,13 @@ public sealed class WindowsNvidiaProfiles : INvidiaProfiles
             return true;
         });
 
+    public NvidiaSnapshot Snapshot(IReadOnlyCollection<string> programs, IReadOnlyCollection<uint> settings, bool customized) =>
+        Read(api =>
+        {
+            using var read = new SnapshotRead(api.Api, api.Session);
+            return read.Take(programs, settings, customized);
+        });
+
     private static (nint Handle, NvidiaAppSetting Setting) ReadApp(Open api, string app, uint setting)
     {
         var (handle, target) = api.Api.DedicatedApplication(api.Session, app);
@@ -85,6 +94,92 @@ public sealed class WindowsNvidiaProfiles : INvidiaProfiles
     {
         var handle = api.Api.FindProfile(api.Session, profile);
         return handle != 0 ? handle : throw new InvalidOperationException($"NVIDIA profile {profile} no longer exists.");
+    }
+
+    /// <summary>One snapshot. It reads each profile once, and only when a part of the snapshot needs that profile.</summary>
+    private sealed class SnapshotRead(NvApi api, nint session) : IDisposable
+    {
+        private readonly NvApi.ProfileReader _reader = api.ReadProfiles(session, NvApi.Ansi);
+        private readonly Dictionary<nint, NvidiaProfile> _infos = [];
+        private readonly Dictionary<nint, IReadOnlyList<NvidiaProgram>> _programs = [];
+        private readonly Dictionary<nint, NvidiaSnapshotProfile> _profiles = [];
+
+        public NvidiaSnapshot Take(IReadOnlyCollection<string> programs, IReadOnlyCollection<uint> settings, bool customized)
+        {
+            // 61088 is 610.88.
+            var version = api.DriverVersion() is { } driver
+                ? string.Create(CultureInfo.InvariantCulture, $"{driver.Version / 100}.{driver.Version % 100:D2}")
+                : null;
+            var defaults = new Dictionary<uint, NvidiaTypedValue>();
+            foreach (var setting in settings)
+            {
+                if (!defaults.ContainsKey(setting) && _reader.Default(setting) is { } value)
+                    defaults[setting] = value;
+            }
+
+            var baseProfile = Profile(api.BaseProfile(session));
+            var globalHandle = api.CurrentGlobalProfile(session);
+            var global = Profile(globalHandle);
+            if (global.Name == baseProfile.Name)
+                global = baseProfile;
+            var all = programs.Count > 0 || customized ? api.Profiles(session) : [];
+            var lookups = programs.Select(program => Lookup(program, all, globalHandle)).ToList();
+            IReadOnlyList<NvidiaSnapshotProfile> changed = customized ? [.. all.Select(Profile).Where(NvidiaProfileRead.IsCustomized)] : [];
+            return new NvidiaSnapshot(version, baseProfile, global, lookups, defaults, changed);
+        }
+
+        public void Dispose() => _reader.Dispose();
+
+        private NvidiaLookup Lookup(string program, IReadOnlyList<nint> all, nint globalHandle)
+        {
+            var found = new List<(nint Handle, NvidiaBinding Binding)>();
+            foreach (var handle in all)
+            {
+                foreach (var entry in Programs(handle))
+                {
+                    if (NvidiaProfileRead.Binds(entry, program))
+                        found.Add((handle, new NvidiaBinding(Info(handle).Name, entry)));
+                }
+            }
+            return NvidiaProfileRead.Lookup(program, [.. found.Select(f => f.Binding)],
+                binding => Profile(found.First(f => ReferenceEquals(f.Binding, binding)).Handle),
+                () => api.LookUp(session, program) switch
+                {
+                    0 => null,
+                    -1 => Profile(globalHandle), // NVAPI_DRS_GLOBAL_PROFILE
+                    var handle => Profile(handle),
+                });
+        }
+
+        private NvidiaProfile Info(nint handle)
+        {
+            if (!_infos.TryGetValue(handle, out var info))
+                _infos[handle] = info = api.ProfileInfo(session, handle);
+            return info;
+        }
+
+        // A lookup that misses a program could call the global profile established, so an incomplete list stops the read.
+        private IReadOnlyList<NvidiaProgram> Programs(nint handle)
+        {
+            if (_programs.TryGetValue(handle, out var programs))
+                return programs;
+            var info = Info(handle);
+            programs = _reader.Programs(handle);
+            if (programs.Count != info.Programs)
+                throw new InvalidOperationException(
+                    $"The NVIDIA driver listed {programs.Count} programs of the {info.Programs} in profile \"{info.Name}\".");
+            return _programs[handle] = programs;
+        }
+
+        private NvidiaSnapshotProfile Profile(nint handle)
+        {
+            if (!_profiles.TryGetValue(handle, out var profile))
+            {
+                var info = Info(handle);
+                _profiles[handle] = profile = new NvidiaSnapshotProfile(info.Name, info.Predefined, Programs(handle), _reader.Settings(handle));
+            }
+            return profile;
+        }
     }
 
     private T Read<T>(Func<Open, T> work)

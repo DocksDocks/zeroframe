@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.ServiceProcess;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
 using Zeroframe.Core.Platform.Windows;
@@ -68,6 +69,23 @@ public sealed class WindowsScanSourcesTests
 
         Assert.Contains(new DeviceFilter("every mouse", "mouclass", Upper: true), sources.InputFilters());
         Assert.Contains(sources.NetworkComponents(), c => c.Id == "ms_tcpip" && c.Service == "Tcpip" && c.Inf is not null);
+    }
+
+    [Fact]
+    public void Installed_services_carry_their_display_names()
+    {
+        // Reads only. Windows always has the Windows Event Log service, which starts automatically, and services with a
+        // delayed automatic start, such as the Security Center (wscsvc).
+        var services = new WindowsScanSources().Services();
+
+        Assert.All(services, s => Assert.False(string.IsNullOrWhiteSpace(s.Name) || string.IsNullOrWhiteSpace(s.DisplayName), s.Name));
+        Assert.Equal(services.Count, services.Select(s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.DoesNotContain(services, s => s.Name.Equals("ACPI", StringComparison.OrdinalIgnoreCase)); // a driver
+        var eventLog = Assert.Single(services, s => s.Name.Equals("EventLog", StringComparison.OrdinalIgnoreCase));
+        using (var controller = new ServiceController("EventLog"))
+            Assert.Equal(controller.DisplayName, eventLog.DisplayName);
+        Assert.Equal(ServiceStart.Automatic, eventLog.Start);
+        Assert.Contains(services, s => s.Start == ServiceStart.AutomaticDelayed);
     }
 
     [Fact]

@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -21,11 +23,34 @@ internal sealed unsafe class NvApi
     // NvAPI_UnicodeString is NvU16[2048]; NvAPI_ShortString is char[64].
     internal const int UnicodeStringMax = 2048;
     private const int ShortStringMax = 64;
+    // NVDRS_SETTING_TYPE
     private const uint DwordType = 0;
+    private const uint BinaryType = 1;
+    private const uint StringType = 2;
+    private const uint WideStringType = 3;
+    private const uint QwordType = 4;
+    private const uint FloatType = 5;
+    private const uint CurrentProfileLocation = 0; // NVDRS_CURRENT_PROFILE_LOCATION
+    // Each value union of a setting is an NVDRS_BINARY_SETTING: valueLength, then NVAPI_BINARY_DATA_MAX bytes.
+    private const uint BinaryDataMax = 4096;
+    private const int ValueSize = 4100;
+    private const int SettingMaxValues = 100; // NVAPI_SETTING_MAX_VALUES
     private const int DisplayNameMax = 32; // CCHDEVICENAME: a GDI name such as \\.\DISPLAY1 fits, NUL included
+    // The records that one enumeration call fills: 64 settings are 788 KB, 32 programs are 656 KB.
+    private const uint SettingBatch = 64;
+    private const uint ProgramBatch = 32;
+    // More than a settings database holds. A driver that enumerates past these is refused.
+    private const uint MaxProfiles = 32_768;
+    private const uint MaxEntries = 65_536;
 
     /// <summary>NVIDIA doesn't say NVAPI is thread-safe, and the app reads it while a run may be writing, so every use holds this.</summary>
     internal static readonly Lock Gate = new();
+
+    /// <summary>
+    /// The system ANSI code page (CP_ACP), in which NVIDIA Profile Inspector reads STRING values. The code page provider
+    /// has no encoding for UTF-8 (65001), which .NET has built in.
+    /// </summary>
+    internal static Encoding Ansi { get; } = CodePagesEncodingProvider.Instance.GetEncoding(0) ?? Encoding.UTF8;
 
     private readonly delegate* unmanaged[Cdecl]<int, byte*, int> _getErrorMessage;
     private readonly delegate* unmanaged[Cdecl]<nint*, int> _createSession;
@@ -40,6 +65,9 @@ internal sealed unsafe class NvApi
     // Missing enumeration only disables certified per-app settings, not read-only detection.
     private readonly delegate* unmanaged[Cdecl]<nint, uint, nint*, int> _enumProfiles;
     private readonly delegate* unmanaged[Cdecl]<nint, nint, uint, uint*, DrsApplication*, int> _enumApplications;
+    // A snapshot also needs these. Without them, the driver can still apply and undo tweaks.
+    private readonly delegate* unmanaged[Cdecl]<nint, nint, uint, uint*, DrsSetting*, int> _enumSettings;
+    private readonly delegate* unmanaged[Cdecl]<uint, uint*, DrsSettingValues*, int> _enumAvailableSettingValues;
     private readonly delegate* unmanaged[Cdecl]<nint, nint, DrsSetting*, int> _setSetting;
     private readonly delegate* unmanaged[Cdecl]<nint, nint, uint, DrsSetting*, int> _getSetting;
     private readonly delegate* unmanaged[Cdecl]<nint, nint, uint, int> _deleteProfileSetting;
@@ -67,6 +95,8 @@ internal sealed unsafe class NvApi
         _findApplicationByName = (delegate* unmanaged[Cdecl]<nint, char*, nint*, DrsApplication*, int>)Require(query, 0xEEE566B2);
         _enumProfiles = (delegate* unmanaged[Cdecl]<nint, uint, nint*, int>)query(0xBC371EE0);
         _enumApplications = (delegate* unmanaged[Cdecl]<nint, nint, uint, uint*, DrsApplication*, int>)query(0x7FA2173A);
+        _enumSettings = (delegate* unmanaged[Cdecl]<nint, nint, uint, uint*, DrsSetting*, int>)query(0xAE3039DA);
+        _enumAvailableSettingValues = (delegate* unmanaged[Cdecl]<uint, uint*, DrsSettingValues*, int>)query(0x2EC39F90);
         _setSetting = (delegate* unmanaged[Cdecl]<nint, nint, DrsSetting*, int>)Require(query, 0x577DD202);
         _getSetting = (delegate* unmanaged[Cdecl]<nint, nint, uint, DrsSetting*, int>)Require(query, 0x73BF8338);
         _deleteProfileSetting = (delegate* unmanaged[Cdecl]<nint, nint, uint, int>)Require(query, 0xE4A26362);
@@ -134,18 +164,38 @@ internal sealed unsafe class NvApi
 
     private nint FindApplication(nint session, string app, out DrsApplication application)
     {
-        var name = stackalloc char[UnicodeStringMax];
-        Copy(app, name);
-        var result = new DrsApplication { Version = DrsApplication.Version4 };
-        nint profile;
-        var status = _findApplicationByName(session, name, &profile, &result);
-        application = result;
+        var status = FindApplicationByName(session, app, out var profile, out application);
         if (status is ExecutableNotFound or ProfileNotFound)
             return 0;
         if (status == ExecutablePathAmbiguous)
             throw NvidiaAppSafety.Refuse(app, "the driver returned an ambiguous executable");
         Check(status, $"Can't look up {app} in the NVIDIA profiles");
         return profile;
+    }
+
+    /// <summary>
+    /// The profile that the lookup of the name in the driver gives; 0 when no profile lists the name, or when the name is
+    /// ambiguous. NVIDIA promises the profile that applies only for a full path.
+    /// </summary>
+    internal nint LookUp(nint session, string app)
+    {
+        var status = FindApplicationByName(session, app, out var profile, out _);
+        if (status is ExecutableNotFound or ProfileNotFound or ExecutablePathAmbiguous)
+            return 0;
+        Check(status, $"Cannot look up {app} in the NVIDIA profiles");
+        return profile;
+    }
+
+    private int FindApplicationByName(nint session, string app, out nint profile, out DrsApplication application)
+    {
+        var name = stackalloc char[UnicodeStringMax];
+        Copy(app, name);
+        var result = new DrsApplication { Version = DrsApplication.Version4 };
+        nint found;
+        var status = _findApplicationByName(session, name, &found, &result);
+        profile = found;
+        application = result;
+        return status;
     }
 
     internal (nint Handle, NvidiaAppTarget Target) DedicatedApplication(nint session, string app)
@@ -209,7 +259,7 @@ internal sealed unsafe class NvApi
                     throw NvidiaAppSafety.Refuse(app, "the driver returned an incomplete application list");
                 if (handle == selected)
                 {
-                    bindings.Add(new NvidiaAppSafety.Binding(ApplicationName(binding.AppName).ToString(), Simple(binding), binding.IsPredefined != 0));
+                    bindings.Add(new NvidiaAppSafety.Binding(UnicodeText(binding.AppName).ToString(), Simple(binding), binding.IsPredefined != 0));
                     if (bindings.Count > possibleNames.Count)
                         throw NvidiaAppSafety.Refuse(app, "the profile is shared with another program");
                     continue;
@@ -225,21 +275,22 @@ internal sealed unsafe class NvApi
     private static bool Simple(DrsApplication binding) => binding.Flags == 0 && binding.Launcher[0] == '\0'
         && binding.FileInFolder[0] == '\0' && binding.CommandLine[0] == '\0';
 
-    private static bool SameName(char* name, string app) => ApplicationName(name).Equals(app, StringComparison.OrdinalIgnoreCase);
+    private static bool SameName(char* name, string app) => UnicodeText(name).Equals(app, StringComparison.OrdinalIgnoreCase);
 
     private static bool SameFileName(char* name, string app)
     {
-        var file = ApplicationName(name);
+        var file = UnicodeText(name);
         var slash = Math.Max(file.LastIndexOf('/'), file.LastIndexOf('\\'));
         return file[(slash + 1)..].Equals(app, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static ReadOnlySpan<char> ApplicationName(char* name)
+    /// <summary>The text of an NvAPI_UnicodeString field, before its NUL.</summary>
+    private static ReadOnlySpan<char> UnicodeText(char* text)
     {
-        var buffer = new ReadOnlySpan<char>(name, UnicodeStringMax);
+        var buffer = new ReadOnlySpan<char>(text, UnicodeStringMax);
         var end = buffer.IndexOf('\0');
         if (end < 0)
-            throw new InvalidOperationException("The NVIDIA driver returned an unterminated application name.");
+            throw new InvalidOperationException("The NVIDIA driver returned a name without a terminating NUL.");
         return buffer[..end];
     }
 
@@ -261,6 +312,24 @@ internal sealed unsafe class NvApi
         var info = new DrsProfile { Version = DrsProfile.Version1 };
         Check(_getProfileInfo(session, profile, &info), "Can't read an NVIDIA profile");
         return new NvidiaProfile(new string(info.ProfileName), info.IsPredefined != 0, (int)info.NumOfSettings, (int)info.NumOfApps);
+    }
+
+    /// <summary>Each profile in the database of the session, in the order of the driver.</summary>
+    internal List<nint> Profiles(nint session)
+    {
+        if (_enumProfiles == null)
+            throw new InvalidOperationException("This NVIDIA driver cannot list its profiles.");
+        var profiles = new List<nint>();
+        for (uint index = 0; index < MaxProfiles; index++)
+        {
+            nint profile;
+            var status = _enumProfiles(session, index, &profile);
+            if (status == EndEnumeration)
+                return profiles;
+            Check(status, "Cannot list the NVIDIA profiles");
+            profiles.Add(profile);
+        }
+        throw new InvalidOperationException("The NVIDIA driver listed more profiles than Zeroframe reads.");
     }
 
     /// <param name="Shipped">NVIDIA ships a value for this setting on the profile itself.</param>
@@ -299,6 +368,177 @@ internal sealed unsafe class NvApi
         var status = _deleteProfileSetting(session, profile, id);
         if (status != SettingNotFound)
             Check(status, $"Can't remove NVIDIA setting 0x{id:X8}");
+    }
+
+    /// <summary>Reads the programs, settings and defaults of the session; dispose the reader to free its buffers.</summary>
+    internal ProfileReader ReadProfiles(nint session, Encoding ansi) => new(this, session, ansi);
+
+    /// <summary>
+    /// Reads profiles for a snapshot, as many as it needs. The reader keeps the native buffers that the enumeration calls
+    /// fill, so a read of each profile in the database does not allocate them again.
+    /// </summary>
+    internal sealed class ProfileReader(NvApi api, nint session, Encoding ansi) : IDisposable
+    {
+        private DrsApplication* _programs;
+        private DrsSetting* _settings;
+        private DrsSettingValues* _values;
+
+        /// <summary>The programs that the profile lists, with each field of NVDRS_APPLICATION_V4.</summary>
+        internal List<NvidiaProgram> Programs(nint profile)
+        {
+            if (api._enumApplications == null)
+                throw new InvalidOperationException("This NVIDIA driver cannot list the programs of a profile.");
+            if (_programs == null)
+                _programs = (DrsApplication*)NativeMemory.Alloc(ProgramBatch, (nuint)sizeof(DrsApplication));
+            var programs = new List<NvidiaProgram>();
+            while (programs.Count < MaxEntries)
+            {
+                NativeMemory.Clear(_programs, ProgramBatch * (nuint)sizeof(DrsApplication));
+                for (var i = 0; i < ProgramBatch; i++)
+                    _programs[i].Version = DrsApplication.Version4;
+                var count = ProgramBatch;
+                var status = api._enumApplications(session, profile, (uint)programs.Count, &count, _programs);
+                if (status == EndEnumeration)
+                    return programs;
+                api.Check(status, "Cannot list the programs of an NVIDIA profile");
+                if (count > ProgramBatch)
+                    throw new InvalidOperationException("The NVIDIA driver listed more programs than Zeroframe asked for.");
+                for (var i = 0; i < count; i++)
+                    programs.Add(Program(&_programs[i]));
+                if (count < ProgramBatch)
+                    return programs;
+            }
+            throw new InvalidOperationException("An NVIDIA profile lists more programs than Zeroframe reads.");
+        }
+
+        /// <summary>The settings that the profile stores itself, NVIDIA's and the user's.</summary>
+        internal List<NvidiaStoredSetting> Settings(nint profile)
+        {
+            if (api._enumSettings == null)
+                throw new InvalidOperationException("This NVIDIA driver cannot list the settings of a profile.");
+            if (_settings == null)
+                _settings = (DrsSetting*)NativeMemory.Alloc(SettingBatch, (nuint)sizeof(DrsSetting));
+            var settings = new List<NvidiaStoredSetting>();
+            for (uint start = 0; start < MaxEntries;)
+            {
+                NativeMemory.Clear(_settings, SettingBatch * (nuint)sizeof(DrsSetting));
+                for (var i = 0; i < SettingBatch; i++)
+                {
+                    _settings[i].Version = DrsSetting.Version1;
+                    // nvapi.h: without the buffer size in valueLength, the driver fills in only the length of a binary value.
+                    _settings[i].PredefinedValue = BinaryDataMax;
+                    _settings[i].CurrentValue = BinaryDataMax;
+                }
+                var count = SettingBatch;
+                var status = api._enumSettings(session, profile, start, &count, _settings);
+                if (status == EndEnumeration)
+                    return settings;
+                api.Check(status, "Cannot read the settings of an NVIDIA profile");
+                if (count > SettingBatch)
+                    throw new InvalidOperationException("The NVIDIA driver returned more settings than Zeroframe asked for.");
+                for (var i = 0; i < count; i++)
+                {
+                    // A value that the profile inherits is not one of its settings. NVIDIA Profile Inspector also keeps only these.
+                    if (_settings[i].SettingLocation == CurrentProfileLocation)
+                        settings.Add(ToStored(in _settings[i], ansi));
+                }
+                if (count < SettingBatch)
+                    return settings;
+                start += count;
+            }
+            throw new InvalidOperationException("An NVIDIA profile stores more settings than Zeroframe reads.");
+        }
+
+        /// <summary>The default of the driver for the setting; null when the driver does not know the setting.</summary>
+        internal NvidiaTypedValue? Default(uint setting)
+        {
+            if (api._enumAvailableSettingValues == null)
+                throw new InvalidOperationException("This NVIDIA driver cannot give the defaults of its settings.");
+            if (_values == null)
+                _values = (DrsSettingValues*)NativeMemory.Alloc((nuint)sizeof(DrsSettingValues));
+            NativeMemory.Clear(_values, (nuint)sizeof(DrsSettingValues));
+            _values->Version = DrsSettingValues.Version1;
+            // As for NVDRS_SETTING, each binary value gets the size of its buffer.
+            *(uint*)_values->DefaultValue = BinaryDataMax;
+            for (var i = 0; i < SettingMaxValues; i++)
+                *(uint*)(_values->SettingValues + i * ValueSize) = BinaryDataMax;
+            uint count = SettingMaxValues;
+            var status = api._enumAvailableSettingValues(setting, &count, _values);
+            if (status == SettingNotFound)
+                return null;
+            api.Check(status, $"Cannot read the default of NVIDIA setting 0x{setting:X8}");
+            return Decode(setting, _values->SettingType, new ReadOnlySpan<byte>(_values->DefaultValue, ValueSize), ansi);
+        }
+
+        public void Dispose()
+        {
+            NativeMemory.Free(_programs);
+            NativeMemory.Free(_settings);
+            NativeMemory.Free(_values);
+            _programs = null;
+            _settings = null;
+            _values = null;
+        }
+
+        private static NvidiaProgram Program(DrsApplication* entry) => new(
+            UnicodeText(entry->AppName).ToString(),
+            Predefined: entry->IsPredefined != 0,
+            FriendlyName: UnicodeText(entry->UserFriendlyName).ToString(),
+            FindFile: UnicodeText(entry->FileInFolder).ToString(),
+            Launcher: UnicodeText(entry->Launcher).ToString(),
+            CommandLine: UnicodeText(entry->CommandLine).ToString(),
+            Metro: (entry->Flags & 1) != 0,
+            MatchesCommandLine: (entry->Flags & 2) != 0);
+    }
+
+    /// <summary>A setting as NvAPI_DRS_EnumSettings fills it in, with typed values. STRING values decode in <paramref name="ansi"/>.</summary>
+    internal static NvidiaStoredSetting ToStored(in DrsSetting setting, Encoding ansi)
+    {
+        fixed (DrsSetting* raw = &Unsafe.AsRef(in setting))
+        {
+            var id = raw->SettingId;
+            var value = Decode(id, raw->SettingType, new ReadOnlySpan<byte>(raw->CurrentBytes, ValueSize), ansi);
+            var shipped = raw->IsPredefinedValid != 0
+                ? Decode(id, raw->SettingType, new ReadOnlySpan<byte>(raw->PredefinedBytes, ValueSize), ansi)
+                : null;
+            return new NvidiaStoredSetting(id, UnicodeText(raw->SettingName).ToString(), value, UserValue: raw->IsCurrentPredefined == 0, shipped);
+        }
+    }
+
+    /// <summary>A value union of a setting (NVDRS_BINARY_SETTING), typed as <paramref name="type"/> says.</summary>
+    private static NvidiaTypedValue Decode(uint id, uint type, ReadOnlySpan<byte> value, Encoding ansi) => type switch
+    {
+        DwordType => new NvidiaTypedValue.Dword(BinaryPrimitives.ReadUInt32LittleEndian(value)),
+        BinaryType => new NvidiaTypedValue.Binary([.. value.Slice(sizeof(uint), BinaryLength(id, value))]),
+        StringType => AnsiValue(BeforeNul(value), ansi),
+        WideStringType => new NvidiaTypedValue.WideText(new string(BeforeNul(MemoryMarshal.Cast<byte, char>(value[..(UnicodeStringMax * sizeof(char))])))),
+        QwordType => new NvidiaTypedValue.Qword(BinaryPrimitives.ReadUInt64LittleEndian(value)),
+        FloatType => new NvidiaTypedValue.Float(BinaryPrimitives.ReadSingleLittleEndian(value)),
+        _ => throw new InvalidOperationException($"NVIDIA setting 0x{id:X8} has value type {type}, which Zeroframe cannot read."),
+    };
+
+    private static int BinaryLength(uint id, ReadOnlySpan<byte> value)
+    {
+        var length = BinaryPrimitives.ReadUInt32LittleEndian(value);
+        return length <= BinaryDataMax
+            ? (int)length
+            : throw new InvalidOperationException($"NVIDIA setting 0x{id:X8} has a binary value of {length} bytes, more than the {BinaryDataMax} that NVAPI allows.");
+    }
+
+    // Text stops at its first NUL. Text without a NUL fills its field, as NVIDIA Profile Inspector reads it.
+    private static ReadOnlySpan<T> BeforeNul<T>(ReadOnlySpan<T> text) where T : unmanaged, IEquatable<T>
+    {
+        var end = text.IndexOf(default(T));
+        return end >= 0 ? text[..end] : text;
+    }
+
+    // The text, when it encodes back to the same bytes; otherwise only the bytes keep the value.
+    private static NvidiaTypedValue AnsiValue(ReadOnlySpan<byte> bytes, Encoding ansi)
+    {
+        var text = ansi.GetString(bytes);
+        return ansi.GetBytes(text).AsSpan().SequenceEqual(bytes)
+            ? new NvidiaTypedValue.AnsiText(text)
+            : new NvidiaTypedValue.AnsiBytes([.. bytes]);
     }
 
     /// <summary>The driver version as a number (61088 for 610.88) and its branch ("r610_85"); null when the driver lacks the call.</summary>
@@ -357,7 +597,10 @@ internal sealed unsafe class NvApi
         destination[text.Length] = '\0';
     }
 
-    /// <summary>NVDRS_SETTING_V1, 12320 bytes (#pragma pack(4)). The two values are unions; DWORD settings use their first 4 bytes.</summary>
+    /// <summary>
+    /// NVDRS_SETTING_V1, 12320 bytes (#pragma pack(4)). The predefined and the current value are NVDRS_BINARY_SETTING unions
+    /// of 4100 bytes; a DWORD uses their first 4 bytes.
+    /// </summary>
     [StructLayout(LayoutKind.Explicit, Size = 12320)]
     internal struct DrsSetting
     {
@@ -371,7 +614,9 @@ internal sealed unsafe class NvApi
         [FieldOffset(4112)] public uint IsCurrentPredefined;
         [FieldOffset(4116)] public uint IsPredefinedValid;
         [FieldOffset(4120)] public uint PredefinedValue;
+        [FieldOffset(4120)] public fixed byte PredefinedBytes[ValueSize];
         [FieldOffset(8220)] public uint CurrentValue;
+        [FieldOffset(8220)] public fixed byte CurrentBytes[ValueSize];
     }
 
     /// <summary>NVDRS_PROFILE_V1, 4116 bytes.</summary>
@@ -386,6 +631,22 @@ internal sealed unsafe class NvApi
         public uint IsPredefined;
         public uint NumOfApps;
         public uint NumOfSettings;
+    }
+
+    /// <summary>
+    /// NVDRS_SETTING_VALUES, 414112 bytes (#pragma pack(4)): the default, then up to 100 values, each an
+    /// NVDRS_BINARY_SETTING union of 4100 bytes. The runtime cannot make an array of this struct, so put it in native memory.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    internal struct DrsSettingValues
+    {
+        internal static uint Version1 => (uint)sizeof(DrsSettingValues) | 1u << 16;
+
+        public uint Version;
+        public uint NumSettingValues;
+        public uint SettingType;
+        public fixed byte DefaultValue[ValueSize];
+        public fixed byte SettingValues[SettingMaxValues * ValueSize];
     }
 
     /// <summary>NVDRS_APPLICATION_V4, 20492 bytes.</summary>

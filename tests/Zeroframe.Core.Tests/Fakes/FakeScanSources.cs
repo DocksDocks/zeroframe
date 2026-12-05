@@ -28,6 +28,9 @@ internal sealed class FakeScanSources : IScanSources
         Driver("mouclass", owner: "msmouse.inf", company: "Microsoft Corporation"),
     ];
 
+    /// <summary>Installed services that are not drivers; none until a test adds them.</summary>
+    public List<ServiceInfo> ServiceList { get; } = [];
+
     /// <summary>Files <see cref="WindowsSigned"/> reports as signed by Windows.</summary>
     public HashSet<string> SignedByWindows { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -79,6 +82,8 @@ internal sealed class FakeScanSources : IScanSources
     public TpmInfo? Tpm() => TpmState;
 
     public IReadOnlyList<DriverInfo> Drivers() => DriverList;
+
+    public IReadOnlyList<ServiceInfo> Services() => ServiceList;
 
     public IReadOnlySet<string> WindowsSigned(IReadOnlyCollection<string> files)
     {
