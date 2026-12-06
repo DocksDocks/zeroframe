@@ -1,9 +1,10 @@
 # Runs the Debug CLI's "nvidia --nip <file>", which only reads the NVIDIA driver settings and writes the file, inside a
 # kill-on-close job for at most 120 s, and checks the result: exit code 0, and either a file whose root ArrayOfProfile
-# holds at least one Profile with a ProfileName, or a line that holds "There is nothing to save" and no file. With
-# -ExpectProfile <name>, the file must be there and hold the Profile with that ProfileName and at least one
-# ProfileSetting. Prints "nvidia nip: ok", or the failed check and exits 1, also when the job's processes did not all
-# end. It searches the whole log after the job is closed, then removes the file and the log.
+# holds at least one Profile with a ProfileName, or no file and the line "There is nothing to save, so Zeroframe did not
+# write <file>." for this run's file, with or without its two-space indent. With -ExpectProfile <name>, the file must be
+# there and hold the Profile with that ProfileName and at least one ProfileSetting. Prints "nvidia nip: ok", or the failed
+# check and exits 1, also when the job's processes did not all end. It searches the whole log after the job is closed,
+# then removes the file and the log.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/nvidia-nip.ps1 [-ExpectProfile <name>]
 
@@ -45,11 +46,13 @@ try {
         $failure = "the CLI exited with code $code"
     }
     elseif (-not (Test-Path -LiteralPath $nip -PathType Leaf)) {
-        # The whole log, not only the last 64 KB that Read-LogText gives.
-        $nothing = Select-String -LiteralPath $log -Encoding UTF8 -CaseSensitive -SimpleMatch -Pattern 'There is nothing to save' |
+        # The whole log, not only the last 64 KB that Read-LogText gives. Only the CLI's own line counts: a profile name or a
+        # value in the report can hold the same words, but not the name of this run's new file.
+        $nothingLine = "There is nothing to save, so Zeroframe did not write $nip."
+        $nothing = Select-String -LiteralPath $log -Encoding UTF8 -CaseSensitive -Pattern ('^(  )?' + [regex]::Escape($nothingLine) + '$') |
             Select-Object -First 1
         if (-not $nothing) {
-            $failure = "the CLI wrote no file at $nip and no line holds ""There is nothing to save"""
+            $failure = "the CLI wrote no file at $nip and no line is ""$nothingLine"""
         }
         elseif ($ExpectProfile) {
             $failure = "the CLI saved no file, so it holds no profile ""$ExpectProfile""; it says: $($nothing.Line.Trim())"
