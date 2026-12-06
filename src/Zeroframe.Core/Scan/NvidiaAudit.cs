@@ -120,6 +120,12 @@ public sealed record NvidiaCacheValue(uint Id, NvidiaTypedValue Value, NvidiaTyp
     /// <summary>The driver default as text, e.g. "On" or "16 GB"; null when the driver does not know the setting.</summary>
     public string? DefaultText => Default is null ? null : NvidiaAudit.Show(Id, Default);
 
+    /// <summary>
+    /// A size limit above 0 that has no driver default to compare with, because the driver does not know the setting:
+    /// nothing shows whether the limit is below the default. It has no fault, but that does not make it a size without a problem.
+    /// </summary>
+    public bool Uncompared => Id == NvidiaAudit.CacheSizeId && Value is NvidiaTypedValue.Dword { Value: > 0 } && Default is not NvidiaTypedValue.Dword;
+
     /// <summary>Why the value can cause stutter, in Zeroframe's words; null for a value without a problem.</summary>
     public string? Why => Fault switch
     {
@@ -217,6 +223,9 @@ public static class NvidiaAudit
     private static readonly NvidiaSetting Cache = NvidiaSettings.Find("PS_SHADERDISKCACHE")!;
     private static readonly NvidiaSetting CacheSize = NvidiaSettings.Find("PS_SHADERDISKCACHE_MAX_SIZE")!;
     private static readonly uint CacheOff = Cache.Parse("OFF")!.Value;
+
+    /// <summary>The ID of the size limit of the shader cache (PS_SHADERDISKCACHE_MAX_SIZE).</summary>
+    internal static uint CacheSizeId => CacheSize.Id;
 
     // The settings that Zeroframe reads but never writes. They are not on NvidiaSettings.All, which Guardrails.Check accepts
     // for writes. IDs, value names, defaults and labels come from NvApiDriverSettings.h, unless a comment names another source.

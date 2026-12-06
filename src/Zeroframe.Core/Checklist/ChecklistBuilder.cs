@@ -338,7 +338,8 @@ public sealed partial class ChecklistBuilder(
     /// <summary>
     /// The shader cache values that someone set in the profiles that the supported games use: the selected global profile,
     /// the base profile under a global preset, and the established profile of each game (<see cref="NvidiaAudit.ShaderCache"/>).
-    /// No row without such a user value: then NVIDIA's values apply.
+    /// No row without such a user value: then NVIDIA's values apply. A size limit that the driver gives no default for is not
+    /// compared, so the row is not Ok then.
     /// </summary>
     private ChecklistFinding? ShaderCache()
     {
@@ -349,12 +350,15 @@ public sealed partial class ChecklistBuilder(
             return null;
         var detected = string.Join("; ", stored.Select(p => $"{CacheProfile(p)}: {string.Join(", ", p.Values.Select(CacheValue))}"));
         var problems = stored.Where(p => p.Problems.Count > 0).ToList();
-        if (problems.Count == 0)
+        var uncompared = stored.SelectMany(p => p.Values).FirstOrDefault(v => v.Uncompared) is { } size
+            ? $"The driver gives no default for {size.Setting}, so the check cannot tell if a size limit is below the default."
+            : null;
+        if (problems.Count == 0 && uncompared is null)
             return Ok(detected, "None of these values turns the shader cache off or limits its size below the driver default.");
         var why = problems.SelectMany(p => p.Problems).Select(v => v.Why).Distinct();
         // For the profile of a game, the note also says that NVIDIA does not document whether the driver reads a per-game value.
         var statements = problems.Select(p => p.Statement).Distinct();
-        return Action(detected, Sentences([.. why, .. statements]));
+        return Action(detected, Sentences([.. why, uncompared, .. statements]));
     }
 
     /// <summary>The profile, whose name comes from the driver: a control character in it shows as its code (<see cref="NvidiaAudit.Printable"/>).</summary>
@@ -369,8 +373,8 @@ public sealed partial class ChecklistBuilder(
         };
     }
 
-    private static string CacheValue(NvidiaCacheValue value) =>
-        $"{value.Setting} = {value.ValueText}" + (value.DefaultText is { } fallback ? $" (driver default: {fallback})" : "");
+    private static string CacheValue(NvidiaCacheValue value) => $"{value.Setting} = {value.ValueText}"
+        + (value.DefaultText is { } fallback ? $" (driver default: {fallback})" : value.Uncompared ? " (no driver default)" : "");
 
     // Games
 

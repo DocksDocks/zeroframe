@@ -140,12 +140,13 @@ public class NvidiaAuditTests
         Assert.Null(Effective(Game(report, "valorant"), CacheSize));
         Assert.Null(Effective(Game(report, "valorant"), MaxFrameRate));
         Assert.Equal(new NvidiaEffectiveValue("256 MB", NvidiaSettingSource.Profile, "League", UserValue: true), Effective(Game(report, "lol"), CacheSize));
-        // Without a default to compare with, a size is not small. The stored value still shows.
+        // Without a default to compare with, a size is not small, but it is not compared either. The stored value still shows.
         Assert.Empty(NvidiaAudit.Problems(snapshot));
         var stored = Assert.Single(Assert.Single(NvidiaAudit.ShaderCache(snapshot)).Values);
         Assert.Equal("256 MB", stored.ValueText);
         Assert.Null(stored.DefaultText);
         Assert.Null(stored.Fault);
+        Assert.True(stored.Uncompared);
     }
 
     [Fact]

@@ -846,6 +846,7 @@ public class ChecklistTests
     [InlineData("off in a game profile named with control characters")]
     [InlineData("small size in the global profile")]
     [InlineData("unlimited size in the global profile")]
+    [InlineData("size without a driver default")]
     [InlineData("nothing stored")]
     public void Nvidia_cache_row_shows_stored_values(string state)
     {
@@ -878,6 +879,11 @@ public class ChecklistTests
                 break;
             case "unlimited size in the global profile":
                 pc.Platform.Nvidia.Global.User[size.Id] = size.Parse("MAX")!.Value;
+                break;
+            case "size without a driver default":
+                // A driver before R495 does not know the size limit, so it gives no default to compare with.
+                pc.Platform.Nvidia.Defaults.Remove(size.Id);
+                pc.Platform.Nvidia.Global.User[size.Id] = 256;
                 break;
             case "nothing stored":
                 break;
@@ -912,6 +918,13 @@ public class ChecklistTests
             case "unlimited size in the global profile":
                 AssertItem(Assert.Single(rows), ChecklistStatus.Ok,
                     "Global profile \"Base Profile\": Shader disk cache maximum size = Unlimited (driver default: 16 GB)");
+                break;
+            case "size without a driver default":
+                // The comparison is not possible, so the row does not say that the size is not below the default.
+                var uncompared = Assert.Single(rows);
+                AssertItem(uncompared, ChecklistStatus.Action, "Global profile \"Base Profile\": Shader disk cache maximum size = 256 MB (no driver default)");
+                Assert.Equal("The driver gives no default for Shader disk cache maximum size, so the check cannot tell if a size limit is below the default.",
+                    uncompared.Note);
                 break;
             default:
                 // The row applies to this PC, so only the driver settings leave it out.
