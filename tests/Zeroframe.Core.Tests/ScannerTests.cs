@@ -924,10 +924,13 @@ public sealed class ScannerTests : IDisposable
         Assert.Contains("Shader disk cache maximum size = 256 MB", global.Current);
         Assert.Contains("only when the cache is full", global.Explanation);
         Assert.Contains("Shader Cache Size", global.Instructions);
-        // The fix of the game's profile sets Shader Cache back to On and keeps the steps for its size limit.
+        // The fix of the game's profile sets Shader Cache back to On and keeps the steps for its size limit, with NVIDIA Profile
+        // Inspector for a Control Panel that does not show Shader Cache Size for the game.
         var game = findings.Single(f => f.Id == "nvidia-shader-cache-valorant");
         Assert.NotNull(game.Fix);
-        Assert.Contains("Shader Cache Size", game.Instructions);
+        var sizeStep = Assert.Single(game.Instructions!.Split('\n'));
+        Assert.Contains("Shader Cache Size", sizeStep);
+        Assert.Contains("NVIDIA Profile Inspector", sizeStep);
         var applied = new TweakEngine(fake.Context, _journal).Apply([game.Fix], new ApplyOptions());
         Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
         Assert.Equal((CacheOn, 1024u), (valorant.User[ShaderCache], valorant.User[CacheSize]));

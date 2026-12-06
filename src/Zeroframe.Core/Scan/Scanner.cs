@@ -693,20 +693,24 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
         _ => $"{value.Setting} above 0",
     };
 
-    /// <summary>The steps by hand for one problem, on one line.</summary>
+    /// <summary>The steps by hand for one problem, on one line. They change only the value of that problem.</summary>
     private static string CacheStep(NvidiaCacheProfile profile, NvidiaCacheValue value)
     {
         var found = $"{value.Setting} = {value.ValueText} in the profile \"{NvidiaAudit.Printable(profile.Profile)}\": ";
-        // As the steps of the checklist row: the NVIDIA Control Panel sets the size limit (Shader Cache Size) of a global or a
-        // program profile, and NVIDIA Profile Inspector sets the other values.
+        // As the steps of the checklist row: the NVIDIA Control Panel sets the size limit (Shader Cache Size) of the selected
+        // global profile and of a program profile. NVIDIA Profile Inspector sets Shader Cache, the size limit of the base
+        // profile under a preset, and the size limit of a game when the Control Panel does not show it: the Control Panel help
+        // says that the features that appear depend on the graphics card and the application.
         if (value.Fault == NvidiaCacheFault.Off)
             return found + $"in NVIDIA Profile Inspector, open that profile and set {value.Setting} to {CacheOn.Label}.";
+        var games = string.Join(" or ", profile.Games.Select(g => g.Name));
         return found + profile.Role switch
         {
             NvidiaProfileRole.Global => $"in the NVIDIA Control Panel, open Manage 3D settings > Global Settings and set Shader Cache Size to {CacheLimit}.",
             NvidiaProfileRole.Base => $"in NVIDIA Profile Inspector, open that profile and set {value.Setting} to {CacheLimit}.",
-            _ => $"in the NVIDIA Control Panel, open Manage 3D settings > Program Settings, select "
-                + $"{string.Join(" or ", profile.Games.Select(g => g.Name))}, and set Shader Cache Size to {CacheLimit}.",
+            _ => $"in the NVIDIA Control Panel, open Manage 3D settings > Program Settings, select {games}, and set Shader Cache Size to "
+                + $"{CacheLimit}. If the Control Panel does not show Shader Cache Size for {games}, open that profile in NVIDIA Profile "
+                + $"Inspector and set {value.Setting} to that limit.",
         };
     }
 
