@@ -623,7 +623,7 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
     /// The fix for Shader Cache Off in the profile of one game: On, the driver default. Only for a profile that the driver
     /// certifies for that game alone (<see cref="INvidiaProfiles.ReadApp"/>) and that holds the user value Off itself while
     /// the driver default is On; the operation holds that profile and that value, so it changes nothing that the scan did not
-    /// see. Null for every other profile.
+    /// see. Null for every other profile, and when the read that certifies the profile fails: the finding keeps its steps.
     /// </summary>
     private Tweak? CacheFix(NvidiaCacheProfile profile)
     {
@@ -636,9 +636,10 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
         {
             certified = platform.Nvidia.ReadApp(game.Program, ShaderCache.Id);
         }
-        catch (NvidiaProfileRefusedException)
+        catch (InvalidOperationException)
         {
-            // The profile is shared with another program, or another check of the driver failed: the steps stay.
+            // The profile is shared with another program, another check of the driver failed (NvidiaProfileRefusedException),
+            // or the driver did not answer this second read: the findings of the snapshot and the steps stay.
             return null;
         }
         if (certified.Target.Profile != profile.Profile || certified.UserValue != CacheOff.Value)

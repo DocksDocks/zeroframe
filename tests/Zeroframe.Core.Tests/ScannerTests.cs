@@ -786,6 +786,31 @@ public sealed class ScannerTests : IDisposable
         Assert.Equal(profile.Name, Assert.IsType<NvidiaSettingOp>(Assert.Single(fix!.Operations)).Replaces?.Target.Profile);
     }
 
+    [Fact]
+    public void Nvidia_findings_stay_when_the_certification_of_a_fix_fails()
+    {
+        var fake = Clean();
+        fake.Nvidia.Global.User[CacheSize] = 256;
+        AddValorant(fake).User[ShaderCache] = CacheOff;
+        // The read that certifies the profile of the game for the fix fails after the snapshot, as when NVAPI opens no session.
+        var reads = 0;
+        fake.Nvidia.ReadingApp = _ =>
+        {
+            reads++;
+            throw new InvalidOperationException("Cannot open the NVIDIA driver settings: NVAPI_ERROR (NVAPI status -1).");
+        };
+
+        var result = Scan(fake, appliedAsPrinted: true);
+
+        Assert.Equal(1, reads);
+        Assert.Empty(result.Skipped);
+        Assert.Equal(new[] { "nvidia-shader-cache-global", "nvidia-shader-cache-valorant" }, Ids(result));
+        // Without the fix, the finding of the game gives the step for Off.
+        var game = result.Findings.Single(f => f.Id == "nvidia-shader-cache-valorant");
+        Assert.Null(game.Fix);
+        Assert.Contains("set Shader Cache to On", game.Instructions);
+    }
+
     [Theory]
     [InlineData("global profile")]
     [InlineData("shared profile")]

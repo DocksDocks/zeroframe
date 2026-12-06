@@ -1118,9 +1118,16 @@ internal sealed class FakeNvidia : INvidiaProfiles
     /// <summary>Runs in a writing session after its check and the caller's step, right before it writes.</summary>
     public Action? Writing { get; set; }
 
+    /// <summary>Runs when <see cref="ReadApp"/> starts, with the program: a test throws from it to make the read fail.</summary>
+    public Action<string>? ReadingApp { get; set; }
+
     public bool IsAvailable() => Available;
 
-    public NvidiaAppSetting ReadApp(string app, uint setting) => new(Dedicated(app).Target, Effective(app, setting));
+    public NvidiaAppSetting ReadApp(string app, uint setting)
+    {
+        ReadingApp?.Invoke(app);
+        return new(Dedicated(app).Target, Effective(app, setting));
+    }
 
     public void UpdateApp(string app, uint setting, NvidiaAppTarget target, uint? expected, uint? value, bool restoring, Action beforeWrite)
     {
