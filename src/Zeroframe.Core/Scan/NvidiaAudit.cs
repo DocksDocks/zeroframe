@@ -122,11 +122,11 @@ public sealed record NvidiaCacheValue(uint Id, NvidiaTypedValue Value, NvidiaTyp
     /// <summary>Why the value can cause stutter, in Zeroframe's words; null for a value without a problem.</summary>
     public string? Why => Fault switch
     {
-        NvidiaCacheFault.Off => "Shader Cache is off, so the driver must compile the shaders of a game again each time that the game runs. "
-            + "The NVIDIA Control Panel help says that shader compilation often causes stutter.",
-        NvidiaCacheFault.NoSize => "The size limit of the shader cache is 0, which NVIDIA Profile Inspector shows as Off. The cache cannot keep "
-            + "compiled shaders, so the driver must compile them again each time that a game runs. The NVIDIA Control Panel help says that "
-            + "shader compilation often causes stutter.",
+        NvidiaCacheFault.Off => "Shader Cache is off. When the driver uses this value, it compiles the shaders of a game again each time that the "
+            + "game runs. The NVIDIA Control Panel help says that shader compilation often causes stutter.",
+        NvidiaCacheFault.NoSize => "The size limit of the shader cache is 0, which NVIDIA Profile Inspector shows as Off. When the driver uses this "
+            + "value, the cache cannot keep compiled shaders, and the driver compiles them again each time that a game runs. The NVIDIA Control "
+            + "Panel help says that shader compilation often causes stutter.",
         NvidiaCacheFault.SmallSize => "The size limit of the shader cache is below the driver default. This is a risk only when the cache is full: "
             + "then the driver can remove shaders that a game still uses, and the game can stutter, as the NVIDIA Control Panel help says.",
         _ => null,

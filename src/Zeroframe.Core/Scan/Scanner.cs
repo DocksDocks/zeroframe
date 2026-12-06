@@ -685,13 +685,13 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
         // As the steps of the checklist row: the NVIDIA Control Panel sets the size limit (Shader Cache Size) of a global or a
         // program profile, and NVIDIA Profile Inspector sets the other values.
         if (value.Fault == NvidiaCacheFault.Off)
-            return found + $"in NVIDIA Profile Inspector, open that profile and set {value.Setting} to {CacheOn.Label}, or remove its user value.";
+            return found + $"in NVIDIA Profile Inspector, open that profile and set {value.Setting} to {CacheOn.Label}.";
         return found + profile.Role switch
         {
             NvidiaProfileRole.Global => $"in the NVIDIA Control Panel, open Manage 3D settings > Global Settings and set Shader Cache Size to {CacheLimit}.",
             NvidiaProfileRole.Base => $"in NVIDIA Profile Inspector, open that profile and set {value.Setting} to {CacheLimit}.",
             _ => $"in the NVIDIA Control Panel, open Manage 3D settings > Program Settings, select "
-                + $"{string.Join(" or ", profile.Games.Select(g => g.Name))}, and set Shader Cache Size to {CacheLimit}, or to Use global setting.",
+                + $"{string.Join(" or ", profile.Games.Select(g => g.Name))}, and set Shader Cache Size to {CacheLimit}.",
         };
     }
 
