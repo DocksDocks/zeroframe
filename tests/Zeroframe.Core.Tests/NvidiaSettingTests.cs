@@ -695,6 +695,22 @@ public class NvidiaSettingTests
         Assert.Contains("0x00AC8497", unknown.Message);
     }
 
+    /// <summary>
+    /// A call of the snapshot asks for the records that the count of the profile leaves, and one more: then a short answer
+    /// ends the enumeration, a record past the count still comes back for the count check, and a profile with few records
+    /// does not get a whole batch to clear.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 0, 32u, 1u)] // A profile without programs: only the call that shows the end.
+    [InlineData(2, 0, 32u, 3u)]
+    [InlineData(14, 0, 64u, 15u)] // VALORANT's profile on driver 610.88 counts 14 settings, and NVAPI lists 13.
+    [InlineData(100, 0, 32u, 32u)] // At most a batch.
+    [InlineData(100, 96, 32u, 5u)]
+    [InlineData(64, 64, 64u, 1u)] // After a full batch, the call that shows the end.
+    [InlineData(1, 2, 32u, 32u)] // The driver listed more than the count: whole batches until the end.
+    public void Enumeration_calls_ask_for_the_counted_records_and_one_more(int counted, int read, uint batch, uint asked) =>
+        Assert.Equal(asked, NvApi.ProfileReader.Batch(counted, read, batch));
+
     // NVDRS_SETTING_V1 at the offsets of nvapi.h (#pragma pack(4)): settingName 4, settingId 4100, settingType 4104,
     // isCurrentPredefined 4112, isPredefinedValid 4116, the predefined value 4120 and the current value 8220.
     private static NvApi.DrsSetting RawSetting(uint id, string name, uint type, byte[] current, bool userValue, byte[]? shipped)

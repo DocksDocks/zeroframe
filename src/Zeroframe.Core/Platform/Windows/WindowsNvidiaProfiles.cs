@@ -130,7 +130,7 @@ public sealed class WindowsNvidiaProfiles : INvidiaProfiles
             if (_programs.TryGetValue(handle, out var programs))
                 return programs;
             var info = Info(handle);
-            programs = _reader.Programs(handle);
+            programs = _reader.Programs(handle, info.Programs);
             if (programs.Count != info.Programs)
                 throw new InvalidOperationException(
                     $"The NVIDIA driver listed {programs.Count} programs of the {info.Programs} in profile \"{NvidiaAudit.Printable(info.Name)}\".");
@@ -142,7 +142,7 @@ public sealed class WindowsNvidiaProfiles : INvidiaProfiles
             if (!_profiles.TryGetValue(handle, out var profile))
             {
                 var info = Info(handle);
-                _profiles[handle] = profile = new NvidiaSnapshotProfile(info.Name, info.Predefined, Programs(handle), _reader.Settings(handle));
+                _profiles[handle] = profile = new NvidiaSnapshotProfile(info.Name, info.Predefined, Programs(handle), _reader.Settings(handle, info.Settings));
             }
             return profile;
         }

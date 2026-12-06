@@ -36,10 +36,11 @@ internal sealed unsafe class NvApi
     private const int ValueSize = 4100;
     private const int SettingMaxValues = 100; // NVAPI_SETTING_MAX_VALUES
     private const int DisplayNameMax = 32; // CCHDEVICENAME: a GDI name such as \\.\DISPLAY1 fits, NUL included
-    // The records that one enumeration call fills: 64 settings are 788 KB, 32 programs are 656 KB.
+    // The most records that one enumeration call fills: 64 settings are 788 KB, 32 programs are 656 KB. A call asks for fewer
+    // when the counts of the profile need fewer (ProfileReader.Batch).
     private const uint SettingBatch = 64;
     private const uint ProgramBatch = 32;
-    // More than a settings database holds. A driver that enumerates past these is refused.
+    // More than a settings database holds. A driver can list this many; one that lists more is refused.
     private const uint MaxProfiles = 32_768;
     private const uint MaxEntries = 65_536;
 
@@ -321,16 +322,18 @@ internal sealed unsafe class NvApi
         if (_enumProfiles == null)
             throw new InvalidOperationException("This NVIDIA driver cannot list its profiles.");
         var profiles = new List<nint>();
-        for (uint index = 0; index < MaxProfiles; index++)
+        for (uint index = 0; ; index++)
         {
             nint profile;
             var status = _enumProfiles(session, index, &profile);
             if (status == EndEnumeration)
                 return profiles;
             Check(status, "Cannot list the NVIDIA profiles");
+            // At the cap, the call only checks that the enumeration ended.
+            if (index == MaxProfiles)
+                throw new InvalidOperationException("The NVIDIA driver listed more profiles than Zeroframe reads.");
             profiles.Add(profile);
         }
-        throw new InvalidOperationException("The NVIDIA driver listed more profiles than Zeroframe reads.");
     }
 
     /// <param name="Shipped">NVIDIA ships a value for this setting on the profile itself.</param>
@@ -385,70 +388,89 @@ internal sealed unsafe class NvApi
         private DrsSettingValues* _values;
 
         /// <summary>The programs that the profile lists, with each field of NVDRS_APPLICATION_V4.</summary>
-        internal List<NvidiaProgram> Programs(nint profile)
+        /// <param name="listed">How many programs the profile lists, as its NVDRS_PROFILE says (numOfApps).</param>
+        internal List<NvidiaProgram> Programs(nint profile, int listed)
         {
             if (api._enumApplications == null)
                 throw new InvalidOperationException("This NVIDIA driver cannot list the programs of a profile.");
             if (_programs == null)
                 _programs = (DrsApplication*)NativeMemory.Alloc(ProgramBatch, (nuint)sizeof(DrsApplication));
             var programs = new List<NvidiaProgram>();
-            while (programs.Count < MaxEntries)
+            while (true)
             {
-                NativeMemory.Clear(_programs, ProgramBatch * (nuint)sizeof(DrsApplication));
-                for (var i = 0; i < ProgramBatch; i++)
+                var asked = Batch(listed, programs.Count, ProgramBatch);
+                NativeMemory.Clear(_programs, asked * (nuint)sizeof(DrsApplication));
+                for (var i = 0; i < asked; i++)
                     _programs[i].Version = DrsApplication.Version4;
-                var count = ProgramBatch;
+                var count = asked;
                 var status = api._enumApplications(session, profile, (uint)programs.Count, &count, _programs);
                 if (status == EndEnumeration)
                     return programs;
                 api.Check(status, "Cannot list the programs of an NVIDIA profile");
-                if (count > ProgramBatch)
+                if (count > asked)
                     throw new InvalidOperationException("The NVIDIA driver listed more programs than Zeroframe asked for.");
+                if (programs.Count + count > MaxEntries)
+                    throw new InvalidOperationException("An NVIDIA profile lists more programs than Zeroframe reads.");
                 for (var i = 0; i < count; i++)
                     programs.Add(Program(&_programs[i]));
-                if (count < ProgramBatch)
+                if (count < asked)
                     return programs;
             }
-            throw new InvalidOperationException("An NVIDIA profile lists more programs than Zeroframe reads.");
         }
 
         /// <summary>The settings that the profile stores itself, NVIDIA's and the user's.</summary>
-        internal List<NvidiaStoredSetting> Settings(nint profile)
+        /// <param name="stored">
+        /// How many settings the profile stores, as its NVDRS_PROFILE says (numOfSettings). The driver can list fewer: it
+        /// leaves out the values of settings that its NVAPI does not know.
+        /// </param>
+        internal List<NvidiaStoredSetting> Settings(nint profile, int stored)
         {
             if (api._enumSettings == null)
                 throw new InvalidOperationException("This NVIDIA driver cannot list the settings of a profile.");
             if (_settings == null)
                 _settings = (DrsSetting*)NativeMemory.Alloc(SettingBatch, (nuint)sizeof(DrsSetting));
             var settings = new List<NvidiaStoredSetting>();
-            for (uint start = 0; start < MaxEntries;)
+            for (uint start = 0; ;)
             {
-                NativeMemory.Clear(_settings, SettingBatch * (nuint)sizeof(DrsSetting));
-                for (var i = 0; i < SettingBatch; i++)
+                var asked = Batch(stored, (int)start, SettingBatch);
+                NativeMemory.Clear(_settings, asked * (nuint)sizeof(DrsSetting));
+                for (var i = 0; i < asked; i++)
                 {
                     _settings[i].Version = DrsSetting.Version1;
                     // nvapi.h: without the buffer size in valueLength, the driver fills in only the length of a binary value.
                     _settings[i].PredefinedValue = BinaryDataMax;
                     _settings[i].CurrentValue = BinaryDataMax;
                 }
-                var count = SettingBatch;
+                var count = asked;
                 var status = api._enumSettings(session, profile, start, &count, _settings);
                 if (status == EndEnumeration)
                     return settings;
                 api.Check(status, "Cannot read the settings of an NVIDIA profile");
-                if (count > SettingBatch)
+                if (count > asked)
                     throw new InvalidOperationException("The NVIDIA driver returned more settings than Zeroframe asked for.");
+                if (start + count > MaxEntries)
+                    throw new InvalidOperationException("An NVIDIA profile stores more settings than Zeroframe reads.");
                 for (var i = 0; i < count; i++)
                 {
                     // A value that the profile inherits is not one of its settings. NVIDIA Profile Inspector also keeps only these.
                     if (_settings[i].SettingLocation == CurrentProfileLocation)
                         settings.Add(ToStored(in _settings[i], ansi));
                 }
-                if (count < SettingBatch)
+                if (count < asked)
                     return settings;
                 start += count;
             }
-            throw new InvalidOperationException("An NVIDIA profile stores more settings than Zeroframe reads.");
         }
+
+        /// <summary>
+        /// How many records the next enumeration call asks for: the records that the count of the profile leaves, and one more,
+        /// at most a batch. The driver then gives fewer records than asked when the enumeration ends, so a count that is right
+        /// takes one call, and a record past the count still comes back. Past the count, a whole batch.
+        /// </summary>
+        /// <param name="counted">The number of records that the profile counts.</param>
+        /// <param name="read">The records that the calls before gave.</param>
+        internal static uint Batch(int counted, int read, uint batch) =>
+            read <= counted ? (uint)Math.Min((long)counted - read + 1, batch) : batch;
 
         /// <summary>The default of the driver for the setting; null when the driver does not know the setting.</summary>
         internal NvidiaTypedValue? Default(uint setting)
