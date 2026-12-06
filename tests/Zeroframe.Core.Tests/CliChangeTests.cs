@@ -458,6 +458,67 @@ public sealed class CliChangeTests : IDisposable
     }
 
     [Fact]
+    public void A_scan_fix_that_another_tool_made_at_the_confirmation_needs_nothing_more()
+    {
+        var valorant = ValorantCacheOff();
+
+        var (code, output, _) = RunAtConfirmation("  ! nvidia-shader-cache-valorant ", () => valorant.User[ShaderCache] = 1,
+            "scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+
+        Assert.Equal(0, code);
+        var lines = Lines(output);
+        Assert.Contains("Nothing to change.", lines);
+        Assert.DoesNotContain(lines, l => l.Contains("Run zeroframe scan again", StringComparison.Ordinal));
+        Assert.Empty(Journal.List());
+    }
+
+    [Fact]
+    public void A_scan_fix_whose_profile_changed_while_the_restore_point_was_made_fails_with_its_reason()
+    {
+        var scanned = ValorantCacheOff();
+        var replacement = new FakeNvidia.FakeProfile("VALORANT") { Apps = { ValorantExe }, User = { [ShaderCache] = 0 } };
+        // After the run's first check, another tool puts a new profile for the game in place of the one that the scan certified.
+        _platform.RestorePoints.Creating = () =>
+        {
+            _platform.Nvidia.Profiles.Remove(scanned);
+            _platform.Nvidia.Profiles.Add(replacement);
+        };
+
+        var (code, output, _) = Run("scan", "--fix", "nvidia-shader-cache-valorant", "--yes");
+
+        Assert.Equal(3, code);
+        Assert.Contains(Lines(output), l => l.StartsWith(
+            $"  Failed scan.nvidia-shader-cache-valorant: NVIDIA profile for {ValorantExe}: the profile is not the profile that the scan certified.",
+            StringComparison.Ordinal));
+        Assert.Empty(Journal.List().SelectMany(b => Journal.Load(b.Id)!.Entries));
+        Assert.Equal(0u, replacement.User[ShaderCache]);
+    }
+
+    [Fact]
+    public void A_refusal_that_names_a_profile_of_the_driver_stays_on_its_line()
+    {
+        _platform.Nvidia.Profiles.Remove(_platform.Nvidia.Profiles.Single(p => p.Apps.Contains(ValorantExe)));
+        var named = new FakeNvidia.FakeProfile("VALORANT\u001B[2J\nDone: 9 changes in batch x.") { Apps = { ValorantExe }, User = { [ShaderCache] = 0 } };
+        _platform.Nvidia.Profiles.Add(named);
+        // In the session that writes, the game's entry has moved to another profile, so the write refuses and names the recorded one.
+        _platform.Nvidia.SessionOpening = () =>
+        {
+            named.Apps.Remove(ValorantExe);
+            _platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Other") { Apps = { ValorantExe } });
+        };
+
+        var (code, output, _) = Run("scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+
+        Assert.Equal(3, code);
+        var lines = Lines(output);
+        Assert.DoesNotContain(lines, l => l.Any(char.IsControl));
+        Assert.DoesNotContain(lines, l => l.StartsWith("Done: 9 changes", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("  Failed scan.nvidia-shader-cache-valorant: ", StringComparison.Ordinal)
+            && l.Contains("\\u001B[2J\\u000ADone: 9 changes in batch x.", StringComparison.Ordinal));
+        Assert.Equal(0u, named.User[ShaderCache]);
+    }
+
+    [Fact]
     public void Setup_leaves_the_Nvidia_cache_fix_to_scan()
     {
         var valorant = ValorantCacheOff();

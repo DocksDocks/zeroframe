@@ -414,8 +414,8 @@ internal static class Commands
         Console.WriteLine();
         // setup keeps the log to one line per tweak; apply also shows each change.
         Action<string> log = setup
-            ? message => { if (!message.StartsWith("  ", StringComparison.Ordinal) || message.StartsWith("  Failed", StringComparison.Ordinal)) Console.WriteLine(message); }
-            : Console.WriteLine;
+            ? message => { if (!message.StartsWith("  ", StringComparison.Ordinal) || message.StartsWith("  Failed", StringComparison.Ordinal)) PrintEngineLine(message); }
+            : PrintEngineLine;
         // Confirmed above with the plan, which lists each driver install, so they may run.
         var result = session.Engine(hold).Apply(tweaks, new ApplyOptions
         {
@@ -549,9 +549,11 @@ internal static class Commands
         var applied = session.Engine(hold).Apply(tweaks, new ApplyOptions
         {
             CreateRestorePoint = restorePoint, RunKind = ChangeRunKind.ScanFix, Progress = skips,
-        }, Console.WriteLine);
-        // A fix that the run skipped without a result of its own had nothing to do, though the scan found work for it.
-        var unmade = skips.Steps.Where(s => applied.Tweaks.All(t => t.TweakId != s.TweakId)).ToList();
+        }, PrintEngineLine);
+        // A fix that the run skipped without a result of its own had nothing to do, though the scan found work for it: the PC
+        // changed after the scan. A fix that is in place now, such as one that another tool made, needs nothing more.
+        var unmade = skips.Steps.Where(s => applied.Tweaks.All(t => t.TweakId != s.TweakId)
+            && reader.Evaluate(tweaks.Single(t => t.Id == s.TweakId)).State != TweakState.Applied).ToList();
         var code = ReportApply(applied, session.Catalog, hold, unmade: unmade);
         RestartExplorer(session, applied.RestartExplorer);
         return code;
@@ -1161,8 +1163,8 @@ internal static class Commands
             // What its rollback kept on purpose is in effect, but there's nothing to undo of it.
             var left = f.Changed - f.Kept.Count;
             Console.WriteLine(left == 0
-                ? $"  Failed {f.TweakId}: {f.Error}{(f.Kept.Count == 0 ? " Its other changes were undone." : "")}"
-                : $"  Failed {f.TweakId}: {f.Error} {left} of its changes couldn't be undone yet: zeroframe revert {result.BatchId} --tweak {f.TweakId}");
+                ? $"  Failed {f.TweakId}: {NvidiaAudit.Printable(f.Error!)}{(f.Kept.Count == 0 ? " Its other changes were undone." : "")}"
+                : $"  Failed {f.TweakId}: {NvidiaAudit.Printable(f.Error!)} {left} of its changes couldn't be undone yet: zeroframe revert {result.BatchId} --tweak {f.TweakId}");
             foreach (var k in f.Kept)
                 Console.WriteLine($"    Kept: {k}");
         }
@@ -1202,6 +1204,12 @@ internal static class Commands
             Console.WriteLine("    The PC is not as the scan found it, so this fix does not apply any more. Run zeroframe scan again.");
         }
     }
+
+    /// <summary>
+    /// Prints a line of the engine's log. A line can hold an error that names a profile or a program of the PC, which stays on
+    /// its line (<see cref="NvidiaAudit.Printable"/>).
+    /// </summary>
+    private static void PrintEngineLine(string line) => Console.WriteLine(NvidiaAudit.Printable(line));
 
     /// <summary>Keeps each step that skips a tweak, on the applying thread, so the steps are known when Apply returns.</summary>
     private sealed class Skips : IProgress<ApplyStep>
@@ -1384,7 +1392,7 @@ internal static class Commands
         foreach (var batch in batches)
         {
             Console.WriteLine($"Batch {batch.Id}");
-            var result = engine.Revert(batch, revertOptions, Console.WriteLine);
+            var result = engine.Revert(batch, revertOptions, PrintEngineLine);
             restored += result.Restored;
             errors.AddRange(result.Errors.Select(hold.ExplainUndo));
             kept.AddRange(result.Kept);
@@ -1406,7 +1414,7 @@ internal static class Commands
         foreach (var change in otherAccounts)
             Console.WriteLine($"  Left: {change}");
         foreach (var error in errors)
-            Console.WriteLine($"  Failed: {error}");
+            Console.WriteLine($"  Failed: {NvidiaAudit.Printable(error)}");
         PrintUnreadable(unreadable);
         if (errors.Count > 0)
             Console.WriteLine("Run the same command again to retry the failed ones.");

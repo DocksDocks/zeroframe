@@ -692,8 +692,17 @@ public sealed partial class TweakEngine
                 if (Guardrails.Check(op) is { } reason)
                     throw new InvalidOperationException(reason);
                 var handler = _handlers.For(op);
-                if (handler.Evaluate(op).Status != OpStatus.Pending)
+                var evaluation = handler.Evaluate(op);
+                if (evaluation.Status != OpStatus.Pending)
+                {
+                    // A change that is right only while the PC is as a scan saw it fails, with the reason, when the PC changed
+                    // after the run's first check, such as while the restore point was made: the user asked for that change,
+                    // so the run does not end with nothing done and no word.
+                    if (evaluation.Status is OpStatus.NotApplicable or OpStatus.Unknown
+                        && handler is IJournalsInWritingSession scanned && scanned.JournalsInSession(op))
+                        throw new InvalidOperationException(evaluation.Note ?? "The PC changed after the scan.");
                     continue;
+                }
                 // The service and DriftGuard never install; nothing is journaled, and the next confirmed run makes it.
                 if (op is IInstallOperation && !options.AllowInstalls)
                     throw new OperationSkippedException(InstallsNeedConfirming);
