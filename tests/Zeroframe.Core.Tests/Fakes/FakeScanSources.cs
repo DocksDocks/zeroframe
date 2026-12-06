@@ -67,6 +67,9 @@ internal sealed class FakeScanSources : IScanSources
     /// <summary>Thrown by <see cref="BootElements"/>.</summary>
     public Exception? BootFailure { get; set; }
 
+    /// <summary>Thrown by <see cref="Services"/>, as when the service manager refuses the list to this account.</summary>
+    public Exception? ServicesFailure { get; set; }
+
     public int BootReads { get; private set; }
 
     public IReadOnlyDictionary<string, string> SystemMitigations() => MitigationsFailure is null ? Mitigations : throw MitigationsFailure;
@@ -83,7 +86,7 @@ internal sealed class FakeScanSources : IScanSources
 
     public IReadOnlyList<DriverInfo> Drivers() => DriverList;
 
-    public IReadOnlyList<ServiceInfo> Services() => ServiceList;
+    public IReadOnlyList<ServiceInfo> Services() => ServicesFailure is null ? ServiceList : throw ServicesFailure;
 
     public IReadOnlySet<string> WindowsSigned(IReadOnlyCollection<string> files)
     {

@@ -769,10 +769,22 @@ internal static class Commands
         }
 
         var snapshot = NvidiaAudit.Read(nvidia, customized: true);
-        var report = NvidiaAudit.Report(snapshot, session.Platform.Facts, session.ScanSources().Services(), session.Catalog.Tweaks,
+        // The services are a side note of the report: when this account cannot read their list, as when a policy refuses it,
+        // they are unknown, and the report and the file go on.
+        IReadOnlyList<ServiceInfo> services = [];
+        string? servicesUnread = null;
+        try
+        {
+            services = session.ScanSources().Services();
+        }
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception or UnauthorizedAccessException)
+        {
+            servicesUnread = e.Message;
+        }
+        var report = NvidiaAudit.Report(snapshot, session.Platform.Facts, services, session.Catalog.Tweaks,
             EngineEvaluation(session.Engine(journaled: false), session.Catalog.Tweaks));
         // Names and text values from the driver and from Windows stay on their line and send the terminal no command.
-        foreach (var text in NvidiaLines(report))
+        foreach (var text in NvidiaLines(report, servicesUnread))
             Console.WriteLine(NvidiaAudit.Printable(text));
         if (nip is not null)
             SaveNip(NvidiaNip.From(snapshot.Customized), nip, overwrite: line.Has("yes"));
@@ -793,7 +805,8 @@ internal static class Commands
     /// The NVIDIA report as the console shows it: the driver line, then each section, whose heading comes before its values.
     /// The verify flows look for the driver line and for the headings that start "Global profile" and "Game".
     /// </summary>
-    private static List<string> NvidiaLines(NvidiaReport report)
+    /// <param name="servicesUnread">Why the list of services could not be read; null when it was read.</param>
+    private static List<string> NvidiaLines(NvidiaReport report, string? servicesUnread)
     {
         var lines = new List<string>
         {
@@ -801,7 +814,11 @@ internal static class Commands
             report.DriverVersion is { } version ? $"NVIDIA driver {version}" : "NVIDIA driver (the driver does not give its version)",
             $"  G-SYNC on the fastest display: {report.Gsync}",
         };
-        if (report.Services.Count == 0)
+        if (servicesUnread is not null)
+        {
+            lines.Add($"  NVIDIA services that this account can see: unknown ({servicesUnread})");
+        }
+        else if (report.Services.Count == 0)
         {
             lines.Add("  NVIDIA services that this account can see: none");
         }

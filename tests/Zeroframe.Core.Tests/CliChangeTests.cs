@@ -414,6 +414,37 @@ public sealed class CliChangeTests : IDisposable
         Assert.False(File.Exists(file));
     }
 
+    /// <summary>
+    /// The services are a side note of the report: a list that this account cannot read, as when a policy refuses it, makes
+    /// them unknown, and the report and the file go on.
+    /// </summary>
+    [Theory]
+    [InlineData(nameof(InvalidOperationException))]
+    [InlineData(nameof(Win32Exception))]
+    [InlineData(nameof(UnauthorizedAccessException))]
+    public void The_Nvidia_report_goes_on_when_the_service_list_cannot_be_read(string error)
+    {
+        _sources.ServicesFailure = error switch
+        {
+            nameof(InvalidOperationException) => new InvalidOperationException("Cannot open Service Control Manager on computer '.'."),
+            nameof(Win32Exception) => new Win32Exception(5, "Access is denied."),
+            _ => new UnauthorizedAccessException("Access to the service list is denied."),
+        };
+        var file = _folder.Track("profiles.nip");
+
+        var (code, output, _) = Run("nvidia", "--nip", file);
+
+        Assert.Equal(0, code);
+        var lines = Lines(output);
+        AssertFollow(lines,
+            "  G-SYNC on the fastest display: not reported as on",
+            $"  NVIDIA services that this account can see: unknown ({_sources.ServicesFailure.Message})",
+            "",
+            "Global profile: Base Profile");
+        Assert.Contains($"  Saved {file} with 2 profiles:", lines);
+        Assert.Equal(new[] { "Base Profile", ValorantExe }, NvidiaNipTests.Read(file).Select(p => p.ProfileName));
+    }
+
     [Fact]
     public void The_Nvidia_report_marks_the_values_of_a_candidate_profile()
     {
