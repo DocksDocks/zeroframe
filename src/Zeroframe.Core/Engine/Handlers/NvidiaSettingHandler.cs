@@ -87,7 +87,8 @@ public sealed class NvidiaSettingHandler(PlatformContext platform)
 
     /// <summary>
     /// Changes the captured user value in one writing session. The session checks that the profile and the user value are
-    /// what Capture recorded, then runs <paramref name="journal"/> when there is one, and only then writes.
+    /// what Capture recorded and that the game is closed, then runs <paramref name="journal"/> when there is one and checks
+    /// again that the game is closed, and only then writes.
     /// </summary>
     private AppliedChange Write(NvidiaSettingOp op, JsonNode? captured, Action? journal)
     {
@@ -100,7 +101,13 @@ public sealed class NvidiaSettingHandler(PlatformContext platform)
                 restoring: false, beforeWrite: () =>
                 {
                     RequireClosed(op);
-                    journal?.Invoke();
+                    if (journal is null)
+                        return;
+                    journal();
+                    // The game can start while the journal step saves the entry. Then nothing is written, and the entry
+                    // keeps the refusal.
+                    if (Running(op) is { } running)
+                        throw NvidiaAppSafety.Refuse(app, $"{running} started while Zeroframe saved the undo record; close {running} and run the fix again");
                 });
         }
         catch (NvidiaProfileRefusedException refused)
