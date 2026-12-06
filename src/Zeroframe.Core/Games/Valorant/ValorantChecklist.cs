@@ -59,8 +59,8 @@ internal sealed class ValorantChecklist(string gameId) : IGameChecklist
         if (ChecklistBuilder.Read(() => ValorantSettings.CheckRecorded(account, readings.Platform.Facts, threads)) is not { } checks)
             return null;
         var recorded = checks.Where(IsRecorded).ToList();
-        // Both driver rows read one snapshot of the driver settings, and only when a row needs a driver value.
-        var driver = new Lazy<NvidiaSnapshot?>(() => DriverSettings(readings.Platform));
+        // Both driver rows read the build's one snapshot of the driver settings, and only when a row needs a driver value.
+        var driver = readings.Nvidia;
         return new GameRows(account.ShortName, SettingRows(recorded, readings.Sources), new Dictionary<string, Func<ChecklistFinding?>>
         {
             [DriverVsyncId] = () => DriverVsync(recorded, driver),
@@ -147,10 +147,6 @@ internal sealed class ValorantChecklist(string gameId) : IGameChecklist
     /// </summary>
     private static uint? NvidiaValue(Lazy<NvidiaSnapshot?> driver, uint setting) =>
         driver.Value is { } snapshot ? NvidiaAudit.EffectiveValue(snapshot, GameExe, setting)?.Value : null;
-
-    /// <summary>One read of the driver settings, which changes nothing; null without an NVIDIA driver.</summary>
-    private static NvidiaSnapshot? DriverSettings(PlatformContext platform) =>
-        platform.Nvidia.IsAvailable() ? NvidiaAudit.Read(platform.Nvidia, customized: false) : null;
 
     private static ChecklistFinding Ok(string detected, string? note = null) => new(ChecklistStatus.Ok, detected, note);
 

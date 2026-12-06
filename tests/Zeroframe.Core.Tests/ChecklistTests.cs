@@ -1000,6 +1000,24 @@ public class ChecklistTests
     }
 
     [Fact]
+    public void One_checklist_build_reads_the_Nvidia_driver_once()
+    {
+        using var pc = new TestPc();
+        // With Reflex off, the low latency row reads the queue limit of the driver.
+        pc.Synced("EAresIntSettingName::NvidiaReflexLowLatencySetting=0");
+        pc.Platform.Nvidia.Global.User[NvidiaSettings.Find("PRERENDERLIMIT")!.Id] = 1;
+        // A small size limit in the global profile, so that the shader cache row reads the driver too.
+        pc.Platform.Nvidia.Global.User[NvidiaSettings.Find("PS_SHADERDISKCACHE_MAX_SIZE")!.Id] = 256;
+        var before = pc.Platform.Nvidia.Snapshots;
+
+        var items = pc.Build().Items;
+
+        Assert.Contains(items, i => i.Id == "nvidia.shader-cache");
+        Assert.Contains(items, i => i.Id == "nvidia.low-latency");
+        Assert.Equal(before + 1, pc.Platform.Nvidia.Snapshots);
+    }
+
+    [Fact]
     public void Informational_game_results_are_omitted_and_cannot_be_marked()
     {
         using var pc = new TestPc();

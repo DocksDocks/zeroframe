@@ -1150,8 +1150,12 @@ internal sealed class FakeNvidia : INvidiaProfiles
             p.User.Remove(setting);
     }
 
+    /// <summary>How many snapshots the fake gave: each is one read of the whole settings database.</summary>
+    public int Snapshots { get; private set; }
+
     public NvidiaSnapshot Snapshot(IReadOnlyCollection<string> programs, IReadOnlyCollection<uint> settings, bool customized)
     {
+        Snapshots++;
         if (!Available)
             throw new InvalidOperationException("No NVIDIA driver.");
         var read = Profiles.ToDictionary(p => p, p => new NvidiaSnapshotProfile(p.Name, p.Predefined, p.Listed(), p.Stored()));

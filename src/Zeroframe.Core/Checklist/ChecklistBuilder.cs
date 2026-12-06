@@ -44,6 +44,9 @@ public sealed partial class ChecklistBuilder(
     /// <summary>What rows' <see cref="ChecklistEntry.AppliesWhen"/> test in this build: the platform's facts and the settings facts of the games read.</summary>
     private IReadOnlySet<string> _facts = platform.Facts;
 
+    /// <summary>What the rows of this build read beside the facts, such as the one read of the NVIDIA driver settings.</summary>
+    private GameReadings _readings = new(platform, sources);
+
     /// <summary>
     /// Set when Zeroframe runs as another account than the signed-in user's (<see cref="Engine.OtherAccount"/>). Setup
     /// leaves that user's own settings out then, and the game settings in this account's profile are the other account's,
@@ -55,7 +58,9 @@ public sealed partial class ChecklistBuilder(
     /// <param name="done">Ids the user ticked.</param>
     public ChecklistReport Build(IReadOnlySet<string> done)
     {
-        var read = ReadGames();
+        // One read of the NVIDIA driver settings for this build, which the shader cache row and the game rows share.
+        _readings = new GameReadings(platform, sources);
+        var read = ReadGames(_readings);
         _facts = read.Count == 0
             ? platform.Facts
             : new HashSet<string>([.. platform.Facts, .. read.Select(g => g.Fact)], StringComparer.Ordinal);
@@ -343,9 +348,9 @@ public sealed partial class ChecklistBuilder(
     /// </summary>
     private ChecklistFinding? ShaderCache()
     {
-        if (!platform.Nvidia.IsAvailable())
+        if (_readings.Nvidia.Value is not { } snapshot)
             return null;
-        var stored = NvidiaAudit.ShaderCache(NvidiaAudit.Read(platform.Nvidia, customized: false));
+        var stored = NvidiaAudit.ShaderCache(snapshot);
         if (stored.Count == 0)
             return null;
         var detected = string.Join("; ", stored.Select(p => $"{CacheProfile(p)}: {string.Join(", ", p.Values.Select(CacheValue))}"));
@@ -385,12 +390,11 @@ public sealed partial class ChecklistBuilder(
     /// The rows of each game whose settings can be read in this account's profile; none when they aren't the signed-in
     /// player's (<see cref="OtherAccount"/>).
     /// </summary>
-    private List<GameRead> ReadGames()
+    private List<GameRead> ReadGames(GameReadings readings)
     {
         var read = new List<GameRead>();
         if (OtherAccount is not null)
             return read;
-        var readings = new GameReadings(platform, sources);
         foreach (var (game, root) in games)
         {
             if (game.Settings is { } settings && Read(() => settings.Checklist.Read(root, readings)) is { } rows)
