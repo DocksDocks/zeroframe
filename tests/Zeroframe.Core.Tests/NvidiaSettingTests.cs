@@ -161,6 +161,25 @@ public class NvidiaSettingTests
     }
 
     [Fact]
+    public void A_refusal_names_the_recorded_profile_on_one_line()
+    {
+        var fake = new FakePlatform();
+        // The driver gives the name, here with a terminal command (ESC) and a line feed.
+        var original = AddGame(fake, "Game\u001B[2J\nInjected");
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var snapshot = Roundtrip(handler.Capture(MaxPower));
+        Apply(handler, MaxPower, snapshot);
+        // The entry of the game moves to another profile, so undo refuses and names the recorded profile.
+        original.Apps.Clear();
+        AddGame(fake, "Different profile");
+
+        var refusal = Assert.Throws<NvidiaProfileRefusedException>(() => handler.Restore(MaxPower, snapshot)).Message;
+
+        Assert.Contains("the recorded profile \"Game\\u001B[2J\\u000AInjected\"", refusal);
+        NvidiaAuditTests.AssertOneLine(refusal);
+    }
+
+    [Fact]
     public void Apply_refuses_to_overwrite_a_local_setting_changed_since_capture()
     {
         var fake = new FakePlatform();

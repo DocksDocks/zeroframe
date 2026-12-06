@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Core.Platform.Windows;
 
@@ -305,7 +306,7 @@ internal sealed unsafe class NvApi
         var status = _findProfileByName(session, name, &profile);
         if (status == ProfileNotFound)
             return 0;
-        Check(status, $"Can't look up NVIDIA profile {profileName}");
+        Check(status, $"Can't look up NVIDIA profile \"{NvidiaAudit.Printable(profileName)}\"");
         return profile;
     }
 
@@ -615,7 +616,7 @@ internal sealed unsafe class NvApi
     private static void Copy(string text, char* destination)
     {
         if (text.Length >= UnicodeStringMax || text.Contains('\0'))
-            throw new ArgumentException($"Not a valid NVIDIA profile or program name: {text}", nameof(text));
+            throw new ArgumentException($"Not a valid NVIDIA profile or program name: {NvidiaAudit.Printable(text)}", nameof(text));
         text.CopyTo(new Span<char>(destination, UnicodeStringMax));
         destination[text.Length] = '\0';
     }
