@@ -41,6 +41,7 @@ internal static class Commands
             --fix <ids|all>       Fix what it found (can be undone)
           nvidia                  NVIDIA driver settings that affect games (works without admin)
             --nip <file>          Also save the changed profiles as an NVIDIA Profile Inspector file
+            --yes                 Replace that file when it exists
           drivers                 Drivers and filters that didn't come with Windows, and interrupts
         """;
 
