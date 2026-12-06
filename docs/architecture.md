@@ -168,7 +168,9 @@ apply completion releases an external apply's lock, never an undo completion.
 - `CatalogTests` and `GuardrailTests`: the catalog rules and the operations Zeroframe refuses.
 - `HostTests`: `contract.ts` must match `Contract.cs` (rewrite it with `ZEROFRAME_WRITE_CONTRACT=1`, see README).
 - Some tests read this PC (devices, displays, NVIDIA profiles, sessions) without changing anything. CI's runners are
-  elevated and local runs aren't: a test that depends on file owners or admin rights sets them up itself.
+  elevated and local runs aren't: a test that depends on file owners or admin rights sets them up itself. A test that
+  reads the NVIDIA driver (`[NvidiaGpuFact]`) is skipped on a PC without an NVIDIA GPU, so a run can tell that it did
+  not run.
 - Tests that change Windows itself, on throwaway objects (`[MachineFact]`, `WindowsPowerTests` say), run only in CI: they
   are skipped unless `GITHUB_ACTIONS` is `true` and `ZEROFRAME_MACHINE_TESTS` is `1`, which `ci.yml` sets.
 

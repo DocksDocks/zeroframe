@@ -16,6 +16,23 @@ using Zeroframe.Core.Tests.Fakes;
 
 namespace Zeroframe.Core.Tests;
 
+/// <summary>
+/// A test that reads the NVIDIA driver of this PC, so it runs only where Windows reports an NVIDIA GPU (the fact gpu.nvidia
+/// of <see cref="WindowsPlatform.DetectFacts"/>), and is skipped everywhere else. A skipped test does not pass, so a run that
+/// must read the driver can tell that the test did not run.
+/// </summary>
+internal sealed class NvidiaGpuFactAttribute : FactAttribute
+{
+    // The facts come from WMI queries. A test run makes them once, for all the tests with this attribute.
+    private static readonly Lazy<bool> NvidiaGpu = new(() => WindowsPlatform.DetectFacts(new WindowsRegistry()).Contains(Facts.GpuNvidia));
+
+    public NvidiaGpuFactAttribute()
+    {
+        if (!NvidiaGpu.Value)
+            Skip = "Reads the NVIDIA driver: runs only on a PC with an NVIDIA GPU.";
+    }
+}
+
 public class NvidiaSettingTests
 {
     private const string Game = "Game-Win64-Shipping.exe";
@@ -796,12 +813,10 @@ public class NvidiaSettingTests
         return setting;
     }
 
-    /// <summary>Reads the real driver database; never writes it. Passes without checking on PCs without an NVIDIA GPU.</summary>
-    [Fact]
+    /// <summary>Reads the real driver database; never writes it.</summary>
+    [NvidiaGpuFact]
     public void The_driver_snapshot_is_read()
     {
-        if (!WindowsPlatform.DetectFacts(new WindowsRegistry()).Contains(Facts.GpuNvidia))
-            return;
         var nvidia = new WindowsNvidiaProfiles();
         var unlisted = "zeroframe-no-such-program-" + Guid.NewGuid().ToString("N") + ".exe";
         var vsync = NvidiaSettings.Find("VSYNCMODE")!;
