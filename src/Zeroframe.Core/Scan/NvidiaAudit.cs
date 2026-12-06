@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Engine;
 using Zeroframe.Core.Games;
@@ -378,7 +379,31 @@ public static class NvidiaAudit
             ?? (Units.TryGetValue(id, out var unit) ? $"{value.ToString(CultureInfo.InvariantCulture)} {unit}" : setting.Show(value));
     }
 
-    private static string Quote(string text) => $"\"{text}\"";
+    private static string Quote(string text) => $"\"{Printable(text)}\"";
+
+    /// <summary>
+    /// Text from the driver or from Windows, such as a profile, program or service name or a text value, as one line of a
+    /// report can hold it: each control character, line or paragraph separator and format character (such as a direction
+    /// mark) becomes \u and its four hexadecimal digits. So the text cannot end the line, add a line, or send the terminal a
+    /// command.
+    /// </summary>
+    public static string Printable(string text)
+    {
+        if (!text.Any(Escaped))
+            return text;
+        var printable = new StringBuilder(text.Length + 16);
+        foreach (var c in text)
+        {
+            if (Escaped(c))
+                printable.Append(CultureInfo.InvariantCulture, $"\\u{(int)c:X4}");
+            else
+                printable.Append(c);
+        }
+        return printable.ToString();
+    }
+
+    private static bool Escaped(char c) => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
+        or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
 
     private static Dictionary<uint, NvidiaSetting> NameSettings()
     {

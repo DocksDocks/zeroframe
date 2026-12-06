@@ -665,13 +665,20 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
         };
     }
 
-    /// <summary>The profile as the checklist names it, e.g. Profile "Valorant" of VALORANT.</summary>
-    private static string CacheProfile(NvidiaCacheProfile profile) => profile.Role switch
+    /// <summary>
+    /// The profile as the checklist names it, e.g. Profile "Valorant" of VALORANT. The name comes from the driver, so a control
+    /// character in it shows as its code (<see cref="NvidiaAudit.Printable"/>).
+    /// </summary>
+    private static string CacheProfile(NvidiaCacheProfile profile)
     {
-        NvidiaProfileRole.Global => $"Global profile \"{profile.Profile}\"",
-        NvidiaProfileRole.Base => $"Base profile \"{profile.Profile}\" under the global preset",
-        _ => $"Profile \"{profile.Profile}\" of {string.Join(", ", profile.Games.Select(g => g.Name))}",
-    };
+        var name = NvidiaAudit.Printable(profile.Profile);
+        return profile.Role switch
+        {
+            NvidiaProfileRole.Global => $"Global profile \"{name}\"",
+            NvidiaProfileRole.Base => $"Base profile \"{name}\" under the global preset",
+            _ => $"Profile \"{name}\" of {string.Join(", ", profile.Games.Select(g => g.Name))}",
+        };
+    }
 
     private static string CacheExpected(NvidiaCacheValue value) =>
         value.Fault == NvidiaCacheFault.Off ? $"{value.Setting} = {CacheOn.Label}"
@@ -681,7 +688,7 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
     /// <summary>The steps by hand for one problem, on one line.</summary>
     private static string CacheStep(NvidiaCacheProfile profile, NvidiaCacheValue value)
     {
-        var found = $"{value.Setting} = {value.ValueText} in the profile \"{profile.Profile}\": ";
+        var found = $"{value.Setting} = {value.ValueText} in the profile \"{NvidiaAudit.Printable(profile.Profile)}\": ";
         // As the steps of the checklist row: the NVIDIA Control Panel sets the size limit (Shader Cache Size) of a global or a
         // program profile, and NVIDIA Profile Inspector sets the other values.
         if (value.Fault == NvidiaCacheFault.Off)

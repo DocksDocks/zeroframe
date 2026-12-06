@@ -357,12 +357,17 @@ public sealed partial class ChecklistBuilder(
         return Action(detected, Sentences([.. why, .. statements]));
     }
 
-    private static string CacheProfile(NvidiaCacheProfile profile) => profile.Role switch
+    /// <summary>The profile, whose name comes from the driver: a control character in it shows as its code (<see cref="NvidiaAudit.Printable"/>).</summary>
+    private static string CacheProfile(NvidiaCacheProfile profile)
     {
-        NvidiaProfileRole.Global => $"Global profile \"{profile.Profile}\"",
-        NvidiaProfileRole.Base => $"Base profile \"{profile.Profile}\" under the global preset",
-        _ => $"Profile \"{profile.Profile}\" of {AndList(profile.Games.Select(g => g.Name))}",
-    };
+        var name = NvidiaAudit.Printable(profile.Profile);
+        return profile.Role switch
+        {
+            NvidiaProfileRole.Global => $"Global profile \"{name}\"",
+            NvidiaProfileRole.Base => $"Base profile \"{name}\" under the global preset",
+            _ => $"Profile \"{name}\" of {AndList(profile.Games.Select(g => g.Name))}",
+        };
+    }
 
     private static string CacheValue(NvidiaCacheValue value) =>
         $"{value.Setting} = {value.ValueText}" + (value.DefaultText is { } fallback ? $" (driver default: {fallback})" : "");

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Checklist;
 using Zeroframe.Core.Engine.Handlers;
@@ -473,6 +474,37 @@ public class NvidiaAuditTests
         Assert.DoesNotContain("\"Tool\"", row.Detected);
         Assert.DoesNotContain(findings, f => f.Current.Contains("\"Tool\"", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void Driver_text_becomes_one_line_of_printable_text()
+    {
+        (string Text, string Printable)[] texts =
+        [
+            // Text without control characters stays as it is, also outside ASCII and with surrogate pairs.
+            ("Base Profile", "Base Profile"),
+            ("Grüße ✓ \"quoted\" \\u001B 🎮", "Grüße ✓ \"quoted\" \\u001B 🎮"),
+            // C0: NUL, a terminal command (ESC), tab, line feed and carriage return.
+            ("a\0b", "a\\u0000b"),
+            ("\u001B[2Jclear", "\\u001B[2Jclear"),
+            ("one\ttwo\nthree\r", "one\\u0009two\\u000Athree\\u000D"),
+            // DEL and C1, which a terminal can also read as a command (CSI).
+            ("del\u007F", "del\\u007F"),
+            ("c1\u0085\u009B31m", "c1\\u0085\\u009B31m"),
+            // The line and paragraph separators, and a format character that turns the text around.
+            ("line\u2028para\u2029", "line\\u2028para\\u2029"),
+            ("exe.\u202Etxt", "exe.\\u202Etxt"),
+        ];
+
+        Assert.All(texts, t => Assert.Equal(t.Printable, NvidiaAudit.Printable(t.Text)));
+    }
+
+    /// <summary>
+    /// The text can be one line of a report: it holds no control character, line or paragraph separator, or format character,
+    /// which could end the line, add one, or send the terminal a command.
+    /// </summary>
+    internal static void AssertOneLine(string? text) =>
+        Assert.DoesNotContain(text ?? "", c => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
+            or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator);
 
     /// <summary>VALORANT's profile as driver 610.88 ships it: NVIDIA's profile lists the game and its stub.</summary>
     private static FakeNvidia.FakeProfile AddValorant(FakePlatform fake)

@@ -741,8 +741,9 @@ internal static class Commands
         var snapshot = NvidiaAudit.Read(nvidia, customized: true);
         var report = NvidiaAudit.Report(snapshot, session.Platform.Facts, session.ScanSources().Services(), session.Catalog.Tweaks,
             EngineEvaluation(session.Engine(journaled: false), session.Catalog.Tweaks));
+        // Names and text values from the driver and from Windows stay on their line and send the terminal no command.
         foreach (var text in NvidiaLines(report))
-            Console.WriteLine(text);
+            Console.WriteLine(NvidiaAudit.Printable(text));
         if (nip is not null)
             SaveNip(NvidiaNip.From(snapshot.Customized), nip, overwrite: line.Has("yes"));
         return 0;
@@ -919,7 +920,7 @@ internal static class Commands
         {
             Console.WriteLine("  The file does not hold these profiles, because it cannot hold all of their data:");
             foreach (var left in nip.LeftOut)
-                Console.WriteLine($"    {left.Profile}: {left.Reason}");
+                Console.WriteLine($"    {NvidiaAudit.Printable(left.Profile)}: {NvidiaAudit.Printable(left.Reason)}");
         }
         if (nip.Saved.Count == 0)
         {
@@ -934,7 +935,7 @@ internal static class Commands
             file.Write(content);
         Console.WriteLine($"  Saved {path} with {(nip.Saved.Count == 1 ? "1 profile" : $"{nip.Saved.Count} profiles")}:");
         foreach (var profile in nip.Saved)
-            Console.WriteLine($"    {profile.Name}");
+            Console.WriteLine($"    {NvidiaAudit.Printable(profile.Name)}");
         if (nip.DropsFriendlyNames)
             Console.WriteLine("  The file does not keep the friendly names of programs. A friendly name is only a label: it does not change the program that the driver finds.");
         Console.WriteLine("  The result of an import depends on NVIDIA Profile Inspector and on the driver that gets the file. Examples:");

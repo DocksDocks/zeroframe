@@ -843,6 +843,7 @@ public class ChecklistTests
 
     [Theory]
     [InlineData("off by a user value in a game profile")]
+    [InlineData("off in a game profile named with control characters")]
     [InlineData("small size in the global profile")]
     [InlineData("unlimited size in the global profile")]
     [InlineData("nothing stored")]
@@ -861,6 +862,14 @@ public class ChecklistTests
                 pc.Platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Valorant", predefined: true)
                 {
                     Apps = { "VALORANT-Win64-Shipping.exe", "VALORANT.exe" },
+                    User = { [cache.Id] = off },
+                });
+                break;
+            case "off in a game profile named with control characters":
+                // The driver gives the name, here with a terminal command (ESC) and a line feed.
+                pc.Platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Valorant\u001B[2J\nInjected")
+                {
+                    Apps = { "VALORANT-Win64-Shipping.exe" },
                     User = { [cache.Id] = off },
                 });
                 break;
@@ -887,6 +896,11 @@ public class ChecklistTests
                 AssertItem(game, ChecklistStatus.Action, "Profile \"Valorant\" of VALORANT: Shader Cache = Off (driver default: On)");
                 Assert.Contains("Shader Cache is off", game.Note);
                 Assert.Contains(NvidiaAudit.PerGameStatement, game.Note);
+                break;
+            case "off in a game profile named with control characters":
+                var named = Assert.Single(rows);
+                AssertItem(named, ChecklistStatus.Action, "Profile \"Valorant\\u001B[2J\\u000AInjected\" of VALORANT: Shader Cache = Off (driver default: On)");
+                NvidiaAuditTests.AssertOneLine(named.Note);
                 break;
             case "small size in the global profile":
                 var small = Assert.Single(rows);

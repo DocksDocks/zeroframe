@@ -295,6 +295,38 @@ public sealed class CliChangeTests : IDisposable
         Assert.Equal(2, lines.Count(l => l == "  Settings that matter in a competitive game:"));
     }
 
+    [Fact]
+    public void The_Nvidia_report_prints_driver_text_on_its_own_lines()
+    {
+        // Names from the driver and from Windows, each with a terminal command (ESC) or a format character, and a line feed.
+        const string injected = "\u001B[2J\nInjected";
+        const string shown = "\\u001B[2J\\u000AInjected";
+        _platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Siege" + injected) { Apps = { "RainbowSix.exe" }, User = { [ShaderCache] = 0 } });
+        // XML 1.0 allows these characters, so the file holds this profile and the report names it.
+        _platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Tool\u202E\u0085\nInjected") { Apps = { "tool.exe" }, User = { [PowerMode] = 1 } });
+        // The file leaves out this profile, for a program that the reason names.
+        _platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Launched")
+        {
+            Programs = { new NvidiaProgram("game" + injected + ".exe", Launcher: "launcher.exe") },
+        });
+        _sources.ServiceList.Add(new ServiceInfo("NvFake", "NVIDIA" + injected, ServiceStart.Manual));
+        var file = _folder.Track("profiles.nip");
+
+        var (code, output, _) = Run("nvidia", "--nip", file);
+
+        Assert.Equal(0, code);
+        var lines = Lines(output);
+        Assert.All(lines, NvidiaAuditTests.AssertOneLine);
+        // The text after a line feed starts no line of its own.
+        Assert.DoesNotContain(lines, l => l.StartsWith("Injected", StringComparison.Ordinal));
+        Assert.Contains($"    NVIDIA{shown} (NvFake): Manual", lines);
+        AssertFollow(lines, "Game: Rainbow Six Siege (RainbowSix.exe)", $"  Profile: Siege{shown}", "    Shader Cache = Off");
+        Assert.Contains($"  The profile \"Siege{shown}\" of Rainbow Six Siege", lines);
+        Assert.Contains($"    Siege{shown}: a character that XML 1.0 does not allow (the profile name)", lines);
+        Assert.Contains($"    Launched: the program game{shown}.exe with a launcher", lines);
+        Assert.Contains("    Tool\\u202E\\u0085\\u000AInjected", lines);
+    }
+
     /// <summary>VALORANT's profile on the fresh install, which only the game uses, with Shader Cache Off.</summary>
     private FakeNvidia.FakeProfile ValorantCacheOff()
     {

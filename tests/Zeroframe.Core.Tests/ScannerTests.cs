@@ -763,6 +763,29 @@ public sealed class ScannerTests : IDisposable
         Assert.NotNull(Assert.Single(Scan(fake, appliedAsPrinted: true).Findings).Fix);
     }
 
+    [Fact]
+    public void Nvidia_findings_show_a_profile_name_on_one_line()
+    {
+        var fake = Clean();
+        // The driver gives the name, here with a terminal command (ESC) and a line feed.
+        var profile = AddProfile(fake, "Valorant\u001B[2J\nInjected", ValorantExe);
+        profile.User[ShaderCache] = CacheOff;
+        profile.User[CacheSize] = 0;
+
+        var finding = Assert.Single(Scan(fake).Findings);
+
+        Assert.StartsWith("Profile \"Valorant\\u001B[2J\\u000AInjected\" of VALORANT: ", finding.Current);
+        Assert.All(new[] { finding.Title, finding.Current, finding.Expected, finding.Explanation }, NvidiaAuditTests.AssertOneLine);
+        // One line for the step of each problem, and no other line.
+        var steps = finding.Instructions!.Split('\n');
+        Assert.Equal(2, steps.Length);
+        Assert.All(steps, step => Assert.Contains("\"Valorant\\u001B[2J\\u000AInjected\"", step));
+        Assert.All(steps, NvidiaAuditTests.AssertOneLine);
+        // The fix names the profile as the driver does.
+        var fix = Assert.Single(Scan(fake, appliedAsPrinted: true).Findings).Fix;
+        Assert.Equal(profile.Name, Assert.IsType<NvidiaSettingOp>(Assert.Single(fix!.Operations)).Replaces?.Target.Profile);
+    }
+
     [Theory]
     [InlineData("global profile")]
     [InlineData("shared profile")]

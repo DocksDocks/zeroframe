@@ -1,4 +1,5 @@
 using System.Globalization;
+using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Core.Platform.Windows;
 
@@ -132,7 +133,7 @@ public sealed class WindowsNvidiaProfiles : INvidiaProfiles
             programs = _reader.Programs(handle);
             if (programs.Count != info.Programs)
                 throw new InvalidOperationException(
-                    $"The NVIDIA driver listed {programs.Count} programs of the {info.Programs} in profile \"{info.Name}\".");
+                    $"The NVIDIA driver listed {programs.Count} programs of the {info.Programs} in profile \"{NvidiaAudit.Printable(info.Name)}\".");
             return _programs[handle] = programs;
         }
 
