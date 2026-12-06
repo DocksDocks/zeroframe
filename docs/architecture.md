@@ -137,7 +137,7 @@ state, and an absent diagnostic record is not evidence that no change occurred.
 | `Catalog` | Tweak JSON by category; `TweakCatalog` (load, validate), `Selection.cs` (saved selection, resolver, leftovers, splits), `Guardrails.cs`, `Facts.cs` (hardware facts for `appliesWhen`), `DriverUpdates.cs` (the security-fix drivers setup installs, their pinned packages, and released entries undo still looks up), `PowerSettings.cs`, `NvidiaSettings.cs`, `AppPackages.cs`, `KnownApps.cs` |
 | `Engine` | `TweakEngine.cs` (evaluate, apply, revert, options), `Journal.cs` (batches, entries, `IJournalStore`), `ChangeLog.cs` (typed best-effort diagnostics), `OperationHandler.cs` (handler contract, `HandlerSet`), `Installs.cs` (install previews), `NewUsers.cs` (Default user hive), `ExplorerRestart.cs`, `OtherAccount.cs` (elevated as another admin: per-user changes left out), `RegistryBackup.cs` and `RegFile.cs` (the `.reg` copy of what a batch's registry changes replace), `Handlers/` |
 | `Platform` | `Abstractions.cs` (every interface handlers use), `Windows/` (real implementations, `NativeMethods.cs` P/Invoke), `IniDocument.cs`, `InfFile.cs`, `RegValue.cs` |
-| `Scan` | `Scanner.cs` (harmful or placebo tweaks other tools set, each with a fix tweak or instructions), `DriverAudit.cs`, `InterruptAudit.cs` (MSI), `KnownDrivers.cs` |
+| `Scan` | `Scanner.cs` (harmful or placebo tweaks other tools set, each with a fix tweak or instructions), `DriverAudit.cs`, `InterruptAudit.cs` (MSI), `KnownDrivers.cs`, `NvidiaAudit.cs` (the NVIDIA driver profile values that affect games, from one snapshot of the driver settings database, and the shader cache problems), `NvidiaNip.cs` (the customized driver profiles as an NVIDIA Profile Inspector file) |
 | `Checklist` | `ChecklistBuilder` matches local readings with supported settings, and shows a row only where its `appliesWhen` facts hold. `Checklist/*.json` and each game module's `<id>.checklist.json` supply instructions; `GameChecklist.cs` is how a module adds its rows (its settings, and core-section rows that read them); `FirmwareFixes.cs` compares the BIOS with the security floors in `Firmware/firmware-fixes.json`. The report keeps dated port events separate from tasks. `ChecklistHtml` renders both. |
 | `Games` | Game modules: `IGameModule.cs` (a game's parts: detection, the processes core changes wait for, settings with their checklist rows and CLI report, the game session), `GameModules.cs` (the registry, id rules), `GameCapture.cs`, `SettingCheck.cs`, `SessionOnlyGame.cs` (r6, lol). `Valorant/`, the first module: `ValorantModule`, its settings reader, checklist rows and report, `valorant.tweaks.json`, `valorant.checklist.json` |
 | `Storage` | SQLite database, journal, settings, session and drift stores; `ChangeLease.cs` (one writer of the journal at a time); `SecureDirectory.cs` (admin-only folders), `SecureFile.cs` (validated file access), `JsonChangeLog.cs` (bounded private JSON-lines diagnostics) |
@@ -151,7 +151,7 @@ state, and an absent diagnostic record is not evidence that no change occurred.
 | --- | --- |
 | `src/Zeroframe.Host` | `HostMethods.cs` (every method the UI calls), `Contract.cs` (the records they exchange), `RpcDispatcher.cs` (requests, replies, events, error codes), `HostServices.cs`, `AppOrigin.cs` (which origin may call), `TypeScriptContract.cs` (writes `ui/src/bridge/contract.ts`) |
 | `src/Zeroframe.App` | WPF window: `MainWindow.xaml.cs` (WebView2, web messages), `UiSource.cs` (dev server, `--dist` or the `ui` folder), `SmokeRun.cs`, `AppLog.cs`, `ShellLauncher.cs` (opens links as the signed-in user, unelevated, through Explorer) |
-| `src/Zeroframe.Cli` | `zeroframe.exe`: `CommandLine.cs`, `Commands.cs`, `Session.cs` |
+| `src/Zeroframe.Cli` | `zeroframe.exe`: `CommandLine.cs`, `Commands.cs`, `Session.cs`, `PrintableWriter.cs` (the output rule: a control or format character from the PC prints as its code) |
 | `ui` | React UI. `src/bridge`: `index.ts` picks the WebView2 bridge (`webview.ts`) or the mock (`mock.ts` + `fixtures.ts`) in a browser; `contract.ts` is generated, `types.ts` adds the UI's own. `src/screens` (one per sidebar page), `src/components` (`ui/` holds the shadcn/Base UI parts), `src/lib` (state, labels, routing, and `apply-flow.ts`, which follows runs and undos and takes up the one running when the page loads again, from `changes.status`) |
 | `tests/Zeroframe.Core.Tests` | xUnit, one file per area (`EngineTests`, `CatalogTests`, `GuardrailTests`, `Session*Tests`, `DriftGuardTests`, `PipeTests`, `HostTests`, `CliChangeTests` (CLI commands on a fake PC) …). `Fakes/` holds the fake platform and sources; `TempDatabase`/`TempFolder` give each test its own files |
 
@@ -168,7 +168,10 @@ apply completion releases an external apply's lock, never an undo completion.
 - `CatalogTests` and `GuardrailTests`: the catalog rules and the operations Zeroframe refuses.
 - `HostTests`: `contract.ts` must match `Contract.cs` (rewrite it with `ZEROFRAME_WRITE_CONTRACT=1`, see README).
 - Some tests read this PC (devices, displays, NVIDIA profiles, sessions) without changing anything. CI's runners are
-  elevated and local runs aren't: a test that depends on file owners or admin rights sets them up itself.
+  elevated and local runs aren't: a test that depends on file owners or admin rights sets them up itself. A test that
+  reads the NVIDIA driver (`[NvidiaGpuFact]`) is skipped on a PC without an NVIDIA GPU, so a run can tell that it did
+  not run. A test that makes a hard link or sets an access control list in the temporary folder (`[NtfsOrRefsTheory]`)
+  is skipped where that folder is not on NTFS or ReFS.
 - Tests that change Windows itself, on throwaway objects (`[MachineFact]`, `WindowsPowerTests` say), run only in CI: they
   are skipped unless `GITHUB_ACTIONS` is `true` and `ZEROFRAME_MACHINE_TESTS` is `1`, which `ci.yml` sets.
 

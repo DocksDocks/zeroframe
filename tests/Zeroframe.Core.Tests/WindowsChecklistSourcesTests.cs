@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
-using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Checklist;
 using Zeroframe.Core.Platform.Windows;
 
@@ -142,11 +141,9 @@ public sealed class WindowsChecklistSourcesTests
         Assert.Null(_sources.NvidiaDisplay(unknownSource));
     }
 
-    [Fact]
+    [NvidiaGpuFact]
     public void Nvidia_driver_version_is_read_on_nvidia_hardware()
     {
-        if (!WindowsPlatform.DetectFacts(new WindowsRegistry()).Contains(Facts.GpuNvidia))
-            return;
         var driver = _sources.NvidiaDriver();
         Assert.NotNull(driver);
         Assert.Matches(@"^\d{3,}\.\d{2}$", driver.Version);

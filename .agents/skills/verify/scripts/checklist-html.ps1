@@ -1,7 +1,8 @@
 # Runs the Debug CLI's "checklist --html <file>", which only reads the PC, inside a kill-on-close job for at most 120 s,
 # and checks the page it writes: exit code 0, "<!doctype html>" as the first line and the "Zeroframe checklist" title.
 # Prints "checklist html: ok", or the failed check and exits 1, also when the job's processes did not all end. It
-# removes the page and its log.
+# removes the page, a new file that the CLI wrote first and left (as when the job ended it before the save), the run's
+# own folder that holds them, and the log, and fails when one of them is still there.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/checklist-html.ps1
 
@@ -16,7 +17,9 @@ if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
     exit 1
 }
 
-$page = New-VerifyPath $root 'checklist' '.html'
+# In a folder of this run's own, where the CLI also writes its new file first.
+$folder = New-VerifyFolder $root 'checklist'
+$page = Join-Path $folder 'checklist.html'
 $log = New-VerifyPath $root 'checklist' '.log'
 $failure = $null
 $job = $null
@@ -53,11 +56,14 @@ try {
 finally {
     Stop-JobProcess $job
     Remove-VerifyFile $page
+    Remove-VerifyFolder $folder
     Remove-VerifyFile $log
 }
 
-if ($failure) {
-    Write-Host "checklist html: $failure"
-    exit 1
-}
+# A file that this run wrote and could not remove fails it, also a new file that the CLI wrote first and left;
+# Remove-VerifyFile and Remove-VerifyFolder printed why.
+$kept = @(@($page, $log) + @(Get-VerifyStagedFile $folder) + @($folder) | Where-Object { Test-Path -LiteralPath $_ })
+if ($failure) { Write-Host "checklist html: $failure" }
+foreach ($path in $kept) { Write-Host "checklist html: could not remove $path" }
+if ($failure -or $kept.Count -gt 0) { exit 1 }
 Write-Host 'checklist html: ok'

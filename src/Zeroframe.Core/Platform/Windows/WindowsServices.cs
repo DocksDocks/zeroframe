@@ -20,18 +20,8 @@ public sealed class WindowsServices(IRegistry registry) : IServices
 
     public ServiceState? Get(string name)
     {
-        var key = Key(name);
-        if (registry.Get(RegHive.HKLM, key, StartValue) is not { Kind: RegKind.Dword } startValue)
+        if (!TryReadStart(registry, name, out var start))
             return null;
-
-        var delayed = registry.Get(RegHive.HKLM, key, DelayedValue) is { Kind: RegKind.Dword } d && (uint)d.ToNative() == 1;
-        ServiceStart? start = (uint)startValue.ToNative() switch
-        {
-            2 => delayed ? ServiceStart.AutomaticDelayed : ServiceStart.Automatic,
-            3 => ServiceStart.Manual,
-            4 => ServiceStart.Disabled,
-            _ => null,
-        };
 
         bool running;
         try
@@ -44,6 +34,31 @@ public sealed class WindowsServices(IRegistry registry) : IServices
             return null; // registry key left behind by an uninstalled service
         }
         return new ServiceState(start, running);
+    }
+
+    /// <summary>
+    /// Reads the start type in the registry key of the service: <see cref="StartValue"/>, and <see cref="DelayedValue"/> for
+    /// an automatic start. False when the key holds no DWORD start value, as for a service that is not installed. The start
+    /// type is null for a boot or a system start, which only drivers have.
+    /// </summary>
+    internal static bool TryReadStart(IRegistry registry, string name, out ServiceStart? start)
+    {
+        var key = Key(name);
+        if (registry.Get(RegHive.HKLM, key, StartValue) is not { Kind: RegKind.Dword } startValue)
+        {
+            start = null;
+            return false;
+        }
+
+        var delayed = registry.Get(RegHive.HKLM, key, DelayedValue) is { Kind: RegKind.Dword } d && (uint)d.ToNative() == 1;
+        start = (uint)startValue.ToNative() switch
+        {
+            2 => delayed ? ServiceStart.AutomaticDelayed : ServiceStart.Automatic,
+            3 => ServiceStart.Manual,
+            4 => ServiceStart.Disabled,
+            _ => null,
+        };
+        return true;
     }
 
     public void SetStart(string name, ServiceStart start)

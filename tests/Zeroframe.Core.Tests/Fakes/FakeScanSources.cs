@@ -28,6 +28,9 @@ internal sealed class FakeScanSources : IScanSources
         Driver("mouclass", owner: "msmouse.inf", company: "Microsoft Corporation"),
     ];
 
+    /// <summary>Installed services that are not drivers; none until a test adds them.</summary>
+    public List<ServiceInfo> ServiceList { get; } = [];
+
     /// <summary>Files <see cref="WindowsSigned"/> reports as signed by Windows.</summary>
     public HashSet<string> SignedByWindows { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -64,6 +67,9 @@ internal sealed class FakeScanSources : IScanSources
     /// <summary>Thrown by <see cref="BootElements"/>.</summary>
     public Exception? BootFailure { get; set; }
 
+    /// <summary>Thrown by <see cref="Services"/>, as when the service manager refuses the list to this account.</summary>
+    public Exception? ServicesFailure { get; set; }
+
     public int BootReads { get; private set; }
 
     public IReadOnlyDictionary<string, string> SystemMitigations() => MitigationsFailure is null ? Mitigations : throw MitigationsFailure;
@@ -79,6 +85,8 @@ internal sealed class FakeScanSources : IScanSources
     public TpmInfo? Tpm() => TpmState;
 
     public IReadOnlyList<DriverInfo> Drivers() => DriverList;
+
+    public IReadOnlyList<ServiceInfo> Services() => ServicesFailure is null ? ServiceList : throw ServicesFailure;
 
     public IReadOnlySet<string> WindowsSigned(IReadOnlyCollection<string> files)
     {

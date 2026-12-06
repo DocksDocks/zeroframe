@@ -1,5 +1,6 @@
 using Zeroframe.Core.Games;
 using Zeroframe.Core.Platform;
+using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Core.Checklist;
 
@@ -23,7 +24,15 @@ public interface IGameChecklist
 }
 
 /// <summary>What a game's rows read beside its settings files: the PC's facts and devices, and the checklist's sources.</summary>
-public sealed record GameReadings(PlatformContext Platform, IChecklistSources Sources);
+public sealed record GameReadings(PlatformContext Platform, IChecklistSources Sources)
+{
+    /// <summary>
+    /// The NVIDIA driver settings, read at most once for the build that made these readings, and only when a row needs them;
+    /// null without an NVIDIA driver. The core rows and the game rows of one build share this read.
+    /// </summary>
+    public Lazy<NvidiaSnapshot?> Nvidia { get; } =
+        new(() => Platform.Nvidia.IsAvailable() ? NvidiaAudit.Read(Platform.Nvidia, customized: false) : null);
+}
 
 /// <summary>A game's rows for the settings of one account.</summary>
 /// <param name="Account">How the report names the account (<see cref="ChecklistGame.Account"/>).</param>

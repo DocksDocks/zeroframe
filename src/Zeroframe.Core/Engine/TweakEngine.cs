@@ -118,6 +118,12 @@ public sealed record TweakStep(string BatchId, int Index, int Total, string Twea
 {
     /// <summary>The finished tweak's changes take effect after a restart (<see cref="TweakApplyResult.RebootNeeded"/>).</summary>
     public bool RebootNeeded { get; init; }
+
+    /// <summary>
+    /// For a skipped tweak, its state when the run skipped it: Applied for a tweak that was already in place. Null for the
+    /// other steps.
+    /// </summary>
+    public TweakState? State { get; init; }
 }
 
 /// <param name="Changed">Changes in effect; for a failed tweak, the ones its rollback couldn't undo or left in place on purpose.</param>
@@ -405,6 +411,7 @@ public sealed partial class TweakEngine
                     options.Progress?.Report(new TweakStep(batchId, index, reports.Count, reports[index].Tweak.Id, status, message, changed)
                     {
                         RebootNeeded = rebootNeeded,
+                        State = status == TweakStepStatus.Skipped ? reports[index].State : null,
                     });
 
                 // What an open game session holds stays as the session set it until the game closes: its undo would otherwise put
@@ -671,7 +678,10 @@ public sealed partial class TweakEngine
         };
     }
 
-    /// <summary>Makes each pending change, journaled before it is made.</summary>
+    /// <summary>
+    /// Makes each pending change, journaled before it is made: before its Apply, or, for an operation that asks for it, in the
+    /// handler's writing session before the write (<see cref="IJournalsInWritingSession"/>).
+    /// </summary>
     /// <param name="writes">Receives each change's registry writes (<see cref="RegistryWrites"/>), for the registry backup.</param>
     /// <returns>
     /// The error that stopped it, saved on the change it stopped, or null when every change was made; and whether a change
@@ -689,13 +699,22 @@ public sealed partial class TweakEngine
                 if (Guardrails.Check(op) is { } reason)
                     throw new InvalidOperationException(reason);
                 var handler = _handlers.For(op);
-                if (handler.Evaluate(op).Status != OpStatus.Pending)
+                var evaluation = handler.Evaluate(op);
+                if (evaluation.Status != OpStatus.Pending)
+                {
+                    // A change that is right only while the PC is as a scan saw it fails, with the reason, when the PC changed
+                    // after the run's first check, such as while the restore point was made: the user asked for that change,
+                    // so the run does not end with nothing done and no word.
+                    if (evaluation.Status is OpStatus.NotApplicable or OpStatus.Unknown
+                        && handler is IJournalsInWritingSession scanned && scanned.JournalsInSession(op))
+                        throw new InvalidOperationException(evaluation.Note ?? "The PC changed after the scan.");
                     continue;
+                }
                 // The service and DriftGuard never install; nothing is journaled, and the next confirmed run makes it.
                 if (op is IInstallOperation && !options.AllowInstalls)
                     throw new OperationSkippedException(InstallsNeedConfirming);
 
-                current = new JournalEntry
+                var entry = new JournalEntry
                 {
                     Seq = batch.Entries.Count,
                     TweakId = tweak.Id,
@@ -706,19 +725,37 @@ public sealed partial class TweakEngine
                     At = _time.GetUtcNow(),
                     Status = EntryStatus.Pending,
                 };
-                batch.Entries.Add(current);
-                _journal.SaveEntry(batch.Id, current);
-                var entryWrites = writes[current] = new RegistryWrites();
+                var entryWrites = new RegistryWrites();
+                void AddToJournal()
+                {
+                    batch.Entries.Add(entry);
+                    current = entry;
+                    _journal.SaveEntry(batch.Id, entry);
+                    writes[entry] = entryWrites;
+                }
+                // An operation that asks for it gets its entry in the writing session, after that session found the PC as
+                // Capture recorded it. That entry joins the batch, and so the rollback, only once it is saved: a save that
+                // fails leaves no entry whose undo could take another program's later change for this one.
+                void AddSavedToJournal()
+                {
+                    _journal.SaveEntry(batch.Id, entry);
+                    batch.Entries.Add(entry);
+                    current = entry;
+                    writes[entry] = entryWrites;
+                }
+                var inSession = handler is IJournalsInWritingSession session && session.JournalsInSession(op) ? session : null;
+                if (inSession is null)
+                    AddToJournal();
 
-                log?.Invoke("  " + current.Description);
+                log?.Invoke("  " + entry.Description);
                 var reporter = handler as IReportsRegistryWrites;
                 reporter?.ReportTo(entryWrites);
                 try
                 {
                     if (handler is IRecordingHandler recording)
                     {
-                        var made = recording.Apply(op, current.Snapshot);
-                        current.Snapshot = made.Snapshot;
+                        var made = inSession is null ? recording.Apply(op, entry.Snapshot) : inSession.Apply(op, entry.Snapshot, AddSavedToJournal);
+                        entry.Snapshot = made.Snapshot;
                         restart |= made.RestartNeeded;
                     }
                     else
@@ -730,6 +767,9 @@ public sealed partial class TweakEngine
                 {
                     reporter?.ReportTo(null);
                 }
+                // The writing session returned without its journal step, so it changed nothing.
+                if (current is null)
+                    continue;
                 // A change with one target wrote it when Apply returned.
                 if (reporter is null)
                     entryWrites.Wrote(RegistryWrites.Whole);

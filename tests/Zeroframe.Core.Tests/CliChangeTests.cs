@@ -1,3 +1,6 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
 using Zeroframe.Cli;
@@ -11,6 +14,19 @@ using Zeroframe.Core.Storage;
 using Zeroframe.Core.Tests.Fakes;
 
 namespace Zeroframe.Core.Tests;
+
+/// <summary>
+/// A theory that makes a hard link or sets an access control list in the temporary folder (<see cref="TempFolder"/>), so it
+/// runs only where the drive of that folder has them (NTFS or ReFS), and is skipped elsewhere, such as on exFAT.
+/// </summary>
+internal sealed class NtfsOrRefsTheoryAttribute : TheoryAttribute
+{
+    public NtfsOrRefsTheoryAttribute()
+    {
+        if (new DriveInfo(Path.GetTempPath()).DriveFormat is not ("NTFS" or "ReFS"))
+            Skip = "Needs hard links or access control lists: runs only where the temporary folder is on NTFS or ReFS.";
+    }
+}
 
 /// <summary>The CLI's commands that change the undo journal, on a freshly installed fake PC.</summary>
 [Collection(CliConsole.Collection)]
@@ -93,6 +109,7 @@ public sealed class CliChangeTests : IDisposable
         (["plan"], 0, "  Selection:  ", null),
         (["scan"], 0, "Scanning...", "  Selection:  "),
         (["drivers"], 0, "Drivers that didn't come with Windows:", null),
+        (["nvidia"], 0, "Reading the NVIDIA driver settings (nothing changes)...", null),
         (["checklist"], 0, "Reading the PC (nothing changes)...", null),
         (["apply", "--restart"], 2, "\"apply\" doesn't take --restart.", null),
         (["setup", "--dry-run"], 2, "\"setup\" doesn't take --dry-run.", null),
@@ -139,6 +156,24 @@ public sealed class CliChangeTests : IDisposable
     }
 
     [Fact]
+    public void A_command_prints_control_and_format_characters_from_the_PC_as_their_codes()
+    {
+        // A read error of the NVIDIA driver that names a profile, and the signed-in account, each with a terminal command (ESC)
+        // and a character that turns the text around (U+202E). The command prints the error to its output and the account to
+        // its error output.
+        const string injected = "\u001B[2J\u202E";
+        _platform.Nvidia.ReadingApp = _ => throw new InvalidOperationException($"Can't look up NVIDIA profile \"VALORANT{injected}\"");
+        _otherAccount = new OtherAccount(@"PC\admin", @"PC\you" + injected);
+
+        var (code, output, error) = Run("show", "nvidia.valorant-max-power");
+
+        Assert.Equal(0, code);
+        Assert.Contains(Lines(output), l => l.Contains(@"Can't look up NVIDIA profile ""VALORANT\u001B[2J\u202E""", StringComparison.Ordinal));
+        Assert.Contains(@"Zeroframe runs as PC\admin, not PC\you\u001B[2J\u202E, so your own settings are left out", error);
+        Assert.All(Lines(output).Concat(Lines(error)), NvidiaAuditTests.AssertOneLine);
+    }
+
+    [Fact]
     public void The_drivers_report_lists_interrupts_when_the_platforms_facts_fail()
     {
         var (code, output, _) = RunOn(() => throw new InvalidOperationException("WMI didn't answer."), "drivers");
@@ -147,6 +182,543 @@ public sealed class CliChangeTests : IDisposable
         Assert.Contains("Interrupts of PCI devices", output, StringComparison.Ordinal);
         Assert.Contains("use message-signaled interrupts (MSI)", output, StringComparison.Ordinal);
         Assert.DoesNotContain("can't read them", output, StringComparison.Ordinal);
+    }
+
+    // Setting IDs from NvApiDriverSettings.h (github.com/NVIDIA/nvapi).
+    private const uint PowerMode = 0x1057EB71;
+    private const uint MaxFrameRate = 0x10835002;
+    private const uint ShaderCache = 0x00198FFF;
+    private const string ValorantExe = "VALORANT-Win64-Shipping.exe";
+
+    [Fact]
+    public void The_Nvidia_report_prints_values_and_saves_a_nip_file()
+    {
+        // The report and the file need no admin rights.
+        _elevated = false;
+        // On a fresh install, the base profile forces V-Sync on, and VALORANT's profile is one that someone made.
+        var valorant = _platform.Nvidia.Profiles.Single(p => p.Apps.Contains(ValorantExe));
+        valorant.User[MaxFrameRate] = 141;
+        valorant.User[ShaderCache] = 0;
+        valorant.Programs.Add(new NvidiaProgram("VALORANT.exe", FriendlyName: "VALORANT"));
+        _platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Tool") { Apps = { "tool.exe" }, User = { [PowerMode] = 1 } });
+        _platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Float tool")
+        {
+            Apps = { "float.exe" }, UserTyped = { [0x10000001] = new NvidiaTypedValue.Float(1.5f) },
+        });
+        _platform.Processes.Running.Add("VALORANT-Win64-Shipping");
+        _sources.ServiceList.Add(new ServiceInfo("NVDisplay.ContainerLocalSystem", "NVIDIA Display Container LS", ServiceStart.Automatic));
+        var file = _folder.Track("profiles.nip");
+
+        var (code, output, _) = Run("nvidia", "--nip", file);
+
+        Assert.Equal(0, code);
+        var lines = Lines(output);
+        Assert.Equal("Reading the NVIDIA driver settings (nothing changes)...", lines[0]);
+        // The verify flows look for the driver line and for the headings, which come before their values.
+        Assert.Equal(new[]
+        {
+            "NVIDIA driver 610.88", "Global profile: Base Profile", "Game: VALORANT (VALORANT-Win64-Shipping.exe)",
+            "Game: Rainbow Six Siege (RainbowSix.exe)", "Game: League of Legends (League of Legends.exe)",
+        }, lines.Where(l => l.StartsWith("NVIDIA driver ", StringComparison.Ordinal) || l.StartsWith("Global profile", StringComparison.Ordinal)
+            || l.StartsWith("Game", StringComparison.Ordinal)));
+        AssertFollow(lines,
+            "NVIDIA driver 610.88",
+            "  G-SYNC on the fastest display: not reported as on",
+            "  NVIDIA services that this account can see:",
+            "    NVIDIA Display Container LS (NVDisplay.ContainerLocalSystem): Automatic");
+        AssertFollow(lines, "Global profile: Base Profile", "  Vertical Sync = On");
+        // The engine evaluates the tweaks: pending, with the step first.
+        AssertFollow(lines,
+            "Game: VALORANT (VALORANT-Win64-Shipping.exe)",
+            "  Profile: VALORANT-Win64-Shipping.exe",
+            "    Shader Cache = Off",
+            "    Max Frame Rate = 141 FPS",
+            "  Settings that matter in a competitive game:",
+            "    Vertical Sync: On (a user value in the global profile \"Base Profile\")",
+            "      Zeroframe tweak nvidia.valorant-vsync-app sets Use the application setting: pending",
+            "        First: Close VALORANT-Win64-Shipping.exe before applying.");
+        Assert.Contains("    Max Frame Rate: 141 FPS (a user value in the profile \"VALORANT-Win64-Shipping.exe\")", lines);
+        Assert.Contains("    Shader disk cache maximum size: 16 GB (the driver default)", lines);
+        AssertFollow(lines, "Game: Rainbow Six Siege (RainbowSix.exe)", "  No profile lists RainbowSix.exe, so the global profile applies.");
+        AssertFollow(lines,
+            "Other profiles with user values",
+            "  Tool",
+            "    Power management mode = Prefer maximum performance",
+            "  Float tool",
+            "    0x10000001 = 1.5");
+        AssertFollow(lines,
+            "Shader cache problems",
+            "  The profile \"VALORANT-Win64-Shipping.exe\" of VALORANT",
+            "    Shader Cache = Off (driver default: On)");
+        Assert.Contains("    " + NvidiaAudit.PerGameStatement, lines);
+        // The file leaves out the profile with a FLOAT value, and names it.
+        AssertFollow(lines,
+            "NVIDIA Profile Inspector file",
+            "  The file does not hold these profiles, because it cannot hold all of their data:",
+            "    Float tool: a FLOAT value (setting 0x10000001)",
+            $"  Saved {file} with 3 profiles:",
+            "    Base Profile",
+            "    VALORANT-Win64-Shipping.exe",
+            "    Tool",
+            "  The file does not keep the friendly names of programs. A friendly name is only a label: it does not change the program that the driver finds.",
+            "  The result of an import depends on NVIDIA Profile Inspector and on the driver that gets the file. Examples:",
+            "    A program that the profile lists already keeps its own find file.",
+            "    A value that is the same as the NVIDIA value comes back as the NVIDIA value.",
+            "    The driver skips a setting that it does not know.");
+        Assert.Equal(new[] { "Base Profile", ValorantExe, "Tool" }, NvidiaNipTests.Read(file).Select(p => p.ProfileName));
+    }
+
+    [Fact]
+    public void The_Nvidia_nip_file_is_not_overwritten_without_yes()
+    {
+        var file = _folder.Write("profiles.nip", "kept");
+
+        var refused = Assert.Throws<UsageException>(() => Run("nvidia", "--nip", file));
+
+        Assert.Equal($"{file} already exists. Pass --yes to overwrite it.", refused.Message);
+        Assert.Equal("kept", File.ReadAllText(file));
+
+        var (code, output, _) = Run("nvidia", "--nip", file, "--yes");
+
+        Assert.Equal(0, code);
+        Assert.Contains($"  Saved {file} with 2 profiles:", Lines(output));
+        Assert.Equal(new[] { "Base Profile", ValorantExe }, NvidiaNipTests.Read(file).Select(p => p.ProfileName));
+    }
+
+    [Fact]
+    public void A_nip_file_that_comes_after_the_check_stays_and_the_save_leaves_no_file()
+    {
+        var file = _folder.Track("profiles.nip");
+        // Another program saves a file at the path while the CLI reads the driver settings, after the CLI found no file there.
+        _platform.Nvidia.ReadingApp = _ =>
+        {
+            if (!File.Exists(file))
+                File.WriteAllText(file, "kept");
+        };
+
+        var refused = Assert.Throws<UsageException>(() => Run("nvidia", "--nip", file));
+
+        Assert.Equal($"{file} already exists. Pass --yes to overwrite it.", refused.Message);
+        Assert.Equal("kept", File.ReadAllText(file));
+        // The new file that the save wrote first is gone too.
+        Assert.Equal(new[] { file }, Directory.GetFiles(_folder.Root));
+    }
+
+    /// <summary>
+    /// A command that replaces a file puts a new file at the path: another name of the old file keeps the old data, as the file
+    /// that a symbolic link points to does.
+    /// </summary>
+    [NtfsOrRefsTheory]
+    [InlineData("nvidia")]
+    [InlineData("export-profile")]
+    [InlineData("checklist")]
+    public void A_replaced_file_leaves_another_name_of_the_old_file_as_it_was(string verb)
+    {
+        var other = _folder.Write("other.txt", "kept");
+        var file = _folder.Track("saved.txt");
+        if (!CreateHardLink(file, other, 0))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+
+        var (code, _, _) = Run(Replacing(verb, file));
+
+        Assert.Equal(0, code);
+        Assert.Equal("kept", File.ReadAllText(other));
+        Assert.NotEqual("kept", File.ReadAllText(file));
+        Assert.Equal(new[] { file, other }.Order(), Directory.GetFiles(_folder.Root).Order());
+    }
+
+    /// <summary>
+    /// A command that replaces a file keeps the access control list of the old file, such as one that lets only its owner in:
+    /// the new file does not get the list that the folder gives a new file.
+    /// </summary>
+    [NtfsOrRefsTheory]
+    [InlineData("nvidia")]
+    [InlineData("export-profile")]
+    [InlineData("checklist")]
+    public void A_replaced_file_keeps_the_access_control_list_of_the_old_file(string verb)
+    {
+        var file = _folder.Write("saved.txt", "kept");
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.FullControl, AccessControlType.Allow));
+        new FileInfo(file).SetAccessControl(security);
+        var before = new FileInfo(file).GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+
+        var (code, _, _) = Run(Replacing(verb, file));
+
+        Assert.Equal(0, code);
+        Assert.NotEqual("kept", File.ReadAllText(file));
+        Assert.Equal(before, new FileInfo(file).GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+        Assert.Equal(new[] { file }, Directory.GetFiles(_folder.Root));
+    }
+
+    /// <summary>The arguments of a run of <paramref name="verb"/> that may replace <paramref name="file"/>.</summary>
+    private static string[] Replacing(string verb, string file) => verb switch
+    {
+        "nvidia" => ["nvidia", "--nip", file, "--yes"],
+        "export-profile" => ["export-profile", file, "--yes"],
+        _ => ["checklist", "--html", file],
+    };
+
+    [Fact]
+    public void A_file_with_a_long_name_is_saved_and_replaced()
+    {
+        // 250 characters, near the 255 that a name in a folder can have.
+        var file = _folder.Track(new string('p', 245) + ".json");
+
+        var saved = Run("export-profile", file);
+        var replaced = Run("export-profile", file, "--yes");
+
+        Assert.Equal((0, 0), (saved.Code, replaced.Code));
+        Assert.Equal(new[] { file }, Directory.GetFiles(_folder.Root));
+    }
+
+    [Fact]
+    public void The_Nvidia_report_refuses_a_file_without_nip()
+    {
+        var file = _folder.Track("backup.nip");
+
+        // A usage error, which the CLI reports with exit code 2.
+        var refused = Assert.Throws<UsageException>(() => Run("nvidia", file));
+
+        Assert.Equal("Usage: zeroframe nvidia [--nip <file> [--yes]]", refused.Message);
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
+    public void The_Nvidia_report_without_a_driver_saves_nothing()
+    {
+        var file = _folder.Track("profiles.nip");
+        // With a driver but no profile that someone changed, there is nothing to save either.
+        _platform.Nvidia.Global.User.Clear();
+        _platform.Nvidia.Profiles.RemoveAll(p => !p.Predefined);
+
+        var unchanged = Run("nvidia", "--nip", file);
+
+        Assert.Equal(0, unchanged.Code);
+        AssertFollow(Lines(unchanged.Out),
+            "NVIDIA Profile Inspector file",
+            "  No profile has a user value, and a user added no profile or program.",
+            $"  There is nothing to save, so Zeroframe did not write {file}.");
+        Assert.False(File.Exists(file));
+
+        _platform.Nvidia.Available = false;
+        var (code, output, _) = Run("nvidia", "--nip", file);
+
+        Assert.Equal(0, code);
+        Assert.Equal(new[]
+        {
+            "Reading the NVIDIA driver settings (nothing changes)...", "No NVIDIA driver answered on this PC.",
+            $"There is nothing to save, so Zeroframe did not write {file}.", "",
+        }, Lines(output));
+        Assert.False(File.Exists(file));
+    }
+
+    /// <summary>
+    /// The services are a side note of the report: a list that this account cannot read, as when a policy refuses it, makes
+    /// them unknown, and the report and the file go on.
+    /// </summary>
+    [Theory]
+    [InlineData(nameof(InvalidOperationException))]
+    [InlineData(nameof(Win32Exception))]
+    [InlineData(nameof(UnauthorizedAccessException))]
+    public void The_Nvidia_report_goes_on_when_the_service_list_cannot_be_read(string error)
+    {
+        _sources.ServicesFailure = error switch
+        {
+            nameof(InvalidOperationException) => new InvalidOperationException("Cannot open Service Control Manager on computer '.'."),
+            nameof(Win32Exception) => new Win32Exception(5, "Access is denied."),
+            _ => new UnauthorizedAccessException("Access to the service list is denied."),
+        };
+        var file = _folder.Track("profiles.nip");
+
+        var (code, output, _) = Run("nvidia", "--nip", file);
+
+        Assert.Equal(0, code);
+        var lines = Lines(output);
+        AssertFollow(lines,
+            "  G-SYNC on the fastest display: not reported as on",
+            $"  NVIDIA services that this account can see: unknown ({_sources.ServicesFailure.Message})",
+            "",
+            "Global profile: Base Profile");
+        Assert.Contains($"  Saved {file} with 2 profiles:", lines);
+        Assert.Equal(new[] { "Base Profile", ValorantExe }, NvidiaNipTests.Read(file).Select(p => p.ProfileName));
+    }
+
+    [Fact]
+    public void The_Nvidia_report_marks_the_values_of_a_candidate_profile()
+    {
+        // The only program entry of VALORANT has a condition, so the database does not establish its profile.
+        _platform.Nvidia.Profiles.Single(p => p.Apps.Contains(ValorantExe)).Qualified = true;
+
+        var lines = Lines(Run("nvidia").Out);
+
+        // A value from the global profile is the game's only when the driver applies the candidate profile.
+        var heading = lines.IndexOf("  Settings that matter in a competitive game, if the driver applies the candidate profile:");
+        Assert.True(heading > lines.IndexOf("Game: VALORANT (VALORANT-Win64-Shipping.exe)"), "No mark on the settings of VALORANT.");
+        Assert.Equal("    Vertical Sync: On (a user value in the global profile \"Base Profile\")", lines[heading + 1]);
+        Assert.Equal(2, lines.Count(l => l == "  Settings that matter in a competitive game:"));
+    }
+
+    [Fact]
+    public void The_Nvidia_report_prints_driver_text_on_its_own_lines()
+    {
+        // Names from the driver and from Windows, each with a terminal command (ESC) or a format character, and a line feed.
+        const string injected = "\u001B[2J\nInjected";
+        const string shown = "\\u001B[2J\\u000AInjected";
+        _platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Siege" + injected) { Apps = { "RainbowSix.exe" }, User = { [ShaderCache] = 0 } });
+        // XML 1.0 allows these characters, so the file holds this profile and the report names it.
+        _platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Tool\u202E\u0085\nInjected") { Apps = { "tool.exe" }, User = { [PowerMode] = 1 } });
+        // The file leaves out this profile, for a program that the reason names.
+        _platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Launched")
+        {
+            Programs = { new NvidiaProgram("game" + injected + ".exe", Launcher: "launcher.exe") },
+        });
+        _sources.ServiceList.Add(new ServiceInfo("NvFake", "NVIDIA" + injected, ServiceStart.Manual));
+        var file = _folder.Track("profiles.nip");
+
+        var (code, output, _) = Run("nvidia", "--nip", file);
+
+        Assert.Equal(0, code);
+        var lines = Lines(output);
+        Assert.All(lines, NvidiaAuditTests.AssertOneLine);
+        // The text after a line feed starts no line of its own.
+        Assert.DoesNotContain(lines, l => l.StartsWith("Injected", StringComparison.Ordinal));
+        Assert.Contains($"    NVIDIA{shown} (NvFake): Manual", lines);
+        AssertFollow(lines, "Game: Rainbow Six Siege (RainbowSix.exe)", $"  Profile: Siege{shown}", "    Shader Cache = Off");
+        Assert.Contains($"  The profile \"Siege{shown}\" of Rainbow Six Siege", lines);
+        Assert.Contains($"    Siege{shown}: a character that XML 1.0 does not allow (the profile name)", lines);
+        Assert.Contains($"    Launched: the program game{shown}.exe with a launcher", lines);
+        Assert.Contains("    Tool\\u202E\\u0085\\u000AInjected", lines);
+    }
+
+    /// <summary>VALORANT's profile on the fresh install, which only the game uses, with Shader Cache Off.</summary>
+    private FakeNvidia.FakeProfile ValorantCacheOff()
+    {
+        var valorant = _platform.Nvidia.Profiles.Single(p => p.Apps.Contains(ValorantExe));
+        valorant.User[ShaderCache] = 0;
+        return valorant;
+    }
+
+    [Fact]
+    public void The_Nvidia_cache_fix_runs_from_scan_and_revert_restores_it()
+    {
+        var valorant = ValorantCacheOff();
+        var before = _platform.Dump();
+
+        // zeroframe scan --fix prints the finding with its fix before the driver session writes.
+        var printed = new List<string>();
+        List<string>? beforeWrite = null;
+        _platform.Nvidia.Writing = () => beforeWrite ??= [.. printed];
+
+        var (code, _, _) = RunOn(() => _platform.Context, text => printed.AddRange(text.Split('\n').Select(l => l.TrimEnd('\r'))),
+            "scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+
+        Assert.Equal(0, code);
+        Assert.NotNull(beforeWrite);
+        var at = beforeWrite.FindIndex(l => l.StartsWith("  ! nvidia-shader-cache-valorant ", StringComparison.Ordinal));
+        Assert.True(at >= 0, "zeroframe scan --fix wrote before it printed the finding.");
+        Assert.StartsWith("      Fix: ", beforeWrite[at + 2]);
+
+        Assert.Equal(1u, valorant.User[ShaderCache]);
+        var batch = Journal.Load(Assert.Single(Journal.List()).Id)!;
+        var entry = Assert.Single(batch.Entries);
+        Assert.Equal(("scan.nvidia-shader-cache-valorant", EntryStatus.Applied), (entry.TweakId, entry.Status));
+        // The journal keeps the profile and the value that the printed scan saw.
+        Assert.Equal(new NvidiaReplacedValue(_platform.Nvidia.ReadApp(ValorantExe, ShaderCache).Target, "OFF"),
+            Assert.IsType<NvidiaSettingOp>(entry.Operation).Replaces);
+        AssertChangeRun(ChangeRecords, batch.Id, "scanFix", "succeeded");
+        Assert.DoesNotContain("nvidia-shader-cache-valorant", Run("scan").Out);
+
+        var reverted = Run("revert", batch.Id, "--yes");
+
+        Assert.Equal(0, reverted.Code);
+        Assert.Equal(before, _platform.Dump());
+        Assert.Contains("  ! nvidia-shader-cache-valorant ", Run("scan").Out);
+    }
+
+    [Fact]
+    public void A_scan_fix_whose_profile_changed_at_the_confirmation_is_skipped_with_its_reason()
+    {
+        var scanned = ValorantCacheOff();
+        // Another tool puts a new profile for the game in place of the one that the scan certified, also with Shader Cache Off.
+        var replacement = new FakeNvidia.FakeProfile("VALORANT") { Apps = { ValorantExe }, User = { [ShaderCache] = 0 } };
+
+        var (code, output, _) = RunAtConfirmation("  ! nvidia-shader-cache-valorant ", () =>
+        {
+            _platform.Nvidia.Profiles.Remove(scanned);
+            _platform.Nvidia.Profiles.Add(replacement);
+        }, "scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+
+        Assert.Equal(1, code);
+        AssertFollow(Lines(output),
+            "Nothing changed.",
+            $"  Skipped scan.nvidia-shader-cache-valorant: NVIDIA profile for {ValorantExe}: the profile is not the profile that the scan certified. Review Program Settings in NVIDIA Control Panel and try again.",
+            "    The PC is not as the scan found it, so this fix does not apply any more. Run zeroframe scan again.");
+        Assert.Empty(Journal.List());
+        AssertNoChangeLog();
+        Assert.Equal(0u, replacement.User[ShaderCache]);
+    }
+
+    [Fact]
+    public void A_scan_fix_that_another_tool_made_at_the_confirmation_needs_nothing_more()
+    {
+        var valorant = ValorantCacheOff();
+
+        var (code, output, _) = RunAtConfirmation("  ! nvidia-shader-cache-valorant ", () => valorant.User[ShaderCache] = 1,
+            "scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+
+        Assert.Equal(0, code);
+        var lines = Lines(output);
+        Assert.Contains("Nothing to change.", lines);
+        Assert.DoesNotContain(lines, l => l.Contains("Run zeroframe scan again", StringComparison.Ordinal));
+        Assert.Empty(Journal.List());
+    }
+
+    [Fact]
+    public void A_scan_fix_in_place_when_the_run_starts_needs_nothing_more_whatever_a_later_read_gives()
+    {
+        var valorant = ValorantCacheOff();
+        var reads = 0;
+
+        // Another tool makes the fix at the confirmation. The first check of the run reads it in place; each later read fails.
+        var (code, output, _) = RunAtConfirmation("  ! nvidia-shader-cache-valorant ", () =>
+        {
+            valorant.User[ShaderCache] = 1;
+            _platform.Nvidia.ReadingApp = _ =>
+            {
+                if (++reads > 1)
+                    throw new InvalidOperationException("The NVIDIA driver did not answer.");
+            };
+        }, "scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+
+        Assert.Equal(0, code);
+        var lines = Lines(output);
+        Assert.Contains("Nothing to change.", lines);
+        Assert.DoesNotContain(lines, l => l.Contains("Run zeroframe scan again", StringComparison.Ordinal));
+        Assert.Empty(Journal.List());
+    }
+
+    [Fact]
+    public void A_scan_fix_that_the_run_skips_as_changed_is_reported_whatever_a_later_read_gives()
+    {
+        var scanned = ValorantCacheOff();
+        var replacement = new FakeNvidia.FakeProfile("VALORANT") { Apps = { ValorantExe }, User = { [ShaderCache] = 0 } };
+        var reads = 0;
+
+        // At the confirmation, another tool puts a new profile for the game in place of the one that the scan certified. After
+        // the first check of the run, which skips the fix, the tool turns Shader Cache on in the new profile.
+        var (code, output, _) = RunAtConfirmation("  ! nvidia-shader-cache-valorant ", () =>
+        {
+            _platform.Nvidia.Profiles.Remove(scanned);
+            _platform.Nvidia.Profiles.Add(replacement);
+            _platform.Nvidia.ReadingApp = _ =>
+            {
+                if (++reads > 1)
+                    replacement.User[ShaderCache] = 1;
+            };
+        }, "scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+
+        Assert.Equal(1, code);
+        AssertFollow(Lines(output),
+            "Nothing changed.",
+            $"  Skipped scan.nvidia-shader-cache-valorant: NVIDIA profile for {ValorantExe}: the profile is not the profile that the scan certified. Review Program Settings in NVIDIA Control Panel and try again.",
+            "    The PC is not as the scan found it, so this fix does not apply any more. Run zeroframe scan again.");
+        Assert.Empty(Journal.List());
+    }
+
+    [Fact]
+    public void A_scan_fix_whose_profile_changed_while_the_restore_point_was_made_fails_with_its_reason()
+    {
+        var scanned = ValorantCacheOff();
+        var replacement = new FakeNvidia.FakeProfile("VALORANT") { Apps = { ValorantExe }, User = { [ShaderCache] = 0 } };
+        // After the run's first check, another tool puts a new profile for the game in place of the one that the scan certified.
+        _platform.RestorePoints.Creating = () =>
+        {
+            _platform.Nvidia.Profiles.Remove(scanned);
+            _platform.Nvidia.Profiles.Add(replacement);
+        };
+
+        var (code, output, _) = Run("scan", "--fix", "nvidia-shader-cache-valorant", "--yes");
+
+        Assert.Equal(3, code);
+        Assert.Contains(Lines(output), l => l.StartsWith(
+            $"  Failed scan.nvidia-shader-cache-valorant: NVIDIA profile for {ValorantExe}: the profile is not the profile that the scan certified.",
+            StringComparison.Ordinal));
+        Assert.Empty(Journal.List().SelectMany(b => Journal.Load(b.Id)!.Entries));
+        Assert.Equal(0u, replacement.User[ShaderCache]);
+    }
+
+    [Fact]
+    public void A_refusal_that_names_a_profile_of_the_driver_stays_on_its_line()
+    {
+        _platform.Nvidia.Profiles.Remove(_platform.Nvidia.Profiles.Single(p => p.Apps.Contains(ValorantExe)));
+        var named = new FakeNvidia.FakeProfile("VALORANT\u001B[2J\nDone: 9 changes in batch x.") { Apps = { ValorantExe }, User = { [ShaderCache] = 0 } };
+        _platform.Nvidia.Profiles.Add(named);
+        // In the session that writes, the game's entry has moved to another profile, so the write refuses and names the recorded one.
+        _platform.Nvidia.SessionOpening = () =>
+        {
+            named.Apps.Remove(ValorantExe);
+            _platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Other") { Apps = { ValorantExe } });
+        };
+
+        var (code, output, _) = Run("scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+
+        Assert.Equal(3, code);
+        var lines = Lines(output);
+        Assert.DoesNotContain(lines, l => l.Any(char.IsControl));
+        Assert.DoesNotContain(lines, l => l.StartsWith("Done: 9 changes", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("  Failed scan.nvidia-shader-cache-valorant: ", StringComparison.Ordinal)
+            && l.Contains("\\u001B[2J\\u000ADone: 9 changes in batch x.", StringComparison.Ordinal));
+        Assert.Equal(0u, named.User[ShaderCache]);
+    }
+
+    [Fact]
+    public void Setup_leaves_the_Nvidia_cache_fix_to_scan()
+    {
+        var valorant = ValorantCacheOff();
+        // A finding whose fix setup makes.
+        _platform.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex", RegValue.Dword(0xFFFFFFFF));
+
+        var plan = Run("plan");
+        var (code, _, _) = Run("setup", "--yes", "--no-restore-point");
+
+        Assert.Equal(0, code);
+        Assert.Contains("scan.network-throttling", plan.Out);
+        Assert.DoesNotContain("scan.nvidia-shader-cache", plan.Out);
+        Assert.Equal(10u, _platform.Registry.Get(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex")!.ToNative());
+        Assert.Equal(0u, valorant.User[ShaderCache]);
+        var tweakIds = Journal.List().SelectMany(b => Journal.Load(b.Id)!.Entries).Select(e => e.TweakId).ToList();
+        Assert.Contains("scan.network-throttling", tweakIds);
+        Assert.DoesNotContain(tweakIds, id => id.StartsWith("scan.nvidia", StringComparison.Ordinal));
+        // zeroframe scan still offers the fix.
+        Assert.Contains("  ! nvidia-shader-cache-valorant ", Run("scan").Out);
+    }
+
+    [Fact]
+    public void The_checklist_command_shows_the_Nvidia_cache_row()
+    {
+        ValorantCacheOff();
+
+        var (code, output, _) = Run("checklist");
+
+        Assert.Equal(0, code);
+        var lines = Lines(output);
+        var row = Assert.Single(lines, l => l.Contains("Check the shader cache", StringComparison.Ordinal));
+        Assert.StartsWith("  !", row);
+        Assert.EndsWith("Profile \"VALORANT-Win64-Shipping.exe\" of VALORANT: Shader Cache = Off (driver default: On)", row);
+        Assert.Contains(lines, l => l.Contains(NvidiaAudit.PerGameStatement, StringComparison.Ordinal));
+        Assert.Contains("          [nvidia.shader-cache]", lines);
+    }
+
+    private static List<string> Lines(string output) => [.. output.Split('\n').Select(line => line.TrimEnd('\r'))];
+
+    /// <summary>The lines hold <paramref name="block"/>, one line after another, from the first line that is its first line.</summary>
+    private static void AssertFollow(List<string> lines, params string[] block)
+    {
+        var start = lines.IndexOf(block[0]);
+        Assert.True(start >= 0, $"No line \"{block[0]}\".");
+        Assert.Equal(block, lines.Skip(start).Take(block.Length));
     }
 
     private JsonElement[] ChangeRecords => File.Exists(_changeLog.Current) ? ChangeLogWriterTests.ReadRecords(_changeLog.Current) : [];
@@ -172,12 +744,19 @@ public sealed class CliChangeTests : IDisposable
         Assert.Equal(status, Text(terminal, "status"));
     }
 
-    private (int Code, string Out, string Error) RunAtConfirmation(Action confirming, params string[] args)
+    private (int Code, string Out, string Error) RunAtConfirmation(Action confirming, params string[] args) =>
+        RunAtConfirmation("Undo ", confirming, args);
+
+    /// <summary>
+    /// Runs a command and calls <paramref name="confirming"/> at its question: when it prints the first line that starts with
+    /// <paramref name="shown"/>, one of the lines that it prints before the question.
+    /// </summary>
+    private (int Code, string Out, string Error) RunAtConfirmation(string shown, Action confirming, params string[] args)
     {
         var called = false;
         var result = RunOn(() => _platform.Context, text =>
         {
-            if (called || !text.StartsWith("Undo ", StringComparison.Ordinal))
+            if (called || !text.StartsWith(shown, StringComparison.Ordinal))
                 return;
             called = true;
             Assert.Null(Lease().Current());
@@ -1240,4 +1819,8 @@ public sealed class CliChangeTests : IDisposable
         // Nothing changed, so nothing was saved, and the notes show again next time.
         Assert.Contains(EdgePick, SavedSelection!.Include);
     }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLink(string fileName, string existingFile, nint security);
 }

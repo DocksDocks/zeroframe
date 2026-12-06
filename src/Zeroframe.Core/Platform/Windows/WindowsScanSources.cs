@@ -141,6 +141,31 @@ public sealed class WindowsScanSources : IScanSources
         }
     }
 
+    public IReadOnlyList<ServiceInfo> Services()
+    {
+        var registry = new WindowsRegistry();
+        var services = new List<ServiceInfo>();
+        foreach (var service in ServiceController.GetServices())
+        {
+            using (service)
+                services.Add(new ServiceInfo(service.ServiceName, service.DisplayName, StartOrNull(registry, service.ServiceName)));
+        }
+        return services;
+    }
+
+    // A key that Windows locks, or a key removed after the listing, gives no start type and does not stop the other reads.
+    private static ServiceStart? StartOrNull(IRegistry registry, string name)
+    {
+        try
+        {
+            return WindowsServices.TryReadStart(registry, name, out var start) ? start : null;
+        }
+        catch (Exception e) when (e is SecurityException or UnauthorizedAccessException or IOException)
+        {
+            return null;
+        }
+    }
+
     public IReadOnlySet<string> WindowsSigned(IReadOnlyCollection<string> files)
     {
         if (files.Count == 0)

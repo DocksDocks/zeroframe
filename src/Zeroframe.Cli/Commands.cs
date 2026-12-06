@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Checklist;
@@ -38,6 +40,9 @@ internal static class Commands
           operations              Every change tweaks and the undo history make, as JSON for scripts
           scan                    Find harmful or pointless tweaks left by other tools
             --fix <ids|all>       Fix what it found (can be undone)
+          nvidia                  NVIDIA driver settings that affect games (works without admin)
+            --nip <file>          Also save the changed profiles as an NVIDIA Profile Inspector file
+            --yes                 Replace that file when it exists
           drivers                 Drivers and filters that didn't come with Windows, and interrupts
         """;
 
@@ -79,6 +84,7 @@ internal static class Commands
             ["plan"] = (line, session) => Plan(line, session ?? new Session()),
             ["scan"] = (line, session) => Scan(line, session ?? new Session()),
             ["drivers"] = (line, session) => Drivers(line, session ?? new Session()),
+            ["nvidia"] = (line, session) => Nvidia(line, session ?? new Session()),
             ["checklist"] = (line, session) => Checklist(line, session ?? new Session()),
             ["apply"] = (line, session) => Apply(line, setup: false, session ?? new Session()),
             ["setup"] = (line, session) => Apply(line, setup: true, session ?? new Session()),
@@ -88,12 +94,32 @@ internal static class Commands
             ["export-profile"] = (line, session) => ExportProfile(line, session ?? new Session()),
         };
 
+    /// <summary>
+    /// Runs the command of <paramref name="line"/>. Each command writes through <see cref="PrintableWriter"/>, the output rule
+    /// of the CLI, around the console's output and error output; both are as they were when the command ends.
+    /// </summary>
     /// <param name="session">
     /// For the commands that change the undo journal or the saved selection, plan, history, export-profile and the games':
     /// tests pass one on a fake PC, with games of their own.
     /// </param>
     /// <exception cref="InvalidDataException">A game's id is one of <see cref="Verbs"/>: no command runs.</exception>
     public static int Run(CommandLine line, Session? session = null)
+    {
+        var (output, error) = (Console.Out, Console.Error);
+        Console.SetOut(new PrintableWriter(output));
+        Console.SetError(new PrintableWriter(error));
+        try
+        {
+            return RunCommand(line, session);
+        }
+        finally
+        {
+            Console.SetOut(output);
+            Console.SetError(error);
+        }
+    }
+
+    private static int RunCommand(CommandLine line, Session? session)
     {
         var games = Games(session);
         if (GameModules.Refusals([.. games.Select(g => g.Game)], Verbs.Keys.ToHashSet(StringComparer.Ordinal)) is { Count: > 0 } refusals)
@@ -409,8 +435,8 @@ internal static class Commands
         Console.WriteLine();
         // setup keeps the log to one line per tweak; apply also shows each change.
         Action<string> log = setup
-            ? message => { if (!message.StartsWith("  ", StringComparison.Ordinal) || message.StartsWith("  Failed", StringComparison.Ordinal)) Console.WriteLine(message); }
-            : Console.WriteLine;
+            ? message => { if (!message.StartsWith("  ", StringComparison.Ordinal) || message.StartsWith("  Failed", StringComparison.Ordinal)) PrintEngineLine(message); }
+            : PrintEngineLine;
         // Confirmed above with the plan, which lists each driver install, so they may run.
         var result = session.Engine(hold).Apply(tweaks, new ApplyOptions
         {
@@ -491,7 +517,9 @@ internal static class Commands
             _ = session.Database;
 
         Console.WriteLine("Scanning...");
-        var result = new Scanner(session.Platform, session.ScanSources()).Run();
+        // This command prints each finding with its fix, then applies the fixes of this scan alone: so it also gets the fixes
+        // that need that, such as the shader cache fix of a game's NVIDIA profile, which setup and the app leave to it.
+        var result = new Scanner(session.Platform, session.ScanSources(), appliedAsPrinted: true).Run();
         PrintFindings(result);
         if (fixIds.Count == 0)
         {
@@ -537,11 +565,17 @@ internal static class Commands
         var tweaks = chosen.Select(f => f.Fix!).ToList();
         using var hold = LeaseHold.Apply(session.Database, Session.LeaseHolder, tweaks);
         Console.WriteLine();
+        // The engine evaluates each fix again when the run starts, and the PC can change while the question waits.
+        var skips = new Skips();
         var applied = session.Engine(hold).Apply(tweaks, new ApplyOptions
         {
-            CreateRestorePoint = restorePoint, RunKind = ChangeRunKind.ScanFix,
-        }, Console.WriteLine);
-        var code = ReportApply(applied, session.Catalog, hold);
+            CreateRestorePoint = restorePoint, RunKind = ChangeRunKind.ScanFix, Progress = skips,
+        }, PrintEngineLine);
+        // A fix that the run skipped without a result of its own had nothing to do, though the scan found work for it: the PC
+        // changed after the scan. A fix that was in place when the run skipped it, such as one that another tool made, needs
+        // nothing more. The state is the one that the run saw: a read after the run can see another state.
+        var unmade = skips.Steps.Where(s => s.State != TweakState.Applied && applied.Tweaks.All(t => t.TweakId != s.TweakId)).ToList();
+        var code = ReportApply(applied, session.Catalog, hold, unmade: unmade);
         RestartExplorer(session, applied.RestartExplorer);
         return code;
     }
@@ -714,6 +748,250 @@ internal static class Commands
     }
 
     /// <summary>
+    /// "zeroframe nvidia": the NVIDIA driver settings that change latency, frame times and what a player sees, from one read
+    /// of the driver settings database, which changes nothing and needs no admin rights. With --nip, it also saves the
+    /// customized profiles as an NVIDIA Profile Inspector file.
+    /// </summary>
+    private static int Nvidia(CommandLine line, Session session)
+    {
+        line.Allow("nip", "yes");
+        line.ExpectPositional(0, "nvidia [--nip <file> [--yes]]");
+        // As export-profile does, it refuses an existing file before it reads anything.
+        var nip = line.Value("nip") is { } file ? NewFile(file, line) : null;
+        Console.WriteLine("Reading the NVIDIA driver settings (nothing changes)...");
+        var nvidia = session.Platform.Nvidia;
+        if (!nvidia.IsAvailable())
+        {
+            Console.WriteLine("No NVIDIA driver answered on this PC.");
+            if (nip is not null)
+                Console.WriteLine(NothingToSave(nip));
+            return 0;
+        }
+
+        var snapshot = NvidiaAudit.Read(nvidia, customized: true);
+        // The services are a side note of the report: when this account cannot read their list, as when a policy refuses it,
+        // they are unknown, and the report and the file go on.
+        IReadOnlyList<ServiceInfo> services = [];
+        string? servicesUnread = null;
+        try
+        {
+            services = session.ScanSources().Services();
+        }
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception or UnauthorizedAccessException)
+        {
+            servicesUnread = e.Message;
+        }
+        var report = NvidiaAudit.Report(snapshot, session.Platform.Facts, services, session.Catalog.Tweaks,
+            EngineEvaluation(session.Engine(journaled: false), session.Catalog.Tweaks));
+        // Names and text values from the driver and from Windows stay on their line and send the terminal no command.
+        foreach (var text in NvidiaLines(report, servicesUnread))
+            Console.WriteLine(NvidiaAudit.Printable(text));
+        if (nip is not null)
+            SaveNip(NvidiaNip.From(snapshot.Customized), nip, overwrite: line.Has("yes"));
+        return 0;
+    }
+
+    /// <summary>
+    /// The state of an operation of a catalog tweak, as the engine evaluates it for plan: the guardrails, then the handler,
+    /// and a read that fails gives Unknown with the reason.
+    /// </summary>
+    private static Func<NvidiaSettingOp, OpEvaluation> EngineEvaluation(TweakEngine engine, IReadOnlyList<Tweak> tweaks) => op =>
+    {
+        var tweak = tweaks.First(t => t.Operations.Any(o => ReferenceEquals(o, op)));
+        return engine.Evaluate(tweak).Ops.First(o => ReferenceEquals(o.Operation, op)).Evaluation;
+    };
+
+    /// <summary>
+    /// The NVIDIA report as the console shows it: the driver line, then each section, whose heading comes before its values.
+    /// The verify flows look for the driver line and for the headings that start "Global profile" and "Game".
+    /// </summary>
+    /// <param name="servicesUnread">Why the list of services could not be read; null when it was read.</param>
+    private static List<string> NvidiaLines(NvidiaReport report, string? servicesUnread)
+    {
+        var lines = new List<string>
+        {
+            "",
+            report.DriverVersion is { } version ? $"NVIDIA driver {version}" : "NVIDIA driver (the driver does not give its version)",
+            $"  G-SYNC on the fastest display: {report.Gsync}",
+        };
+        if (servicesUnread is not null)
+        {
+            lines.Add($"  NVIDIA services that this account can see: unknown ({servicesUnread})");
+        }
+        else if (report.Services.Count == 0)
+        {
+            lines.Add("  NVIDIA services that this account can see: none");
+        }
+        else
+        {
+            lines.Add("  NVIDIA services that this account can see:");
+            lines.AddRange(report.Services.Select(s => $"    {s.DisplayName} ({s.Name}): {s.Start}"));
+        }
+
+        lines.Add("");
+        lines.Add($"Global profile: {report.Global.Name}" + (report.Base is null ? "" : " (a global preset)"));
+        AddValues(lines, report.Global, "  ");
+        if (report.Base is { } baseProfile)
+        {
+            lines.Add("");
+            lines.Add($"Base profile under the global preset: {baseProfile.Name}");
+            AddValues(lines, baseProfile, "  ");
+        }
+
+        foreach (var game in report.Games)
+        {
+            lines.Add("");
+            lines.Add($"Game: {game.Game.Name} ({game.Game.Program})");
+            AddGameProfile(lines, game);
+            // A value that the chain of a candidate profile gives is the game's only when the driver applies that profile.
+            lines.Add(game.Profile is { Candidate: true }
+                ? "  Settings that matter in a competitive game, if the driver applies the candidate profile:"
+                : "  Settings that matter in a competitive game:");
+            foreach (var key in game.KeySettings)
+            {
+                lines.Add($"    {key.Setting}: {EffectiveText(key.Effective, game)}");
+                foreach (var tweak in key.Tweaks)
+                {
+                    lines.Add($"      Zeroframe tweak {tweak.Tweak.Id} sets {tweak.Sets}: {tweak.StateText}");
+                    if (tweak.Step is { } step)
+                        lines.Add($"        First: {step}");
+                    if (tweak.Reason is { } reason)
+                        lines.Add($"        {reason}");
+                }
+            }
+        }
+
+        // Each game has the same settings, with the same pages, so each page shows one time.
+        if (report.Games is [var first, ..])
+        {
+            var keys = first.KeySettings;
+            lines.Add("");
+            lines.Add("NVIDIA pages on these settings");
+            foreach (var page in keys.SelectMany(k => k.Links.Select(link => (Link: link, k.Setting))).GroupBy(p => p.Link))
+            {
+                var settings = page.Select(p => p.Setting).ToList();
+                lines.Add($"  {page.Key.Label}, for {(settings.Count == keys.Count ? "each setting" : string.Join(", ", settings))}");
+                lines.Add($"    {page.Key.Url}");
+            }
+        }
+
+        lines.Add("");
+        lines.Add("Other profiles with user values");
+        if (report.Others.Count == 0)
+            lines.Add("  none");
+        foreach (var other in report.Others)
+        {
+            lines.Add($"  {other.Name}");
+            AddValues(lines, other, "    ");
+        }
+
+        lines.Add("");
+        lines.Add("Shader cache problems");
+        if (report.Problems.Count == 0)
+            lines.Add("  none");
+        foreach (var profile in report.Problems)
+        {
+            lines.Add(profile.Role switch
+            {
+                NvidiaProfileRole.Global => $"  The global profile \"{profile.Profile}\"",
+                NvidiaProfileRole.Base => $"  The base profile \"{profile.Profile}\", under the global preset",
+                _ => $"  The profile \"{profile.Profile}\" of {string.Join(", ", profile.Games.Select(g => g.Name))}",
+            });
+            foreach (var value in profile.Problems)
+            {
+                lines.Add($"    {value.Setting} = {value.ValueText}" + (value.DefaultText is { } fallback ? $" (driver default: {fallback})" : ""));
+                lines.Add($"      {value.Why}");
+            }
+            if (profile.Statement is { } statement)
+                lines.Add($"    {statement}");
+        }
+        return lines;
+    }
+
+    private static void AddValues(List<string> lines, NvidiaProfileValues profile, string indent)
+    {
+        if (profile.Values.Count == 0)
+            lines.Add($"{indent}no user values");
+        lines.AddRange(profile.Values.Select(v => $"{indent}{v.Setting} = {v.Value}"));
+    }
+
+    /// <summary>The profile that the driver applies to the game, as far as the database establishes it, and its user values.</summary>
+    private static void AddGameProfile(List<string> lines, NvidiaGame game)
+    {
+        var program = game.Game.Program;
+        if (game.Lookup is NvidiaLookup.Unlisted)
+        {
+            lines.Add($"  No profile lists {program}, so the global profile applies.");
+            return;
+        }
+        if (game.Profile is { Candidate: false } established)
+        {
+            lines.Add($"  Profile: {established.Name}");
+            AddValues(lines, established, "    ");
+            return;
+        }
+        // The program entries do not establish a profile: a candidate, or none.
+        lines.Add(game.Profile is { } candidate
+            ? $"  Candidate profile: {candidate.Name}. The database does not establish that the driver applies it to {program}."
+            : $"  The database gives no profile for {program}.");
+        foreach (var binding in game.Lookup.Bindings)
+            lines.Add($"    Entry in \"{binding.ProfileName}\": {binding.Program.Name}" + (binding.Program.Simple ? "" : ", with a condition"));
+        if (game.Profile is { } values)
+            AddValues(lines, values, "    ");
+    }
+
+    /// <summary>The value that the driver applies to the game, and the profile that supplies it.</summary>
+    private static string EffectiveText(NvidiaEffectiveValue? value, NvidiaGame game)
+    {
+        if (value is null)
+            return game.Lookup is NvidiaLookup.Ambiguous
+                ? "unknown (the database gives no profile for the game)"
+                : "unknown (no profile stores it, and the driver does not know the setting)";
+        var kind = value.UserValue ? "a user value" : "the NVIDIA value";
+        return value.Source switch
+        {
+            NvidiaSettingSource.Default => $"{value.Value} (the driver default)",
+            NvidiaSettingSource.Profile => $"{value.Value} ({kind} in the {(game.Profile is { Candidate: true } ? "candidate profile" : "profile")} \"{value.Profile}\")",
+            NvidiaSettingSource.Global => $"{value.Value} ({kind} in the global profile \"{value.Profile}\")",
+            _ => $"{value.Value} ({kind} in the base profile \"{value.Profile}\")",
+        };
+    }
+
+    /// <summary>Saves the customized profiles as an NVIDIA Profile Inspector file, or says why it saves nothing.</summary>
+    /// <param name="overwrite">--yes: the file replaces an existing one. Without it, the save refuses a file that came after the check.</param>
+    private static void SaveNip(NvidiaNip nip, string path, bool overwrite)
+    {
+        Console.WriteLine();
+        Console.WriteLine("NVIDIA Profile Inspector file");
+        if (nip.LeftOut.Count > 0)
+        {
+            Console.WriteLine("  The file does not hold these profiles, because it cannot hold all of their data:");
+            foreach (var left in nip.LeftOut)
+                Console.WriteLine($"    {NvidiaAudit.Printable(left.Profile)}: {NvidiaAudit.Printable(left.Reason)}");
+        }
+        if (nip.Saved.Count == 0)
+        {
+            if (nip.LeftOut.Count == 0)
+                Console.WriteLine("  No profile has a user value, and a user added no profile or program.");
+            Console.WriteLine("  " + NothingToSave(path));
+            return;
+        }
+
+        SaveFile(path, nip.Content(), overwrite);
+        Console.WriteLine($"  Saved {path} with {(nip.Saved.Count == 1 ? "1 profile" : $"{nip.Saved.Count} profiles")}:");
+        foreach (var profile in nip.Saved)
+            Console.WriteLine($"    {NvidiaAudit.Printable(profile.Name)}");
+        if (nip.DropsFriendlyNames)
+            Console.WriteLine("  The file does not keep the friendly names of programs. A friendly name is only a label: it does not change the program that the driver finds.");
+        Console.WriteLine("  The result of an import depends on NVIDIA Profile Inspector and on the driver that gets the file. Examples:");
+        Console.WriteLine("    A program that the profile lists already keeps its own find file.");
+        Console.WriteLine("    A value that is the same as the NVIDIA value comes back as the NVIDIA value.");
+        Console.WriteLine("    The driver skips a setting that it does not know.");
+    }
+
+    private static string NothingToSave(string path) => $"There is nothing to save, so Zeroframe did not write {path}.";
+
+    /// <summary>
     /// "zeroframe &lt;id&gt;": the game's settings report, or with "capture" and "diff" the keys its settings files change.
     /// </summary>
     /// <param name="root">The game's settings folder in the profile of the account the CLI runs as; tests pass their own.</param>
@@ -807,7 +1085,7 @@ internal static class Commands
         if (line.Value("html") is { } html)
         {
             var path = Path.GetFullPath(html);
-            File.WriteAllText(path, ChecklistHtml.Render(report, Environment.MachineName));
+            SaveFile(path, Encoding.UTF8.GetBytes(ChecklistHtml.Render(report, Environment.MachineName)), overwrite: true);
             Console.WriteLine($"Saved {path}.");
         }
         else
@@ -894,8 +1172,14 @@ internal static class Commands
     /// <param name="catalog">Names the tweaks a new driver may have reset.</param>
     /// <param name="hold">Names what a game session holds of a skipped tweak.</param>
     /// <param name="restart">Windows restarts after the run when it needs to and nothing failed.</param>
-    private static int ReportApply(ApplyResult result, TweakCatalog catalog, LeaseHold hold, bool restart = false)
+    /// <param name="unmade">
+    /// The fixes of scan --fix that the run skipped with nothing to do and not in place, each with the engine's reason. The scan
+    /// found work for each, so the PC changed after the scan: a run that changed nothing else did not do what the command
+    /// asked, and exits 1.
+    /// </param>
+    private static int ReportApply(ApplyResult result, TweakCatalog catalog, LeaseHold hold, bool restart = false, IReadOnlyList<TweakStep>? unmade = null)
     {
+        unmade ??= [];
         if (result.Aborted)
         {
             Console.Error.WriteLine($"Couldn't make a restore point: {result.RestorePointError}");
@@ -905,9 +1189,9 @@ internal static class Commands
         if (result.BatchId is null)
         {
             // Any tweak listed waits for a game session to end.
-            Console.WriteLine(result.Tweaks.Count == 0 ? "Nothing to change." : "Nothing changed.");
-            PrintSkipped(result, hold);
-            return 0;
+            Console.WriteLine(result.Tweaks.Count == 0 && unmade.Count == 0 ? "Nothing to change." : "Nothing changed.");
+            PrintSkipped(result, hold, unmade);
+            return unmade.Count == 0 ? 0 : 1;
         }
 
         var failed = result.Tweaks.Where(t => t.Error is not null).ToList();
@@ -918,12 +1202,12 @@ internal static class Commands
             // What its rollback kept on purpose is in effect, but there's nothing to undo of it.
             var left = f.Changed - f.Kept.Count;
             Console.WriteLine(left == 0
-                ? $"  Failed {f.TweakId}: {f.Error}{(f.Kept.Count == 0 ? " Its other changes were undone." : "")}"
-                : $"  Failed {f.TweakId}: {f.Error} {left} of its changes couldn't be undone yet: zeroframe revert {result.BatchId} --tweak {f.TweakId}");
+                ? $"  Failed {f.TweakId}: {NvidiaAudit.Printable(f.Error!)}{(f.Kept.Count == 0 ? " Its other changes were undone." : "")}"
+                : $"  Failed {f.TweakId}: {NvidiaAudit.Printable(f.Error!)} {left} of its changes couldn't be undone yet: zeroframe revert {result.BatchId} --tweak {f.TweakId}");
             foreach (var k in f.Kept)
                 Console.WriteLine($"    Kept: {k}");
         }
-        PrintSkipped(result, hold);
+        PrintSkipped(result, hold, unmade);
         // In effect from an earlier run, which this one didn't make again after the driver changed.
         foreach (var id in result.Recheck)
             Console.WriteLine($"  Check again: {catalog.Find(id)?.Title ?? id} (the new driver may have reset it). Run zeroframe setup to set it again.");
@@ -941,17 +1225,41 @@ internal static class Commands
                 : "Restart Windows to finish.");
         else if (restart && !result.RebootNeeded)
             Console.WriteLine("No restart needed.");
-        return failed.Count == 0 ? 0 : 3;
+        return failed.Count > 0 ? 3 : unmade.Count > 0 && result.Tweaks.All(t => t.Changed == 0) ? 1 : 0;
     }
 
     /// <summary>
     /// Tweaks left alone for a reason outside Zeroframe, such as no connection or a game session; the next run tries again,
-    /// so they aren't failures.
+    /// so they aren't failures. Then each fix in <paramref name="unmade"/>, with what to do.
     /// </summary>
-    private static void PrintSkipped(ApplyResult result, LeaseHold hold)
+    private static void PrintSkipped(ApplyResult result, LeaseHold hold, IReadOnlyList<TweakStep> unmade)
     {
+        // A reason can name a profile or a program of the PC, which stays on its line.
         foreach (var s in result.Tweaks.Where(t => t.Skipped is not null))
-            Console.WriteLine($"  Skipped {s.TweakId}: {hold.Explain(s.TweakId, s.Skipped)}");
+            Console.WriteLine($"  Skipped {s.TweakId}: {NvidiaAudit.Printable(hold.Explain(s.TweakId, s.Skipped)!)}");
+        foreach (var s in unmade)
+        {
+            Console.WriteLine($"  Skipped {s.TweakId}: {NvidiaAudit.Printable(s.Message!)}");
+            Console.WriteLine("    The PC is not as the scan found it, so this fix does not apply any more. Run zeroframe scan again.");
+        }
+    }
+
+    /// <summary>
+    /// Prints a line of the engine's log. A line can hold an error that names a profile or a program of the PC, which stays on
+    /// its line (<see cref="NvidiaAudit.Printable"/>).
+    /// </summary>
+    private static void PrintEngineLine(string line) => Console.WriteLine(NvidiaAudit.Printable(line));
+
+    /// <summary>Keeps each step that skips a tweak, on the applying thread, so the steps are known when Apply returns.</summary>
+    private sealed class Skips : IProgress<ApplyStep>
+    {
+        public List<TweakStep> Steps { get; } = [];
+
+        public void Report(ApplyStep value)
+        {
+            if (value is TweakStep { Status: TweakStepStatus.Skipped } step)
+                Steps.Add(step);
+        }
     }
 
     private static int Select(CommandLine line, Session session)
@@ -1123,7 +1431,7 @@ internal static class Commands
         foreach (var batch in batches)
         {
             Console.WriteLine($"Batch {batch.Id}");
-            var result = engine.Revert(batch, revertOptions, Console.WriteLine);
+            var result = engine.Revert(batch, revertOptions, PrintEngineLine);
             restored += result.Restored;
             errors.AddRange(result.Errors.Select(hold.ExplainUndo));
             kept.AddRange(result.Kept);
@@ -1145,7 +1453,7 @@ internal static class Commands
         foreach (var change in otherAccounts)
             Console.WriteLine($"  Left: {change}");
         foreach (var error in errors)
-            Console.WriteLine($"  Failed: {error}");
+            Console.WriteLine($"  Failed: {NvidiaAudit.Printable(error)}");
         PrintUnreadable(unreadable);
         if (errors.Count > 0)
             Console.WriteLine("Run the same command again to retry the failed ones.");
@@ -1175,17 +1483,69 @@ internal static class Commands
     {
         line.Allow("yes");
         line.ExpectPositional(1, "export-profile <file>");
-        var path = Path.GetFullPath(line.Positional[0]);
-        if (File.Exists(path) && !line.Has("yes"))
-            throw new UsageException($"{path} already exists. Pass --yes to overwrite it.");
+        var path = NewFile(line.Positional[0], line);
         // Without admin, LoadSelection falls back to the default selection, which isn't what the user wants to carry over.
         session.RequireAdmin();
         var (selection, _) = session.LoadSelection();
         // The notes say what the file leaves out: what this version has no tweak for, such as an earlier version's pick of Edge.
         Resolve(session.Catalog, selection);
-        File.WriteAllText(path, JsonSerializer.Serialize(SelectionEditor.Clean(selection, session.Catalog), ZeroframeJson.Options));
+        SaveFile(path, JsonSerializer.SerializeToUtf8Bytes(SelectionEditor.Clean(selection, session.Catalog), ZeroframeJson.Options), overwrite: line.Has("yes"));
         Console.WriteLine($"Saved {path}. On another PC: zeroframe apply --profile {CommandLine.Quote(path)}");
         return 0;
+    }
+
+    /// <summary>The full path of a file that a command saves. An existing file is refused, unless --yes lets the command replace it.</summary>
+    private static string NewFile(string file, CommandLine line)
+    {
+        var path = Path.GetFullPath(file);
+        if (File.Exists(path) && !line.Has("yes"))
+            throw Exists(path);
+        return path;
+    }
+
+    private static UsageException Exists(string path) => new($"{path} already exists. Pass --yes to overwrite it.");
+
+    /// <summary>
+    /// Saves <paramref name="content"/> as <paramref name="path"/>. It writes a new file with a short random name of its own in
+    /// the same folder, .zeroframe-&lt;8 hexadecimal digits&gt;.tmp: a name made from the path's name could pass the 255
+    /// characters that a name can have. Then it puts that file at the path, so a write that fails leaves an existing file as
+    /// it was. A file at the path is replaced with File.Replace, which gives the new file the old file's access control list
+    /// and attributes; a link at the path is replaced as a name, not the file that it points to. When the write or the
+    /// replacement fails, it deletes the new file. A process that ends before that leaves the new file: the verify scripts
+    /// remove it by its name (Remove-VerifyFolder in .agents/skills/verify/scripts/JobLauncher.ps1).
+    /// </summary>
+    /// <param name="overwrite">
+    /// The command may replace an existing file. Without it, a file that came after the check of <see cref="NewFile"/> stays,
+    /// and the save gets the refusal of that check.
+    /// </param>
+    private static void SaveFile(string path, byte[] content, bool overwrite)
+    {
+        var temporary = Path.Combine(Path.GetDirectoryName(path)!, $".zeroframe-{RandomNumberGenerator.GetHexString(8, lowercase: true)}.tmp");
+        // CreateNew, before the cleanup starts: the cleanup deletes only a file that this save made.
+        var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (file)
+                file.Write(content);
+            var existing = new FileInfo(path);
+            if (!overwrite || !existing.Exists)
+                File.Move(temporary, path, overwrite: false);
+            else if (existing.LinkTarget is null)
+                // When the new file cannot get the old file's list or attributes, the save fails.
+                File.Replace(temporary, path, destinationBackupFileName: null);
+            else
+                File.Move(temporary, path, overwrite: true);
+        }
+        catch (IOException) when (!overwrite && File.Exists(path))
+        {
+            File.Delete(temporary);
+            throw Exists(path);
+        }
+        catch
+        {
+            File.Delete(temporary);
+            throw;
+        }
     }
 
     /// <summary>

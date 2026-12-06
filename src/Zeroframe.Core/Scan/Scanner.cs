@@ -15,7 +15,12 @@ namespace Zeroframe.Core.Scan;
 /// The findings of <see cref="Severity.VanguardRisk"/> are game policy: what stops a game's anti-cheat stays in core
 /// with Guardrails' game policy, never in a game module.
 /// </summary>
-public sealed class Scanner(PlatformContext platform, IScanSources sources)
+/// <param name="appliedAsPrinted">
+/// The caller prints each finding with its fix and applies the fixes of this scan alone, as <c>zeroframe scan</c> does. Only
+/// such a scan gives the fixes that write the driver profile of a game: setup's short list can hide a fix, and the app gives
+/// the steps by hand.
+/// </param>
+public sealed class Scanner(PlatformContext platform, IScanSources sources, bool appliedAsPrinted = false)
 {
     /// <summary>Starts the id of every fix tweak, which no selection ever includes.</summary>
     public const string FixPrefix = "scan.";
@@ -76,6 +81,12 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources)
     private static readonly Source CoreIsolationDoc = new("Microsoft: Device protection in Windows Security", "https://support.microsoft.com/en-us/windows/device-protection-in-windows-security-afa11526-de57-b1c5-599f-3a4c6a61c5e2");
     private static readonly Source RefreshDoc = new("Microsoft: Change the refresh rate on your monitor in Windows", "https://support.microsoft.com/en-us/windows/change-your-screen-refresh-rate-c8ea729e-0678-015c-c415-f806f04aae5a");
 
+    // Shader Cache (PS_SHADERDISKCACHE) and its two values, as Zeroframe's list of NVIDIA settings has them.
+    private static readonly NvidiaSetting ShaderCache = NvidiaSettings.Find("PS_SHADERDISKCACHE")!;
+    private static readonly NvidiaValue CacheOn = ShaderCache.Values.Single(v => v.Name == "ON");
+    private static readonly NvidiaValue CacheOff = ShaderCache.Values.Single(v => v.Name == "OFF");
+    private const string CacheLimit = "a limit that is large enough for the games that you play and not larger than your free disk space";
+
     private sealed record Rule(string Name, bool NeedsAdmin, Func<IEnumerable<ScanFinding>> Check);
 
     private IReadOnlyList<BootElement>? _boot;
@@ -133,6 +144,7 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources)
         new("Drivers Vanguard rejects", false, VanguardDrivers),
         new("Vulnerable drivers", false, VulnerableDrivers),
         new("Refresh rate", false, RefreshRate),
+        new("NVIDIA driver profiles", false, NvidiaProfiles),
         new("Boot timer options", true, BootTimers),
         new("Boot signing options", true, BootSigning),
         new("TPM", true, Tpm),
@@ -579,6 +591,132 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources)
             Fix("refresh-below-max", "Every monitor at its top refresh rate", reboot: false, new DisplayRefreshOp { RequiresClosed = [.. GameModules.Processes] })
                 with { Scope = TweakScope.User, Description = "Sets the top rate on offer" },
             null, [RefreshDoc]);
+    }
+
+    /// <summary>
+    /// The driver profiles that the supported games use and that hold a shader cache value that NVIDIA's text ties to stutter
+    /// (<see cref="NvidiaAudit.Problems"/>): one finding for each profile, with all its problems. Only a scan that its caller
+    /// applies as printed has a fix, for Shader Cache Off alone (<see cref="CacheFix"/>); the other problems get steps.
+    /// </summary>
+    private IEnumerable<ScanFinding> NvidiaProfiles()
+    {
+        if (!platform.Nvidia.IsAvailable())
+            yield break;
+        foreach (var profile in NvidiaAudit.Problems(NvidiaAudit.Read(platform.Nvidia, customized: false)))
+        {
+            var (fix, noFix) = appliedAsPrinted ? CacheFix(profile) : default;
+            // The fix sets Shader Cache back to On; the steps for a size limit stay.
+            List<string> steps = [.. profile.Problems.Where(v => fix is null || v.Fault != NvidiaCacheFault.Off).Select(v => CacheStep(profile, v))];
+            IEnumerable<string?> explanation = [.. profile.Problems.Select(v => v.Why).Distinct(), profile.Statement, noFix];
+            yield return new ScanFinding(
+                profile.FindingId, CacheTitle(profile), Severity.Harmful,
+                $"{CacheProfile(profile)}: {string.Join(", ", profile.Problems.Select(v => $"{v.Setting} = {v.ValueText}"))}",
+                string.Join(", ", profile.Problems.Select(CacheExpected)),
+                string.Join(" ", explanation.OfType<string>()),
+                fix,
+                steps.Count == 0 ? null : string.Join("\n", steps),
+                [NvidiaAudit.ControlPanelHelp]);
+        }
+    }
+
+    /// <summary>
+    /// The fix for Shader Cache Off in the profile of one game: On, the driver default. Only for a profile that the driver
+    /// certifies for that game alone (<see cref="INvidiaProfiles.ReadApp"/>) and that holds the user value Off itself while
+    /// the driver default is On; the operation holds that profile and that value, so it changes nothing that the scan did not
+    /// see. No fix for every other profile. When the read that certifies the profile fails, there is no fix either, and
+    /// <c>NoFix</c> is the sentence of the explanation that says why: the findings of the snapshot and their steps stay.
+    /// </summary>
+    private (Tweak? Fix, string? NoFix) CacheFix(NvidiaCacheProfile profile)
+    {
+        var on = new NvidiaTypedValue.Dword(CacheOn.Value);
+        if (profile is not { Role: NvidiaProfileRole.Game, Games: [var game] }
+            || !profile.Problems.Any(v => v.Fault == NvidiaCacheFault.Off && v.Default == on))
+            return default;
+        NvidiaAppSetting certified;
+        try
+        {
+            certified = platform.Nvidia.ReadApp(game.Program, ShaderCache.Id);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // Any failure, as Run treats a rule: the profile is shared with another program or another check of the driver
+            // failed (NvidiaProfileRefusedException), the driver asks for admin rights (UnauthorizedAccessException), or the
+            // driver did not answer this second read. The reason can name a profile of the driver, so a control character in
+            // it shows as its code.
+            var reason = NvidiaAudit.Printable(error.Message);
+            return (null, $"Zeroframe could not check the profile for an automatic fix: {(reason.EndsWith('.') ? reason : reason + ".")}");
+        }
+        if (certified.Target.Profile != profile.Profile || certified.UserValue != CacheOff.Value)
+            return default;
+        var op = new NvidiaSettingOp
+        {
+            App = game.Program, Setting = ShaderCache.Name, Value = CacheOn.Name,
+            Replaces = new NvidiaReplacedValue(certified.Target, CacheOff.Name),
+        };
+        var fix = Fix(profile.FindingId, $"Shader Cache back to On for {game.Name}", reboot: false, op)
+            with { Description = "Sets Shader Cache to On, the NVIDIA default" };
+        return (fix, null);
+    }
+
+    private static string CacheTitle(NvidiaCacheProfile profile)
+    {
+        var what = profile.Problems.Any(v => v.Fault == NvidiaCacheFault.Off) ? "NVIDIA shader cache off"
+            : profile.Problems.Any(v => v.Fault == NvidiaCacheFault.NoSize) ? "NVIDIA shader cache size 0"
+            : "NVIDIA shader cache limit below the default";
+        return profile.Role switch
+        {
+            NvidiaProfileRole.Global => what + " in the global profile",
+            NvidiaProfileRole.Base => what + " in the base profile",
+            _ => $"{what} for {string.Join(", ", profile.Games.Select(g => g.Name))}",
+        };
+    }
+
+    /// <summary>
+    /// The profile as the checklist names it, e.g. Profile "Valorant" of VALORANT. The name comes from the driver, so a control
+    /// character in it shows as its code (<see cref="NvidiaAudit.Printable"/>).
+    /// </summary>
+    private static string CacheProfile(NvidiaCacheProfile profile)
+    {
+        var name = NvidiaAudit.Printable(profile.Profile);
+        return profile.Role switch
+        {
+            NvidiaProfileRole.Global => $"Global profile \"{name}\"",
+            NvidiaProfileRole.Base => $"Base profile \"{name}\" under the global preset",
+            _ => $"Profile \"{name}\" of {string.Join(", ", profile.Games.Select(g => g.Name))}",
+        };
+    }
+
+    /// <summary>
+    /// The smallest value that passes the check: Shader Cache On for Off; for a size of 0 or a size below the default, at
+    /// least the driver default when the default is positive, because a size above 0 but below it is a problem too, and
+    /// otherwise a size limit above 0. A default of 0 is no size to expect, because a size of 0 is the problem.
+    /// </summary>
+    private static string CacheExpected(NvidiaCacheValue value) => value switch
+    {
+        { Fault: NvidiaCacheFault.Off } => $"{value.Setting} = {CacheOn.Label}",
+        { Default: NvidiaTypedValue.Dword { Value: > 0 } } => $"{value.Setting} of at least {value.DefaultText} (the driver default)",
+        _ => $"{value.Setting} above 0",
+    };
+
+    /// <summary>The steps by hand for one problem, on one line. They change only the value of that problem.</summary>
+    private static string CacheStep(NvidiaCacheProfile profile, NvidiaCacheValue value)
+    {
+        var found = $"{value.Setting} = {value.ValueText} in the profile \"{NvidiaAudit.Printable(profile.Profile)}\": ";
+        // As the steps of the checklist row: the NVIDIA Control Panel sets the size limit (Shader Cache Size) of the selected
+        // global profile and of a program profile. NVIDIA Profile Inspector sets Shader Cache, the size limit of the base
+        // profile under a preset, and the size limit of a game when the Control Panel does not show it: the Control Panel help
+        // says that the features that appear depend on the graphics card and the application.
+        if (value.Fault == NvidiaCacheFault.Off)
+            return found + $"in NVIDIA Profile Inspector, open that profile and set {value.Setting} to {CacheOn.Label}.";
+        var games = string.Join(" or ", profile.Games.Select(g => g.Name));
+        return found + profile.Role switch
+        {
+            NvidiaProfileRole.Global => $"in the NVIDIA Control Panel, open Manage 3D settings > Global Settings and set Shader Cache Size to {CacheLimit}.",
+            NvidiaProfileRole.Base => $"in NVIDIA Profile Inspector, open that profile and set {value.Setting} to {CacheLimit}.",
+            _ => $"in the NVIDIA Control Panel, open Manage 3D settings > Program Settings, select {games}, and set Shader Cache Size to "
+                + $"{CacheLimit}. If the Control Panel does not show Shader Cache Size for {games}, open that profile in NVIDIA Profile "
+                + $"Inspector and set {value.Setting} to that limit.",
+        };
     }
 
     private IEnumerable<(DriverInfo Driver, KnownDriver Known)> Known(DriverProblem problem) =>

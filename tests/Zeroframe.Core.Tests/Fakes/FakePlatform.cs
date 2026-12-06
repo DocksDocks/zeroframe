@@ -7,6 +7,7 @@ using Zeroframe.Core.Engine.Handlers;
 using Zeroframe.Core.Games.Valorant;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
+using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Core.Tests.Fakes;
 
@@ -1011,7 +1012,10 @@ internal sealed class FakeProcesses : IProcesses
 {
     public HashSet<string> Running { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-    public bool IsRunning(string name) => Running.Contains(name);
+    /// <summary>Thrown instead of an answer, as when Windows cannot list the running programs.</summary>
+    public Exception? Failure { get; set; }
+
+    public bool IsRunning(string name) => Failure is { } failure ? throw failure : Running.Contains(name);
 }
 
 /// <summary>The user's Explorer, which comes back at once unless told otherwise.</summary>
@@ -1032,7 +1036,10 @@ internal sealed class FakeShell : IShell
     }
 }
 
-/// <summary>Profiles hold NVIDIA's shipped values and user values; a program profile inherits what it lacks from the global one.</summary>
+/// <summary>
+/// Profiles hold NVIDIA's shipped values and user values. A program takes what its profile lacks from the selected global
+/// profile, then from the base profile, as <see cref="NvidiaAudit.EffectiveValue"/> reads a snapshot.
+/// </summary>
 internal sealed class FakeNvidia : INvidiaProfiles
 {
     internal sealed class FakeProfile(string name, bool predefined = false)
@@ -1041,46 +1048,101 @@ internal sealed class FakeNvidia : INvidiaProfiles
         public bool Predefined { get; } = predefined;
         public bool ApplicationPredefined { get; set; }
         public HashSet<string> PredefinedApplications { get; } = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Each program of <see cref="Apps"/> has a condition, which a snapshot shows as a find file.</summary>
         public bool Qualified { get; set; }
         public bool IsSelectedGlobal { get; set; }
+        /// <summary>Programs that the profile lists by their name alone.</summary>
         public HashSet<string> Apps { get; } = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Programs with each field, listed after <see cref="Apps"/>; a name can occur more than once.</summary>
+        public List<NvidiaProgram> Programs { get; } = [];
         public Dictionary<uint, uint> Shipped { get; } = [];
         public Dictionary<uint, uint> User { get; } = [];
+        /// <summary>NVIDIA's values of the other setting types. DWORD values go in <see cref="Shipped"/>.</summary>
+        public Dictionary<uint, NvidiaTypedValue> ShippedTyped { get; } = [];
+        /// <summary>User values of the other setting types. DWORD values go in <see cref="User"/>.</summary>
+        public Dictionary<uint, NvidiaTypedValue> UserTyped { get; } = [];
+
+        /// <summary>The programs as the driver lists them: <see cref="Apps"/>, then <see cref="Programs"/>.</summary>
+        public IReadOnlyList<NvidiaProgram> Listed() =>
+        [
+            .. Apps.Select(app => new NvidiaProgram(app, Predefined: ApplicationPredefined || PredefinedApplications.Contains(app),
+                FindFile: Qualified ? "condition.dat" : "")),
+            .. Programs,
+        ];
+
+        /// <summary>How many settings the driver counts for the profile (<see cref="NvidiaProfile.Settings"/>), without their values.</summary>
+        public int SettingCount() => SettingIds().Count();
+
+        /// <summary>The settings as the driver lists them, in ID order.</summary>
+        public IReadOnlyList<NvidiaStoredSetting> Stored() =>
+        [
+            .. SettingIds().Order().Select(id =>
+            {
+                var user = Value(User, UserTyped, id);
+                var shipped = Value(Shipped, ShippedTyped, id);
+                return new NvidiaStoredSetting(id, NvidiaSettings.All.FirstOrDefault(s => s.Id == id)?.Label ?? "", (user ?? shipped)!,
+                    UserValue: user is not null, shipped);
+            }),
+        ];
+
+        /// <summary>The ID of each setting that the profile stores, NVIDIA's or the user's, once.</summary>
+        private IEnumerable<uint> SettingIds() => Shipped.Keys.Concat(User.Keys).Concat(ShippedTyped.Keys).Concat(UserTyped.Keys).Distinct();
+
+        // UpdateApp writes and removes DWORD values in User, so a DWORD value goes in Shipped or User, and the typed
+        // dictionaries hold the other types.
+        private static NvidiaTypedValue? Value(Dictionary<uint, uint> dwords, Dictionary<uint, NvidiaTypedValue> others, uint id)
+        {
+            var dword = dwords.TryGetValue(id, out var number);
+            if (others.TryGetValue(id, out var other))
+                return dword || other is NvidiaTypedValue.Dword
+                    ? throw new InvalidOperationException($"Give the DWORD value of setting 0x{id:X8} in Shipped or User only.")
+                    : other;
+            return dword ? new NvidiaTypedValue.Dword(number) : null;
+        }
     }
 
     public bool Available { get; set; } = true;
+
+    /// <summary>The version that a snapshot gives; null for a driver that does not give it.</summary>
+    public string? DriverVersion { get; set; } = "610.88";
+
+    /// <summary>
+    /// The default of the driver for each setting that it knows, at the defaults of NVIDIA's header: Zeroframe's list and Max Frame
+    /// Rate (FRL_FPS), as driver 610.88 gives them. That driver does not know SILK Smoothness.
+    /// </summary>
+    public Dictionary<uint, NvidiaTypedValue> Defaults { get; } =
+        NvidiaSettings.All.Select(s => (s.Id, s.Default)).Append((Id: 0x10835002u, Default: 0u))
+            .ToDictionary(s => s.Id, NvidiaTypedValue (s) => new NvidiaTypedValue.Dword(s.Default));
 
     public List<FakeProfile> Profiles { get; } = [new("Base Profile", predefined: true)];
 
     public FakeProfile Global => Profiles[0];
 
+    /// <summary>
+    /// Runs when a writing session (<see cref="UpdateApp"/>) starts, before it reads the profile: another tool that saves
+    /// after an earlier read, such as Capture's.
+    /// </summary>
+    public Action? SessionOpening { get; set; }
+
+    /// <summary>Runs in a writing session after its check and the caller's step, right before it writes.</summary>
+    public Action? Writing { get; set; }
+
+    /// <summary>Runs when <see cref="ReadApp"/> starts, with the program: a test throws from it to make the read fail.</summary>
+    public Action<string>? ReadingApp { get; set; }
+
     public bool IsAvailable() => Available;
-
-    public NvidiaProfile? Find(string? app) =>
-        (app is null ? Global : Profiles.FirstOrDefault(p => p.Apps.Contains(app))) is { } p
-            ? new NvidiaProfile(p.Name, p.Predefined, p.Shipped.Keys.Union(p.User.Keys).Count(), p.Apps.Count)
-            : null;
-
-    public NvidiaSettingValue? Get(string profile, uint setting)
-    {
-        var p = Require(profile);
-        if (Stored(p, setting) is { } own)
-            return own;
-        if (p != Global && Stored(Global, setting) is { } inherited)
-            return inherited with { Source = NvidiaSettingSource.Global };
-        return null;
-    }
 
     public NvidiaAppSetting ReadApp(string app, uint setting)
     {
-        var (p, target) = Dedicated(app);
-        return new(target, Get(p.Name, setting));
+        ReadingApp?.Invoke(app);
+        return new(Dedicated(app).Target, Effective(app, setting));
     }
 
     public void UpdateApp(string app, uint setting, NvidiaAppTarget target, uint? expected, uint? value, bool restoring, Action beforeWrite)
     {
+        SessionOpening?.Invoke();
         var (p, current) = Dedicated(app);
-        if (!NvidiaAppSafety.NeedsWrite(app, new(current, Get(p.Name, setting)), target, expected, value, restoring))
+        if (!NvidiaAppSafety.NeedsWrite(app, new(current, Effective(app, setting)), target, expected, value, restoring))
             return;
         try
         {
@@ -1090,18 +1152,44 @@ internal sealed class FakeNvidia : INvidiaProfiles
         {
             throw new NvidiaProfileRefusedException(error.Message);
         }
+        Writing?.Invoke();
         if (value is { } number)
             p.User[setting] = number;
         else
             p.User.Remove(setting);
     }
 
+    /// <summary>How many snapshots the fake gave: each is one read of the whole settings database.</summary>
+    public int Snapshots { get; private set; }
+
+    public NvidiaSnapshot Snapshot(IReadOnlyCollection<string> programs, IReadOnlyCollection<uint> settings, bool customized)
+    {
+        Snapshots++;
+        if (!Available)
+            throw new InvalidOperationException("No NVIDIA driver.");
+        var read = Profiles.ToDictionary(p => p, p => new NvidiaSnapshotProfile(p.Name, p.Predefined, p.Listed(), p.Stored()));
+        var baseProfile = read[Global];
+        var global = Profiles.FirstOrDefault(p => p.IsSelectedGlobal) is { } preset ? read[preset] : baseProfile;
+        var lookups = programs.Select(program =>
+        {
+            var found = Profiles.SelectMany(p => read[p].Programs.Where(entry => NvidiaProfileRead.Binds(entry, program))
+                .Select(entry => (Profile: p, Binding: new NvidiaBinding(p.Name, entry)))).ToList();
+            // As Dedicated: the driver's lookup of the bare name gives the one profile that lists the file name.
+            var listing = found.Select(f => f.Profile).Distinct().ToList();
+            return NvidiaProfileRead.Lookup(program, [.. found.Select(f => f.Binding)],
+                binding => read[found.First(f => ReferenceEquals(f.Binding, binding)).Profile],
+                () => listing is [var only] ? read[only] : null);
+        }).ToList();
+        var defaults = settings.Distinct().Where(Defaults.ContainsKey).ToDictionary(id => id, id => Defaults[id]);
+        IReadOnlyList<NvidiaSnapshotProfile> changed = customized ? [.. Profiles.Select(p => read[p]).Where(NvidiaProfileRead.IsCustomized)] : [];
+        return new NvidiaSnapshot(DriverVersion, baseProfile, global, lookups, defaults, changed);
+    }
+
     private (FakeProfile Profile, NvidiaAppTarget Target) Dedicated(string app)
     {
         if (!Available)
             throw NvidiaAppSafety.Refuse(app, "no NVIDIA driver");
-        var options = Profiles.Where(p => p.Apps.Any(a =>
-            string.Equals(Path.GetFileName(a), app, StringComparison.OrdinalIgnoreCase))).ToArray();
+        var options = Profiles.Where(p => p.Listed().Any(entry => NvidiaProfileRead.Binds(entry, app))).ToArray();
         if (options.Length == 0)
             throw NvidiaAppSafety.Refuse(app, "no dedicated existing profile was found");
         if (options.Length != 1)
@@ -1109,28 +1197,28 @@ internal sealed class FakeNvidia : INvidiaProfiles
         var p = options[0];
         if (p == Global || p.IsSelectedGlobal)
             throw NvidiaAppSafety.Refuse(app, "the executable is bound to a global profile");
-        if (!p.Apps.Contains(app) || Profiles.Count(x => x.Name.Equals(p.Name, StringComparison.OrdinalIgnoreCase)) != 1)
+        var listed = p.Listed();
+        if (!listed.Any(entry => entry.Name.Equals(app, StringComparison.OrdinalIgnoreCase))
+            || Profiles.Count(x => x.Name.Equals(p.Name, StringComparison.OrdinalIgnoreCase)) != 1)
             throw NvidiaAppSafety.Refuse(app, "the executable binding is not an unqualified, dedicated program");
 
-        var profile = new NvidiaProfile(p.Name, p.Predefined, p.Shipped.Keys.Union(p.User.Keys).Count(), p.Apps.Count);
-        var bindings = p.Apps.Select(name => new NvidiaAppSafety.Binding(name,
-            !p.Qualified && name.Equals(Path.GetFileName(name), StringComparison.Ordinal),
-            p.ApplicationPredefined || p.PredefinedApplications.Contains(name))).ToArray();
-        var others = Profiles.Where(x => x != p).SelectMany(x => x.Apps)
-            .Select(name => Path.GetFileName(name)!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var profile = new NvidiaProfile(p.Name, p.Predefined, p.SettingCount(), listed.Count);
+        var bindings = listed.Select(entry => new NvidiaAppSafety.Binding(entry.Name,
+            entry.Simple && entry.Name.Equals(Path.GetFileName(entry.Name), StringComparison.Ordinal), entry.Predefined)).ToArray();
+        var others = Profiles.Where(x => x != p).SelectMany(x => x.Listed())
+            .Select(entry => Path.GetFileName(entry.Name)!).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return (p, NvidiaAppSafety.Certify(app, profile, bindings, others));
     }
 
     public IEnumerable<string> Dump() => Profiles.SelectMany(p =>
         p.Shipped.Select(s => $"nvidia {p.Name} shipped {s.Key:X8} = {s.Value}")
             .Concat(p.User.Select(s => $"nvidia {p.Name} user {s.Key:X8} = {s.Value}"))
-            .Append($"nvidia profile {p.Name} apps={string.Join(",", p.Apps.Order(StringComparer.OrdinalIgnoreCase))}"));
+            .Concat(p.ShippedTyped.Select(s => $"nvidia {p.Name} shipped {s.Key:X8} = {s.Value}"))
+            .Concat(p.UserTyped.Select(s => $"nvidia {p.Name} user {s.Key:X8} = {s.Value}"))
+            .Append($"nvidia profile {p.Name} apps={string.Join(",", p.Apps.Order(StringComparer.OrdinalIgnoreCase))}")
+            .Concat(p.Programs.Select(program => $"nvidia profile {p.Name} program {program}")));
 
-    private static NvidiaSettingValue? Stored(FakeProfile p, uint setting) =>
-        p.User.TryGetValue(setting, out var user) ? new(user, NvidiaSettingSource.Profile, UserValue: true)
-        : p.Shipped.TryGetValue(setting, out var shipped) ? new(shipped, NvidiaSettingSource.Profile, UserValue: false)
-        : null;
-
-    private FakeProfile Require(string profile) =>
-        Profiles.Find(p => p.Name == profile) ?? throw new InvalidOperationException($"No NVIDIA profile {profile}.");
+    /// <summary>The value that the driver applies to the program, as the audit reads it from a snapshot.</summary>
+    private NvidiaSettingValue? Effective(string app, uint setting) =>
+        NvidiaAudit.EffectiveValue(Snapshot([app], [setting], customized: false), app, setting);
 }

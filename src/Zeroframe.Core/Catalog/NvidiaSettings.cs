@@ -1,5 +1,6 @@
 using System.Globalization;
 using Zeroframe.Core.Model;
+using Zeroframe.Core.Platform;
 
 namespace Zeroframe.Core.Catalog;
 
@@ -78,6 +79,13 @@ public static class NvidiaSettings
             new("DEFAULT", 0x4000, "16 GB"),
             new("MAX", 0xFFFFFFFF, "Unlimited"),
         ]),
+        // NvidiaAudit finds a user value of Off, and the fix of zeroframe scan sets it back to On in the profile of one game
+        // (NvidiaSettingOp.Replaces). No catalog tweak sets it.
+        new("PS_SHADERDISKCACHE", 0x00198FFF, "Shader Cache", Default: 1,
+        [
+            new("OFF", 0, "Off"),
+            new("ON", 1, "On"),
+        ]),
     ];
 
     public static NvidiaSetting? Find(string name) => All.FirstOrDefault(s => s.Name.Equals(name, StringComparison.Ordinal));
@@ -88,6 +96,20 @@ public static class NvidiaSettings
         : setting.Parse(op.Value) is null ? $"{op.Value} isn't a value of NVIDIA setting {op.Setting}."
         : op.AlsoDone.FirstOrDefault(v => setting.Parse(v) is null) is { } other ? $"{other} isn't a value of NVIDIA setting {op.Setting}."
         : op.App is not null && !IsExeName(op.App) ? $"{op.App}: NVIDIA program profiles are matched by an .exe file name."
+        : op.Replaces is { } replaced ? ReplacedProblem(op, setting, replaced)
+        : null;
+
+    /// <summary>
+    /// Why the value that a scanner fix replaces is not one that a scan can see: a user value of the setting, other than the
+    /// value that the fix sets, in a program profile with the identity that the driver certifies.
+    /// </summary>
+    private static string? ReplacedProblem(NvidiaSettingOp op, NvidiaSetting setting, NvidiaReplacedValue replaced) =>
+        op.App is null ? $"NVIDIA setting {op.Setting}: only a value in a program profile can be replaced."
+        : setting.Parse(replaced.Value) is not { } value ? $"{replaced.Value} is not a value of NVIDIA setting {op.Setting}."
+        : value == setting.Parse(op.Value) ? $"NVIDIA setting {op.Setting}: the operation replaces {replaced.Value} with the same value."
+        : replaced.Target is not { Version: NvidiaAppSafety.BindingIdentityVersion }
+            || string.IsNullOrWhiteSpace(replaced.Target.Profile) || string.IsNullOrWhiteSpace(replaced.Target.Bindings)
+            ? $"{op.App}: the NVIDIA profile in which a value is replaced has no verified identity."
         : null;
 
     public static (NvidiaSetting Setting, uint Value) Resolve(NvidiaSettingOp op)

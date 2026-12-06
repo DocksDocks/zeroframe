@@ -61,6 +61,31 @@ public interface IRecordingHandler
     RestoreOutcome Restore(Operation op, JsonNode? snapshot, RestoreCheckpoint checkpoint);
 }
 
+/// <summary>
+/// A recording handler that journals an operation inside its own writing session when the operation asks for it, because its
+/// change is correct only while the PC is as a scan saw it (<see cref="NvidiaSettingOp.Replaces"/>). For such an operation the
+/// engine saves no entry before Apply. Apply calls the journal step in the session that writes: after the session found the
+/// PC as Capture recorded it, and before the write. A refusal before that step, or a save in it that fails, leaves no entry;
+/// a failure after it keeps the entry, as for every other change. Every other operation is journaled before its Apply, as for
+/// any recording handler.
+/// </summary>
+public interface IJournalsInWritingSession : IRecordingHandler
+{
+    /// <summary>The operation asks for its entry inside the writing session of its Apply.</summary>
+    bool JournalsInSession(Operation op);
+
+    /// <summary>
+    /// Makes the change as <see cref="IRecordingHandler.Apply"/> does, and calls <paramref name="journal"/> one time in the
+    /// session that writes, after the checks of that session and before its write. It changes nothing without that call: an
+    /// Apply that returns without it made no change.
+    /// </summary>
+    /// <param name="journal">
+    /// Saves the entry of the operation with Capture's snapshot; the entry joins the rollback only once it is saved. When it
+    /// throws, nothing is written.
+    /// </param>
+    AppliedChange Apply(Operation op, JsonNode? captured, Action journal);
+}
+
 /// <summary>Lets a recording handler durably replace its current entry's snapshot before changing the PC.</summary>
 public readonly struct RestoreCheckpoint
 {

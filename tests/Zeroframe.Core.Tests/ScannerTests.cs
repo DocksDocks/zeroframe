@@ -43,8 +43,9 @@ public sealed class ScannerTests : IDisposable
         return fake;
     }
 
-    private static ScanResult Scan(FakePlatform fake, FakeScanSources? sources = null, bool elevated = true) =>
-        new Scanner(fake.Context with { IsElevated = elevated }, sources ?? new FakeScanSources()).Run();
+    /// <param name="appliedAsPrinted">As zeroframe scan, which prints each fix and applies the fixes of that scan.</param>
+    private static ScanResult Scan(FakePlatform fake, FakeScanSources? sources = null, bool elevated = true, bool appliedAsPrinted = false) =>
+        new Scanner(fake.Context with { IsElevated = elevated }, sources ?? new FakeScanSources(), appliedAsPrinted).Run();
 
     private static string[] Ids(ScanResult result) => result.Findings.Select(f => f.Id).Order(StringComparer.Ordinal).ToArray();
 
@@ -620,5 +621,352 @@ public sealed class ScannerTests : IDisposable
                 "Boot signing options: Could not open the boot configuration.",
             },
             result.Skipped);
+    }
+
+    // NvApiDriverSettings.h: Shader Cache (PS_SHADERDISKCACHE) OFF 0, ON 1, and its size limit (PS_SHADERDISKCACHE_MAX_SIZE) in MB.
+    private const uint ShaderCache = 0x00198FFF;
+    private const uint CacheOff = 0;
+    private const uint CacheOn = 1;
+    private const uint CacheSize = 0x00AC8497;
+    private const string ValorantExe = "VALORANT-Win64-Shipping.exe";
+    private const string RainbowSixExe = "RainbowSix.exe";
+    private const string LeagueExe = "League of Legends.exe";
+
+    /// <summary>VALORANT's profile as driver 610.88 ships it: NVIDIA's profile lists the game and its stub.</summary>
+    private static FakeNvidia.FakeProfile AddValorant(FakePlatform fake)
+    {
+        var profile = new FakeNvidia.FakeProfile("Valorant", predefined: true) { Apps = { ValorantExe, "VALORANT.exe" } };
+        profile.PredefinedApplications.UnionWith(profile.Apps);
+        fake.Nvidia.Profiles.Add(profile);
+        return profile;
+    }
+
+    /// <summary>A profile that someone made for these programs.</summary>
+    private static FakeNvidia.FakeProfile AddProfile(FakePlatform fake, string name, params string[] programs)
+    {
+        var profile = new FakeNvidia.FakeProfile(name);
+        profile.Apps.UnionWith(programs);
+        fake.Nvidia.Profiles.Add(profile);
+        return profile;
+    }
+
+    [Fact]
+    public void Nvidia_cache_off_in_a_game_profile_is_fixed_and_undone()
+    {
+        var fake = Clean();
+        var valorant = AddValorant(fake);
+        valorant.User[ShaderCache] = CacheOff;
+        // A size limit above the driver default is no problem.
+        valorant.User[CacheSize] = 0x8000;
+        var before = fake.Dump();
+
+        var finding = Assert.Single(Scan(fake, appliedAsPrinted: true).Findings);
+
+        Assert.Equal(("nvidia-shader-cache-valorant", Severity.Harmful), (finding.Id, finding.Severity));
+        Assert.Contains("Shader Cache = Off", finding.Current);
+        Assert.Contains(NvidiaAudit.PerGameStatement, finding.Explanation);
+        var fix = finding.Fix;
+        Assert.NotNull(fix);
+        Assert.Equal(Scanner.FixPrefix + finding.Id, fix.Id);
+        // NVIDIA's default, only in the profile that the driver certified for the game, and only while it holds the Off that the scan saw.
+        var op = Assert.IsType<NvidiaSettingOp>(Assert.Single(fix.Operations));
+        Assert.Equal((ValorantExe, "PS_SHADERDISKCACHE", "ON"), (op.App, op.Setting, op.Value));
+        Assert.Equal(new NvidiaReplacedValue(fake.Nvidia.ReadApp(ValorantExe, ShaderCache).Target, "OFF"), op.Replaces);
+
+        var engine = new TweakEngine(fake.Context, _journal);
+        var applied = engine.Apply([fix], new ApplyOptions());
+        Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
+        // Only Shader Cache changed: the size limit stays.
+        Assert.Equal(new[] { $"nvidia Valorant user {ShaderCache:X8} = {CacheOn}" },
+            fake.Dump().Split(Environment.NewLine).Except(before.Split(Environment.NewLine)));
+        Assert.Empty(Scan(fake, appliedAsPrinted: true).Findings);
+
+        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Equal(before, fake.Dump());
+        Assert.Equal(new[] { "nvidia-shader-cache-valorant" }, Ids(Scan(fake, appliedAsPrinted: true)));
+    }
+
+    [Fact]
+    public void Each_game_gets_its_own_Nvidia_cache_fix()
+    {
+        var fake = Clean();
+        var valorant = AddValorant(fake);
+        var siege = AddProfile(fake, "Rainbow Six Siege", RainbowSixExe);
+        var league = AddProfile(fake, "League of Legends", LeagueExe);
+        foreach (var profile in new[] { valorant, siege, league })
+            profile.User[ShaderCache] = CacheOff;
+
+        var found = Scan(fake, appliedAsPrinted: true);
+
+        Assert.Equal(new[] { "nvidia-shader-cache-lol", "nvidia-shader-cache-r6", "nvidia-shader-cache-valorant" }, Ids(found));
+        // Each fix names its own game and the profile that the driver certified for that game.
+        foreach (var (id, program) in new[] { ("valorant", ValorantExe), ("r6", RainbowSixExe), ("lol", LeagueExe) })
+        {
+            var fix = found.Findings.Single(f => f.Id == "nvidia-shader-cache-" + id).Fix;
+            Assert.NotNull(fix);
+            var op = Assert.IsType<NvidiaSettingOp>(Assert.Single(fix.Operations));
+            Assert.Equal(program, op.App);
+            Assert.Equal(fake.Nvidia.ReadApp(program, ShaderCache).Target, op.Replaces?.Target);
+        }
+
+        // The fix of one game leaves the profiles of the others as they are.
+        var applied = new TweakEngine(fake.Context, _journal).Apply([found.Findings.Single(f => f.Id == "nvidia-shader-cache-r6").Fix!], new ApplyOptions());
+        Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
+        Assert.Equal((CacheOff, CacheOn, CacheOff), (valorant.User[ShaderCache], siege.User[ShaderCache], league.User[ShaderCache]));
+        Assert.Equal(new[] { "nvidia-shader-cache-lol", "nvidia-shader-cache-valorant" }, Ids(Scan(fake, appliedAsPrinted: true)));
+    }
+
+    [Fact]
+    public void Nvidia_cache_findings_have_one_id_per_profile()
+    {
+        var fake = Clean();
+        // Two problems in VALORANT's profile, one profile that two games use, and a global preset over the base profile.
+        var valorant = AddValorant(fake);
+        valorant.User[ShaderCache] = CacheOff;
+        valorant.User[CacheSize] = 0;
+        AddProfile(fake, "Shared", RainbowSixExe, LeagueExe).User[ShaderCache] = CacheOff;
+        fake.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Preset", predefined: true) { IsSelectedGlobal = true, User = { [CacheSize] = 256 } });
+        fake.Nvidia.Global.User[ShaderCache] = CacheOff;
+        // No supported game uses this profile.
+        AddProfile(fake, "Tool", "tool.exe").User[ShaderCache] = CacheOff;
+
+        var findings = Scan(fake, appliedAsPrinted: true).Findings;
+
+        Assert.Equal(new[] { "nvidia-shader-cache-base", "nvidia-shader-cache-global", "nvidia-shader-cache-r6-lol", "nvidia-shader-cache-valorant" },
+            findings.Select(f => f.Id).Order(StringComparer.Ordinal));
+        Assert.All(findings, f => Assert.Equal(Severity.Harmful, f.Severity));
+        // One finding holds all the problems of its profile.
+        var game = findings.Single(f => f.Id == "nvidia-shader-cache-valorant");
+        Assert.Contains("Shader Cache = Off", game.Current);
+        Assert.Contains("Shader disk cache maximum size = 0 MB", game.Current);
+
+        // A second entry of the game in another profile: the database does not establish the profile of VALORANT now, so no
+        // finding names it.
+        fake.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Copy") { Programs = { new NvidiaProgram(@"D:\Games\" + ValorantExe) } });
+        Assert.Equal(new[] { "nvidia-shader-cache-base", "nvidia-shader-cache-global", "nvidia-shader-cache-r6-lol" },
+            Ids(Scan(fake, appliedAsPrinted: true)));
+    }
+
+    [Fact]
+    public void Nvidia_cache_fix_needs_a_scan_applied_as_printed()
+    {
+        var fake = Clean();
+        AddValorant(fake).User[ShaderCache] = CacheOff;
+
+        // Setup and the app scan without the option: the finding comes with steps by hand.
+        var unprinted = Assert.Single(Scan(fake).Findings);
+        Assert.Equal("nvidia-shader-cache-valorant", unprinted.Id);
+        Assert.Null(unprinted.Fix);
+        Assert.Contains("Shader Cache", unprinted.Instructions);
+        Assert.Contains("\"Valorant\"", unprinted.Instructions);
+        // zeroframe scan prints each fix and applies the fixes of that scan.
+        Assert.NotNull(Assert.Single(Scan(fake, appliedAsPrinted: true).Findings).Fix);
+    }
+
+    [Fact]
+    public void Nvidia_findings_show_a_profile_name_on_one_line()
+    {
+        var fake = Clean();
+        // The driver gives the name, here with a terminal command (ESC) and a line feed.
+        var profile = AddProfile(fake, "Valorant\u001B[2J\nInjected", ValorantExe);
+        profile.User[ShaderCache] = CacheOff;
+        profile.User[CacheSize] = 0;
+
+        var finding = Assert.Single(Scan(fake).Findings);
+
+        Assert.StartsWith("Profile \"Valorant\\u001B[2J\\u000AInjected\" of VALORANT: ", finding.Current);
+        Assert.All(new[] { finding.Title, finding.Current, finding.Expected, finding.Explanation }, NvidiaAuditTests.AssertOneLine);
+        // One line for the step of each problem, and no other line.
+        var steps = finding.Instructions!.Split('\n');
+        Assert.Equal(2, steps.Length);
+        Assert.All(steps, step => Assert.Contains("\"Valorant\\u001B[2J\\u000AInjected\"", step));
+        Assert.All(steps, NvidiaAuditTests.AssertOneLine);
+        // The fix names the profile as the driver does.
+        var fix = Assert.Single(Scan(fake, appliedAsPrinted: true).Findings).Fix;
+        Assert.Equal(profile.Name, Assert.IsType<NvidiaSettingOp>(Assert.Single(fix!.Operations)).Replaces?.Target.Profile);
+    }
+
+    [Theory]
+    [InlineData("driver error")]
+    [InlineData("admin rights")]
+    [InlineData("name that NVAPI cannot take")]
+    public void Nvidia_findings_stay_when_the_certification_of_a_fix_fails(string failure)
+    {
+        var fake = Clean();
+        fake.Nvidia.Global.User[CacheSize] = 256;
+        AddValorant(fake).User[ShaderCache] = CacheOff;
+        // The read that certifies the profile of the game for the fix fails after the snapshot.
+        Exception error;
+        string reason;
+        switch (failure)
+        {
+            case "driver error":
+                // NVAPI opens no session.
+                error = new InvalidOperationException("Cannot open the NVIDIA driver settings: NVAPI_ERROR (NVAPI status -1).");
+                reason = error.Message;
+                break;
+            case "admin rights":
+                // NVAPI_INVALID_USER_PRIVILEGE, as NvApi.Check reports it.
+                error = new UnauthorizedAccessException("Can't verify NVIDIA profile bindings: the NVIDIA driver asks for admin rights.");
+                reason = error.Message;
+                break;
+            case "name that NVAPI cannot take":
+                // The driver gave the name, here with a terminal command (ESC) and a line feed.
+                error = new ArgumentException("Not a valid NVIDIA profile or program name: Valorant\u001B[2J\nInjected");
+                reason = "Not a valid NVIDIA profile or program name: Valorant\\u001B[2J\\u000AInjected.";
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(failure));
+        }
+        var reads = 0;
+        fake.Nvidia.ReadingApp = _ =>
+        {
+            reads++;
+            throw error;
+        };
+
+        var result = Scan(fake, appliedAsPrinted: true);
+
+        Assert.Equal(1, reads);
+        Assert.Empty(result.Skipped);
+        Assert.Equal(new[] { "nvidia-shader-cache-global", "nvidia-shader-cache-valorant" }, Ids(result));
+        // Without the fix, the finding of the game gives the step for Off, and its explanation says why it has no fix.
+        var game = result.Findings.Single(f => f.Id == "nvidia-shader-cache-valorant");
+        Assert.Null(game.Fix);
+        Assert.Contains("set Shader Cache to On", game.Instructions);
+        Assert.EndsWith($" Zeroframe could not check the profile for an automatic fix: {reason}", game.Explanation);
+        NvidiaAuditTests.AssertOneLine(game.Explanation);
+        // A global profile never gets the fix, so its finding has no such sentence.
+        Assert.DoesNotContain("automatic fix", result.Findings.Single(f => f.Id == "nvidia-shader-cache-global").Explanation);
+    }
+
+    [Theory]
+    [InlineData("Shader Cache Off", "Shader Cache = On")]
+    [InlineData("size 0 and a driver default of 16 GB", "Shader disk cache maximum size of at least 16 GB (the driver default)")]
+    [InlineData("size 0 and a driver default of 0", "Shader disk cache maximum size above 0")]
+    [InlineData("size below the driver default", "Shader disk cache maximum size of at least 16 GB (the driver default)")]
+    public void Nvidia_cache_findings_expect_a_value_without_the_problem(string state, string expected)
+    {
+        var fake = Clean();
+        var global = fake.Nvidia.Global;
+        switch (state)
+        {
+            case "Shader Cache Off":
+                global.User[ShaderCache] = CacheOff;
+                break;
+            case "size 0 and a driver default of 16 GB":
+                // A size above 0 but below the default would get a finding again, so the default is the value to expect.
+                global.User[CacheSize] = 0;
+                break;
+            case "size 0 and a driver default of 0":
+                // A size of 0 is the problem, so the default of 0 is not the value to expect.
+                fake.Nvidia.Defaults[CacheSize] = new NvidiaTypedValue.Dword(0);
+                global.User[CacheSize] = 0;
+                break;
+            case "size below the driver default":
+                global.User[CacheSize] = 256;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(state));
+        }
+
+        Assert.Equal(expected, Assert.Single(Scan(fake).Findings).Expected);
+    }
+
+    [Theory]
+    [InlineData("global profile")]
+    [InlineData("shared profile")]
+    [InlineData("cache size zero")]
+    [InlineData("driver default not on")]
+    public void Nvidia_cache_off_without_a_fix_gets_steps(string state)
+    {
+        var fake = Clean();
+        var valorant = AddValorant(fake);
+        string[] ids;
+        switch (state)
+        {
+            case "global profile":
+                fake.Nvidia.Global.User[ShaderCache] = CacheOff;
+                ids = ["nvidia-shader-cache-global"];
+                break;
+            case "shared profile":
+                // A program that is not a game shares the profile of VALORANT, and two games share one profile.
+                valorant.Apps.Add("tool.exe");
+                valorant.User[ShaderCache] = CacheOff;
+                AddProfile(fake, "Shared", RainbowSixExe, LeagueExe).User[ShaderCache] = CacheOff;
+                ids = ["nvidia-shader-cache-r6-lol", "nvidia-shader-cache-valorant"];
+                break;
+            case "cache size zero":
+                valorant.User[CacheSize] = 0;
+                ids = ["nvidia-shader-cache-valorant"];
+                break;
+            case "driver default not on":
+                valorant.User[ShaderCache] = CacheOff;
+                fake.Nvidia.Defaults[ShaderCache] = new NvidiaTypedValue.Dword(CacheOff);
+                ids = ["nvidia-shader-cache-valorant"];
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(state));
+        }
+
+        var result = Scan(fake, appliedAsPrinted: true);
+
+        Assert.Equal(ids, Ids(result));
+        Assert.All(result.Findings, f =>
+        {
+            Assert.Equal(Severity.Harmful, f.Severity);
+            Assert.Null(f.Fix);
+            Assert.Contains("Shader Cache", f.Instructions);
+            Assert.Contains(NvidiaAudit.ControlPanelHelp, f.Sources);
+            // Only the profile of a game carries the statement on per-game values.
+            Assert.Equal(f.Id != "nvidia-shader-cache-global", f.Explanation.Contains(NvidiaAudit.PerGameStatement, StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public void Nvidia_values_that_NVIDIA_ships_are_not_findings()
+    {
+        var fake = Clean();
+        var valorant = AddValorant(fake);
+        valorant.Shipped[ShaderCache] = CacheOff;
+        valorant.Shipped[CacheSize] = 0;
+        fake.Nvidia.Global.Shipped[CacheSize] = 256;
+        // A user value that keeps the cache on is no problem either.
+        fake.Nvidia.Global.User[ShaderCache] = CacheOn;
+
+        Assert.Empty(Scan(fake, appliedAsPrinted: true).Findings);
+    }
+
+    [Fact]
+    public void Nvidia_small_cache_gets_instructions()
+    {
+        var fake = Clean();
+        fake.Nvidia.Global.User[CacheSize] = 256;
+        var valorant = AddValorant(fake);
+        valorant.User[ShaderCache] = CacheOff;
+        valorant.User[CacheSize] = 1024;
+
+        var findings = Scan(fake, appliedAsPrinted: true).Findings;
+
+        // A size below the driver default is a risk only when the cache is full: steps by hand, no fix.
+        var global = findings.Single(f => f.Id == "nvidia-shader-cache-global");
+        Assert.Null(global.Fix);
+        Assert.Contains("Shader disk cache maximum size = 256 MB", global.Current);
+        Assert.Contains("only when the cache is full", global.Explanation);
+        Assert.Contains("Shader Cache Size", global.Instructions);
+        // The fix of the game's profile sets Shader Cache back to On and keeps the steps for its size limit, with NVIDIA Profile
+        // Inspector for a Control Panel that does not show Shader Cache Size for the game.
+        var game = findings.Single(f => f.Id == "nvidia-shader-cache-valorant");
+        Assert.NotNull(game.Fix);
+        var sizeStep = Assert.Single(game.Instructions!.Split('\n'));
+        Assert.Contains("Shader Cache Size", sizeStep);
+        Assert.Contains("NVIDIA Profile Inspector", sizeStep);
+        var applied = new TweakEngine(fake.Context, _journal).Apply([game.Fix], new ApplyOptions());
+        Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
+        Assert.Equal((CacheOn, 1024u), (valorant.User[ShaderCache], valorant.User[CacheSize]));
+        var left = Scan(fake, appliedAsPrinted: true).Findings.Single(f => f.Id == "nvidia-shader-cache-valorant");
+        Assert.Null(left.Fix);
+        Assert.Contains("Shader disk cache maximum size = 1024 MB", left.Current);
+        Assert.Contains("Shader Cache Size", left.Instructions);
     }
 }

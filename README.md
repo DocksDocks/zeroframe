@@ -126,6 +126,9 @@ Usage: zeroframe <command> [options]
   operations              Every change tweaks and the undo history make, as JSON for scripts
   scan                    Find harmful or pointless tweaks left by other tools
     --fix <ids|all>       Fix what it found (can be undone)
+  nvidia                  NVIDIA driver settings that affect games (works without admin)
+    --nip <file>          Also save the changed profiles as an NVIDIA Profile Inspector file
+    --yes                 Replace that file when it exists
   drivers                 Drivers and filters that didn't come with Windows, and interrupts
   valorant                Your VALORANT settings next to the competitive ones
     --account <id>        Another account than the last one signed in

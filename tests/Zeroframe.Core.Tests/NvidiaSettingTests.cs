@@ -1,4 +1,9 @@
+using System.Buffers.Binary;
+using System.ComponentModel;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Engine;
@@ -6,9 +11,27 @@ using Zeroframe.Core.Engine.Handlers;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
 using Zeroframe.Core.Platform.Windows;
+using Zeroframe.Core.Storage;
 using Zeroframe.Core.Tests.Fakes;
 
 namespace Zeroframe.Core.Tests;
+
+/// <summary>
+/// A test that reads the NVIDIA driver of this PC, so it runs only where Windows reports an NVIDIA GPU (the fact gpu.nvidia
+/// of <see cref="WindowsPlatform.DetectFacts"/>), and is skipped everywhere else. A skipped test does not pass, so a run that
+/// must read the driver can tell that the test did not run.
+/// </summary>
+internal sealed class NvidiaGpuFactAttribute : FactAttribute
+{
+    // The facts come from WMI queries. A test run makes them once, for all the tests with this attribute.
+    private static readonly Lazy<bool> NvidiaGpu = new(() => WindowsPlatform.DetectFacts(new WindowsRegistry()).Contains(Facts.GpuNvidia));
+
+    public NvidiaGpuFactAttribute()
+    {
+        if (!NvidiaGpu.Value)
+            Skip = "Reads the NVIDIA driver: runs only on a PC with an NVIDIA GPU.";
+    }
+}
 
 public class NvidiaSettingTests
 {
@@ -152,6 +175,25 @@ public class NvidiaSettingTests
         }
 
         Assert.Equal(before, fake.Dump());
+    }
+
+    [Fact]
+    public void A_refusal_names_the_recorded_profile_on_one_line()
+    {
+        var fake = new FakePlatform();
+        // The driver gives the name, here with a terminal command (ESC) and a line feed.
+        var original = AddGame(fake, "Game\u001B[2J\nInjected");
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        var snapshot = Roundtrip(handler.Capture(MaxPower));
+        Apply(handler, MaxPower, snapshot);
+        // The entry of the game moves to another profile, so undo refuses and names the recorded profile.
+        original.Apps.Clear();
+        AddGame(fake, "Different profile");
+
+        var refusal = Assert.Throws<NvidiaProfileRefusedException>(() => handler.Restore(MaxPower, snapshot)).Message;
+
+        Assert.Contains("the recorded profile \"Game\\u001B[2J\\u000AInjected\"", refusal);
+        NvidiaAuditTests.AssertOneLine(refusal);
     }
 
     [Fact]
@@ -358,6 +400,259 @@ public class NvidiaSettingTests
     private static AppliedChange Apply(IOperationHandler handler, NvidiaSettingOp op, JsonNode? snapshot) =>
         ((IRecordingHandler)handler).Apply(op, snapshot);
 
+    // Shader Cache in NvApiDriverSettings.h: PS_SHADERDISKCACHE 0x00198FFF, OFF 0, ON 1.
+    private const uint ShaderCache = 0x00198FFF;
+    private const uint CacheOff = 0;
+    private const uint CacheOn = 1;
+
+    /// <summary>
+    /// The fix of a scan: Shader Cache back to On in the profile that the scan certified, only while that profile holds the
+    /// user value Off that the scan saw. The engine makes it as zeroframe scan --fix does.
+    /// </summary>
+    [Theory]
+    [InlineData("own user value Off")]
+    [InlineData("inherited Off")]
+    [InlineData("Off that NVIDIA ships")]
+    [InlineData("removed before capture")]
+    [InlineData("profile changed before capture")]
+    [InlineData("profile changed after evaluation")]
+    [InlineData("changed in the writing session")]
+    public void Replaces_limits_the_write(string state)
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake);
+        profile.User[ShaderCache] = CacheOff;
+        // What the scan saw: the profile that the driver certified for the game alone, and its own user value.
+        var scanned = new NvidiaReplacedValue(fake.Nvidia.ReadApp(Game, ShaderCache).Target, "OFF");
+        var op = new NvidiaSettingOp { App = Game, Setting = "PS_SHADERDISKCACHE", Value = "ON", Replaces = scanned };
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        Assert.Null(Guardrails.Check(op));
+        switch (state)
+        {
+            case "own user value Off":
+                // Only a program profile with a verified identity, and only values of the setting.
+                Assert.NotNull(Guardrails.Check(op with { App = null }));
+                Assert.NotNull(Guardrails.Check(op with { Replaces = scanned with { Value = "SOMETIMES" } }));
+                Assert.NotNull(Guardrails.Check(op with { Replaces = scanned with { Target = new NvidiaAppTarget("Game", ProfilePredefined: false) } }));
+                break;
+            case "inherited Off":
+                // The game's profile has no value of its own, so the Off of the global profile applies to the game.
+                profile.User.Remove(ShaderCache);
+                fake.Nvidia.Global.User[ShaderCache] = CacheOff;
+                break;
+            case "Off that NVIDIA ships":
+                profile.User.Remove(ShaderCache);
+                profile.Shipped[ShaderCache] = CacheOff;
+                break;
+            case "removed before capture":
+                profile.User.Remove(ShaderCache);
+                break;
+            case "profile changed before capture":
+                // The same name, program and value, in a profile that NVIDIA ships.
+                fake.Nvidia.Profiles.Remove(profile);
+                AddGame(fake, predefined: true).User[ShaderCache] = CacheOff;
+                break;
+            case "profile changed after evaluation":
+                Assert.Equal(OpStatus.Pending, handler.Evaluate(op).Status);
+                // The program entry becomes NVIDIA's. The value stays Off.
+                profile.ApplicationPredefined = true;
+                break;
+            case "changed in the writing session":
+                // Another tool removes the value after Capture read the profile, before the session that writes reads it.
+                fake.Nvidia.SessionOpening = () => profile.User.Remove(ShaderCache);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(state));
+        }
+        if (state is not ("own user value Off" or "changed in the writing session"))
+        {
+            Assert.NotEqual(OpStatus.Pending, handler.Evaluate(op).Status);
+            Assert.Contains("NVIDIA Control Panel", Assert.Throws<NvidiaProfileRefusedException>(() => handler.Capture(op)).Message);
+        }
+        using var database = new TempDatabase();
+        var journal = new SqliteJournalStore(database.Database);
+        var engine = new TweakEngine(fake.Context, journal);
+        IReadOnlyList<AppliedTweak>? atWrite = null;
+        fake.Nvidia.Writing = () => atWrite ??= journal.InEffect();
+        var before = fake.Dump();
+
+        var applied = engine.Apply([ScanFix(op)], new ApplyOptions());
+
+        var entries = applied.BatchId is { } batchId ? journal.Load(batchId)!.Entries : [];
+        if (state != "own user value Off")
+        {
+            // Nothing written, and nothing for undo.
+            Assert.Null(atWrite);
+            Assert.Empty(entries);
+            if (state == "changed in the writing session")
+            {
+                Assert.Contains("no longer matches", Assert.Single(applied.Tweaks).Error);
+                Assert.False(profile.User.ContainsKey(ShaderCache));
+            }
+            else
+            {
+                Assert.Equal(before, fake.Dump());
+            }
+            return;
+        }
+        // The session saved the entry after its check, before the write.
+        Assert.NotNull(atWrite);
+        Assert.Equal(EntryStatus.Pending, Assert.Single(Assert.Single(atWrite).Entries).Status);
+        Assert.Equal(CacheOn, profile.User[ShaderCache]);
+        var entry = Assert.Single(entries);
+        Assert.Equal(EntryStatus.Applied, entry.Status);
+        Assert.Equal(scanned, Assert.IsType<NvidiaSettingOp>(entry.Operation).Replaces);
+        Assert.Empty(engine.Revert(journal.Load(applied.BatchId!)!).Errors);
+        Assert.Equal(before, fake.Dump());
+    }
+
+    /// <summary>
+    /// The fix of a scan whose journal entry cannot be saved in the writing session: nothing is written, and the run keeps no
+    /// entry, so its rollback cannot take a later change of another tool for the fix and undo it.
+    /// </summary>
+    [Fact]
+    public void A_failed_save_in_the_writing_session_leaves_nothing_to_undo()
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake);
+        profile.User[ShaderCache] = CacheOff;
+        var op = new NvidiaSettingOp
+        {
+            App = Game, Setting = "PS_SHADERDISKCACHE", Value = "ON",
+            Replaces = new NvidiaReplacedValue(fake.Nvidia.ReadApp(Game, ShaderCache).Target, "OFF"),
+        };
+        using var database = new TempDatabase();
+        var journal = new ObservedJournal(new SqliteJournalStore(database.Database));
+        var failed = false;
+        journal.Saving = _ =>
+        {
+            if (failed)
+                return;
+            failed = true;
+            // Another tool sets the value of the fix while the save of the entry fails.
+            profile.User[ShaderCache] = CacheOn;
+            throw new IOException("The disk is full.");
+        };
+        var writes = 0;
+        fake.Nvidia.Writing = () => writes++;
+
+        var applied = new TweakEngine(fake.Context, journal).Apply([ScanFix(op)], new ApplyOptions());
+
+        Assert.Equal("The disk is full.", Assert.Single(applied.Tweaks).Error);
+        Assert.Empty(journal.Load(applied.BatchId!)!.Entries);
+        // No write, also no undo of the other tool's value.
+        Assert.Equal(0, writes);
+        Assert.Equal(CacheOn, profile.User[ShaderCache]);
+    }
+
+    /// <summary>
+    /// The fix of a scan when the game starts while the writing session saves the journal entry: the session checks the
+    /// game again after the save, so it writes nothing, and the entry keeps the refusal with nothing to undo.
+    /// </summary>
+    [Fact]
+    public void A_game_that_starts_while_the_entry_is_saved_stops_the_write()
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake);
+        profile.User[ShaderCache] = CacheOff;
+        var op = new NvidiaSettingOp
+        {
+            App = Game, Setting = "PS_SHADERDISKCACHE", Value = "ON",
+            Replaces = new NvidiaReplacedValue(fake.Nvidia.ReadApp(Game, ShaderCache).Target, "OFF"),
+        };
+        using var database = new TempDatabase();
+        var journal = new ObservedJournal(new SqliteJournalStore(database.Database));
+        journal.Saving = _ => fake.Processes.Running.Add("Game-Win64-Shipping");
+        var writes = 0;
+        fake.Nvidia.Writing = () => writes++;
+
+        var applied = new TweakEngine(fake.Context, journal).Apply([ScanFix(op)], new ApplyOptions());
+
+        var error = Assert.Single(applied.Tweaks).Error;
+        Assert.Contains($"close {Game} and run the fix again", error);
+        var entry = Assert.Single(journal.Load(applied.BatchId!)!.Entries);
+        Assert.Equal(error, entry.Error);
+        Assert.True(entry.Snapshot.Deserialize<NvidiaSettingSnapshot>(ZeroframeJson.Options)!.NoWrite);
+        // Neither the fix nor its rollback wrote.
+        Assert.Equal(0, writes);
+        Assert.Equal(CacheOff, profile.User[ShaderCache]);
+    }
+
+    /// <summary>
+    /// The fix of a scan when the check of the running programs fails after the writing session saved the journal entry:
+    /// nothing is written, and the entry keeps the error as one that wrote nothing, so its rollback does not take a later
+    /// change of another tool for the fix and undo it.
+    /// </summary>
+    [Fact]
+    public void A_failed_process_check_after_the_entry_is_saved_stops_the_write()
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake);
+        profile.User[ShaderCache] = CacheOff;
+        var op = new NvidiaSettingOp
+        {
+            App = Game, Setting = "PS_SHADERDISKCACHE", Value = "ON",
+            Replaces = new NvidiaReplacedValue(fake.Nvidia.ReadApp(Game, ShaderCache).Target, "OFF"),
+        };
+        using var database = new TempDatabase();
+        var journal = new ObservedJournal(new SqliteJournalStore(database.Database));
+        var saves = 0;
+        journal.Saving = _ =>
+        {
+            saves++;
+            if (saves == 1)
+            {
+                // The writing session saves the entry. Then Windows cannot list the running programs.
+                fake.Processes.Failure = new Win32Exception(5, "Can't list running programs.");
+            }
+            else if (saves == 2)
+            {
+                // The run saves the error on the entry. Windows lists the programs again, and another tool sets the value of the fix.
+                fake.Processes.Failure = null;
+                profile.User[ShaderCache] = CacheOn;
+            }
+        };
+        var writes = 0;
+        fake.Nvidia.Writing = () => writes++;
+
+        var applied = new TweakEngine(fake.Context, journal).Apply([ScanFix(op)], new ApplyOptions());
+
+        var error = Assert.Single(applied.Tweaks).Error;
+        Assert.Equal("Can't list running programs.", error);
+        var entry = Assert.Single(journal.Load(applied.BatchId!)!.Entries);
+        Assert.Equal(error, entry.Error);
+        Assert.True(entry.Snapshot.Deserialize<NvidiaSettingSnapshot>(ZeroframeJson.Options)!.NoWrite);
+        // Neither the fix nor its rollback wrote, so the value of the other tool stays.
+        Assert.Equal(0, writes);
+        Assert.Equal(CacheOn, profile.User[ShaderCache]);
+    }
+
+    /// <summary>A journal that runs <see cref="Saving"/> before it saves an entry: something that happens while Zeroframe saves.</summary>
+    private sealed class ObservedJournal(IJournalStore inner) : IJournalStore
+    {
+        public Action<JournalEntry>? Saving { get; set; }
+
+        public void CreateBatch(JournalBatch batch) => inner.CreateBatch(batch);
+
+        public void SaveEntry(string batchId, JournalEntry entry)
+        {
+            Saving?.Invoke(entry);
+            inner.SaveEntry(batchId, entry);
+        }
+
+        public JournalBatch? Load(string id) => inner.Load(id);
+
+        public IReadOnlyList<BatchSummary> List() => inner.List();
+    }
+
+    /// <summary>A scanner fix with this one operation.</summary>
+    private static Tweak ScanFix(Operation op) => new()
+    {
+        Id = "scan.nvidia-shader-cache-game", Category = "scan", Title = "Shader Cache back to On", Description = "Sets the NVIDIA default",
+        Evidence = Evidence.Recommended, Tier = Tier.Safe, Profiles = [], EvidenceNote = "A test fix.", UndoNote = "Puts back the old value.",
+        Operations = [op],
+    };
+
     [Theory]
     [InlineData("FORCEOFF", OpStatus.Satisfied)]
     [InlineData("VIRTUAL", OpStatus.Satisfied)]
@@ -436,32 +731,122 @@ public class NvidiaSettingTests
         Assert.Equal(12320, Marshal.SizeOf<NvApi.DrsSetting>());
         Assert.Equal(4116, Marshal.SizeOf<NvApi.DrsProfile>());
         Assert.Equal(20492, Marshal.SizeOf<NvApi.DrsApplication>());
+        Assert.Equal(414112, Marshal.SizeOf<NvApi.DrsSettingValues>());
         // MAKE_NVAPI_VERSION(type, ver) = sizeof(type) | ver << 16
         Assert.Equal(0x13020u, NvApi.DrsSetting.Version1);
         Assert.Equal(0x11014u, NvApi.DrsProfile.Version1);
         Assert.Equal(0x4500Cu, NvApi.DrsApplication.Version4);
+        // NVDRS_SETTING_VALUES has more than 0xFFFF bytes, so its size and the version use the same bits: 0x651A0 | 0x10000.
+        Assert.Equal(0x751A0u, NvApi.DrsSettingValues.Version1);
         Assert.Equal(4100, (int)Marshal.OffsetOf<NvApi.DrsProfile>(nameof(NvApi.DrsProfile.GpuSupport)));
         Assert.Equal(16392, (int)Marshal.OffsetOf<NvApi.DrsApplication>(nameof(NvApi.DrsApplication.Flags)));
+        // The default and each of the 100 values is an NVDRS_BINARY_SETTING union of 4100 bytes (#pragma pack(4)).
+        Assert.Equal(8, (int)Marshal.OffsetOf<NvApi.DrsSettingValues>(nameof(NvApi.DrsSettingValues.SettingType)));
+        Assert.Equal(12, (int)Marshal.OffsetOf<NvApi.DrsSettingValues>(nameof(NvApi.DrsSettingValues.DefaultValue)));
+        Assert.Equal(4112, (int)Marshal.OffsetOf<NvApi.DrsSettingValues>(nameof(NvApi.DrsSettingValues.SettingValues)));
     }
 
-    /// <summary>Reads the real driver database; never writes it. Passes without checking on PCs without an NVIDIA GPU.</summary>
     [Fact]
-    public void The_driver_database_is_read()
+    public void Values_decode_by_type()
     {
-        if (!WindowsPlatform.DetectFacts(new WindowsRegistry()).Contains(Facts.GpuNvidia))
-            return;
+        const uint id = 0x00AC8497;
+        const string name = "Shader disk cache maximum size";
+        // NVIDIA Profile Inspector reads STRING values in the system ANSI code page (Encoding.Default on .NET Framework).
+        var systemCodePage = (string)new WindowsRegistry().Get(RegHive.HKLM, @"SYSTEM\CurrentControlSet\Control\Nls\CodePage", "ACP")!.ToNative();
+        Assert.Equal(systemCodePage, NvApi.Ansi.CodePage.ToString(CultureInfo.InvariantCulture));
+        // In Shift-JIS, a lead byte without its second byte becomes a character that encodes to other bytes.
+        var shiftJis = CodePagesEncodingProvider.Instance.GetEncoding(932)!;
+        (uint Type, byte[] Current, Encoding Ansi, NvidiaTypedValue Expected)[] userValues =
+        [
+            (0, [0x00, 0x40, 0x00, 0x00], NvApi.Ansi, new NvidiaTypedValue.Dword(0x4000)),
+            (1, [0x03, 0x00, 0x00, 0x00, 0x01, 0xFE, 0x00, 0x7F], NvApi.Ansi, new NvidiaTypedValue.Binary([0x01, 0xFE, 0x00])),
+            (2, "Zeroframe\0x"u8.ToArray(), NvApi.Ansi, new NvidiaTypedValue.AnsiText("Zeroframe")),
+            (2, [0x81, 0x00], shiftJis, new NvidiaTypedValue.AnsiBytes([0x81])),
+            (3, Encoding.Unicode.GetBytes("Grüße ✓\0x"), NvApi.Ansi, new NvidiaTypedValue.WideText("Grüße ✓")),
+            (4, BitConverter.GetBytes(0x0123456789ABCDEFUL), NvApi.Ansi, new NvidiaTypedValue.Qword(0x0123456789ABCDEF)),
+            (5, BitConverter.GetBytes(1.5f), NvApi.Ansi, new NvidiaTypedValue.Float(1.5f)),
+        ];
+
+        foreach (var (type, current, ansi, expected) in userValues)
+            Assert.Equal(new NvidiaStoredSetting(id, name, expected, UserValue: true, Shipped: null),
+                NvApi.ToStored(RawSetting(id, name, type, current, userValue: true, shipped: null), ansi));
+        // NVIDIA's value comes from the predefined union, also under a user value.
+        byte[] size = [0x00, 0x40, 0x00, 0x00];
+        Assert.Equal(new NvidiaStoredSetting(id, name, new NvidiaTypedValue.Dword(0x4000), UserValue: false, Shipped: new NvidiaTypedValue.Dword(0x4000)),
+            NvApi.ToStored(RawSetting(id, name, 0, size, userValue: false, shipped: size), NvApi.Ansi));
+        Assert.Equal(new NvidiaStoredSetting(id, name, new NvidiaTypedValue.Dword(0), UserValue: true, Shipped: new NvidiaTypedValue.Dword(0x4000)),
+            NvApi.ToStored(RawSetting(id, name, 0, [0x00, 0x00, 0x00, 0x00], userValue: true, shipped: size), NvApi.Ansi));
+        // A type that nvapi.h does not define is not read as another type.
+        var unknown = Assert.Throws<InvalidOperationException>(() => NvApi.ToStored(RawSetting(id, name, 6, size, userValue: true, shipped: null), NvApi.Ansi));
+        Assert.Contains("0x00AC8497", unknown.Message);
+    }
+
+    /// <summary>
+    /// A call of the snapshot asks for the records that the count of the profile leaves, and one more: then a short answer
+    /// ends the enumeration, a record past the count still comes back for the count check, and a profile with few records
+    /// does not get a whole batch to clear.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 0, 32u, 1u)] // A profile without programs: only the call that shows the end.
+    [InlineData(2, 0, 32u, 3u)]
+    [InlineData(14, 0, 64u, 15u)] // VALORANT's profile on driver 610.88 counts 14 settings, and NVAPI lists 13.
+    [InlineData(100, 0, 32u, 32u)] // At most a batch.
+    [InlineData(100, 96, 32u, 5u)]
+    [InlineData(64, 64, 64u, 1u)] // After a full batch, the call that shows the end.
+    [InlineData(1, 2, 32u, 32u)] // The driver listed more than the count: whole batches until the end.
+    public void Enumeration_calls_ask_for_the_counted_records_and_one_more(int counted, int read, uint batch, uint asked) =>
+        Assert.Equal(asked, NvApi.ProfileReader.Batch(counted, read, batch));
+
+    // NVDRS_SETTING_V1 at the offsets of nvapi.h (#pragma pack(4)): settingName 4, settingId 4100, settingType 4104,
+    // isCurrentPredefined 4112, isPredefinedValid 4116, the predefined value 4120 and the current value 8220.
+    private static NvApi.DrsSetting RawSetting(uint id, string name, uint type, byte[] current, bool userValue, byte[]? shipped)
+    {
+        var setting = new NvApi.DrsSetting();
+        var bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref setting, 1));
+        Encoding.Unicode.GetBytes(name).CopyTo(bytes[4..]);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes[4100..], id);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes[4104..], type);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes[4112..], userValue ? 0u : 1u);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes[4116..], shipped is null ? 0u : 1u);
+        shipped?.CopyTo(bytes[4120..]);
+        current.CopyTo(bytes[8220..]);
+        return setting;
+    }
+
+    /// <summary>Reads the real driver database; never writes it.</summary>
+    [NvidiaGpuFact]
+    public void The_driver_snapshot_is_read()
+    {
         var nvidia = new WindowsNvidiaProfiles();
+        var unlisted = "zeroframe-no-such-program-" + Guid.NewGuid().ToString("N") + ".exe";
+        var vsync = NvidiaSettings.Find("VSYNCMODE")!;
+        const uint invalidSetting = 0xFFFFFFFF; // INVALID_SETTING_ID in NvApiDriverSettings.h
 
         Assert.True(nvidia.IsAvailable());
-        var global = nvidia.Find(null);
-        Assert.NotNull(global);
-        Assert.False(string.IsNullOrWhiteSpace(global.Name));
-        foreach (var setting in NvidiaSettings.All)
-        {
-            if (nvidia.Get(global.Name, setting.Id) is { } value)
-                Assert.InRange((int)value.Source, (int)NvidiaSettingSource.Profile, (int)NvidiaSettingSource.Default);
-        }
-        Assert.Null(nvidia.Find("zeroframe-no-such-program-" + Guid.NewGuid().ToString("N") + ".exe"));
+        var snapshot = nvidia.Snapshot([unlisted, NvidiaAppSafety.ValorantGame], [.. NvidiaSettings.All.Select(s => s.Id), invalidSetting], customized: true);
+
+        Assert.Matches(@"^\d+\.\d\d$", snapshot.DriverVersion);
+        Assert.False(string.IsNullOrWhiteSpace(snapshot.Base.Name));
+        Assert.False(string.IsNullOrWhiteSpace(snapshot.Global.Name));
+        // From R495 on, which brought the size limit of the shader cache, the driver knows each setting on Zeroframe's list.
+        // Its V-Sync default is the one in NVIDIA's header.
+        if (int.Parse(snapshot.DriverVersion!.Split('.')[0], CultureInfo.InvariantCulture) >= 495)
+            Assert.All(NvidiaSettings.All, s => Assert.IsType<NvidiaTypedValue.Dword>(snapshot.Defaults[s.Id]));
+        Assert.Equal(new NvidiaTypedValue.Dword(vsync.Default), snapshot.Defaults[vsync.Id]);
+        Assert.False(snapshot.Defaults.ContainsKey(invalidSetting));
+        // No profile lists a new name, so the global profile applies to it.
+        Assert.Equal(new[] { unlisted, NvidiaAppSafety.ValorantGame }, snapshot.Lookups.Select(l => l.Program));
+        Assert.IsType<NvidiaLookup.Unlisted>(snapshot.Lookups[0]);
+        var valorant = snapshot.Lookups[1];
+        Assert.All(valorant.Bindings, b => Assert.Equal(NvidiaAppSafety.ValorantGame, Path.GetFileName(b.Program.Name), ignoreCase: true));
+        if (valorant is NvidiaLookup.Established established)
+            Assert.Equal(established.Profile.Name, Assert.Single(valorant.Bindings).ProfileName);
+        // NVIDIA's own values read the same from the current and the predefined union.
+        var read = new[] { snapshot.Base, snapshot.Global }.Concat(snapshot.Customized).ToList();
+        Assert.All(read.SelectMany(p => p.Settings).Where(s => !s.UserValue && s.Shipped is not null), s => Assert.Equal(s.Shipped, s.Value));
+        Assert.All(snapshot.Customized, p => Assert.True(NvidiaProfileRead.IsCustomized(p), p.Name));
+        Assert.Equal(NvidiaProfileRead.IsCustomized(snapshot.Base), snapshot.Customized.Any(p => p.Name == snapshot.Base.Name));
+        Assert.Empty(nvidia.Snapshot([], [], customized: false).Customized);
     }
 
     // Through JSON, as the journal stores it.

@@ -7,14 +7,23 @@ internal sealed class UsageException(string message) : Exception(message);
 internal sealed class NeedsAdminException() : Exception("This command needs admin rights.");
 
 /// <summary>
-/// A verb, its positional arguments and its --options. Option values may be repeated or
-/// comma-separated: "--include a,b" equals "--include a --include b".
+/// A verb, its positional arguments and its --options. Option values may be repeated or comma-separated: "--include a,b"
+/// equals "--include a --include b". The value of a file option is one path, which stays whole.
 /// </summary>
 internal sealed class CommandLine
 {
     private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
     {
-        "profile", "include", "exclude", "tweak", "tier", "category", "profiles", "fix", "account", "html", "done", "undone",
+        "profile", "include", "exclude", "tweak", "tier", "category", "profiles", "fix", "account", "html", "done", "undone", "nip",
+    };
+
+    /// <summary>
+    /// The value options that name a file. A path can hold a comma, and a space at its start, so the value stays whole. A token
+    /// that starts with "--" is the next option, not the file: "--nip --yes" has no file, and "--nip=--yes" names one.
+    /// </summary>
+    private static readonly HashSet<string> FileOptions = new(StringComparer.Ordinal)
+    {
+        "profile", "html", "nip",
     };
 
     private static readonly HashSet<string> FlagOptions = new(StringComparer.Ordinal)
@@ -60,14 +69,19 @@ internal sealed class CommandLine
                 throw new UsageException($"Unknown option --{name}.");
             if (value is null)
             {
-                if (i + 1 >= args.Length)
+                if (i + 1 >= args.Length || (FileOptions.Contains(name) && args[i + 1].StartsWith("--", StringComparison.Ordinal)))
                     throw new UsageException($"--{name} needs a value.");
                 value = args[++i];
             }
 
             if (!line._values.TryGetValue(name, out var list))
                 line._values[name] = list = [];
-            list.AddRange(value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            if (!FileOptions.Contains(name))
+                list.AddRange(value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            else if (!string.IsNullOrWhiteSpace(value))
+                list.Add(value);
+            else
+                throw new UsageException($"--{name} needs a value.");
         }
         return line;
     }

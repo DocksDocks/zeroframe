@@ -2483,6 +2483,27 @@ public class HostTests
         Assert.Equal(logged, File.ReadAllText(files.Current));
     }
 
+    [Fact]
+    public async Task The_app_scan_shows_the_Nvidia_cache_finding_without_a_fix()
+    {
+        using var host = new TestHost();
+        // Shader Cache Off in VALORANT's profile, which only the game uses: zeroframe scan --fix sets it back, the app gives steps.
+        host.Platform.Nvidia.Profiles.Single(p => p.Apps.Contains("VALORANT-Win64-Shipping.exe")).User[NvidiaSettings.Find("PS_SHADERDISKCACHE")!.Id] = 0;
+        var before = host.Platform.Dump();
+
+        var findings = (await host.Result("scan.run")).GetProperty("findings").EnumerateArray().ToList();
+        var preview = await host.Result("setup.preview");
+
+        var finding = Assert.Single(findings, f => f.GetProperty("id").GetString() == "nvidia-shader-cache-valorant");
+        Assert.False(finding.GetProperty("fixable").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, finding.GetProperty("fixDescription").ValueKind);
+        Assert.Contains("Shader Cache", finding.GetProperty("instructions").GetString());
+        Assert.Contains(NvidiaAudit.PerGameStatement, finding.GetProperty("explanation").GetString());
+        Assert.DoesNotContain(preview.GetProperty("items").EnumerateArray(), i => i.GetProperty("id").GetString() == "scan.nvidia-shader-cache-valorant");
+        Assert.Equal("invalidParams", await host.ErrorCode("scan.fix", new { findingIds = new[] { "nvidia-shader-cache-valorant" } }));
+        Assert.Equal(before, host.Platform.Dump());
+    }
+
     /// <summary>The PSP on AMD's 2020 driver, as on this PC, and Windows Update offering the fix. Returns the PSP's instance ID.</summary>
     private static string AddAmdPsp(TestHost host)
     {
