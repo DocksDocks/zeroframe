@@ -423,6 +423,29 @@ public sealed class CliChangeTests : IDisposable
     }
 
     [Fact]
+    public void A_scan_fix_whose_profile_changed_at_the_confirmation_is_skipped_with_its_reason()
+    {
+        var scanned = ValorantCacheOff();
+        // Another tool puts a new profile for the game in place of the one that the scan certified, also with Shader Cache Off.
+        var replacement = new FakeNvidia.FakeProfile("VALORANT") { Apps = { ValorantExe }, User = { [ShaderCache] = 0 } };
+
+        var (code, output, _) = RunAtConfirmation("  ! nvidia-shader-cache-valorant ", () =>
+        {
+            _platform.Nvidia.Profiles.Remove(scanned);
+            _platform.Nvidia.Profiles.Add(replacement);
+        }, "scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+
+        Assert.Equal(1, code);
+        AssertFollow(Lines(output),
+            "Nothing changed.",
+            $"  Skipped scan.nvidia-shader-cache-valorant: NVIDIA profile for {ValorantExe}: the profile is not the profile that the scan certified. Review Program Settings in NVIDIA Control Panel and try again.",
+            "    The PC is not as the scan found it, so this fix does not apply any more. Run zeroframe scan again.");
+        Assert.Empty(Journal.List());
+        AssertNoChangeLog();
+        Assert.Equal(0u, replacement.User[ShaderCache]);
+    }
+
+    [Fact]
     public void Setup_leaves_the_Nvidia_cache_fix_to_scan()
     {
         var valorant = ValorantCacheOff();
@@ -493,12 +516,19 @@ public sealed class CliChangeTests : IDisposable
         Assert.Equal(status, Text(terminal, "status"));
     }
 
-    private (int Code, string Out, string Error) RunAtConfirmation(Action confirming, params string[] args)
+    private (int Code, string Out, string Error) RunAtConfirmation(Action confirming, params string[] args) =>
+        RunAtConfirmation("Undo ", confirming, args);
+
+    /// <summary>
+    /// Runs a command and calls <paramref name="confirming"/> at its question: when it prints the first line that starts with
+    /// <paramref name="shown"/>, one of the lines that it prints before the question.
+    /// </summary>
+    private (int Code, string Out, string Error) RunAtConfirmation(string shown, Action confirming, params string[] args)
     {
         var called = false;
         var result = RunOn(() => _platform.Context, text =>
         {
-            if (called || !text.StartsWith("Undo ", StringComparison.Ordinal))
+            if (called || !text.StartsWith(shown, StringComparison.Ordinal))
                 return;
             called = true;
             Assert.Null(Lease().Current());

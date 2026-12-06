@@ -543,11 +543,15 @@ internal static class Commands
         var tweaks = chosen.Select(f => f.Fix!).ToList();
         using var hold = LeaseHold.Apply(session.Database, Session.LeaseHolder, tweaks);
         Console.WriteLine();
+        // The engine evaluates each fix again when the run starts, and the PC can change while the question waits.
+        var skips = new Skips();
         var applied = session.Engine(hold).Apply(tweaks, new ApplyOptions
         {
-            CreateRestorePoint = restorePoint, RunKind = ChangeRunKind.ScanFix,
+            CreateRestorePoint = restorePoint, RunKind = ChangeRunKind.ScanFix, Progress = skips,
         }, Console.WriteLine);
-        var code = ReportApply(applied, session.Catalog, hold);
+        // A fix that the run skipped without a result of its own had nothing to do, though the scan found work for it.
+        var unmade = skips.Steps.Where(s => applied.Tweaks.All(t => t.TweakId != s.TweakId)).ToList();
+        var code = ReportApply(applied, session.Catalog, hold, unmade: unmade);
         RestartExplorer(session, applied.RestartExplorer);
         return code;
     }
@@ -1126,8 +1130,13 @@ internal static class Commands
     /// <param name="catalog">Names the tweaks a new driver may have reset.</param>
     /// <param name="hold">Names what a game session holds of a skipped tweak.</param>
     /// <param name="restart">Windows restarts after the run when it needs to and nothing failed.</param>
-    private static int ReportApply(ApplyResult result, TweakCatalog catalog, LeaseHold hold, bool restart = false)
+    /// <param name="unmade">
+    /// The fixes of scan --fix that the run had nothing to do for, each with the engine's reason. The scan found work for each,
+    /// so the PC changed after the scan: a run that changed nothing else did not do what the command asked, and exits 1.
+    /// </param>
+    private static int ReportApply(ApplyResult result, TweakCatalog catalog, LeaseHold hold, bool restart = false, IReadOnlyList<TweakStep>? unmade = null)
     {
+        unmade ??= [];
         if (result.Aborted)
         {
             Console.Error.WriteLine($"Couldn't make a restore point: {result.RestorePointError}");
@@ -1137,9 +1146,9 @@ internal static class Commands
         if (result.BatchId is null)
         {
             // Any tweak listed waits for a game session to end.
-            Console.WriteLine(result.Tweaks.Count == 0 ? "Nothing to change." : "Nothing changed.");
-            PrintSkipped(result, hold);
-            return 0;
+            Console.WriteLine(result.Tweaks.Count == 0 && unmade.Count == 0 ? "Nothing to change." : "Nothing changed.");
+            PrintSkipped(result, hold, unmade);
+            return unmade.Count == 0 ? 0 : 1;
         }
 
         var failed = result.Tweaks.Where(t => t.Error is not null).ToList();
@@ -1155,7 +1164,7 @@ internal static class Commands
             foreach (var k in f.Kept)
                 Console.WriteLine($"    Kept: {k}");
         }
-        PrintSkipped(result, hold);
+        PrintSkipped(result, hold, unmade);
         // In effect from an earlier run, which this one didn't make again after the driver changed.
         foreach (var id in result.Recheck)
             Console.WriteLine($"  Check again: {catalog.Find(id)?.Title ?? id} (the new driver may have reset it). Run zeroframe setup to set it again.");
@@ -1173,17 +1182,35 @@ internal static class Commands
                 : "Restart Windows to finish.");
         else if (restart && !result.RebootNeeded)
             Console.WriteLine("No restart needed.");
-        return failed.Count == 0 ? 0 : 3;
+        return failed.Count > 0 ? 3 : unmade.Count > 0 && result.Tweaks.All(t => t.Changed == 0) ? 1 : 0;
     }
 
     /// <summary>
     /// Tweaks left alone for a reason outside Zeroframe, such as no connection or a game session; the next run tries again,
-    /// so they aren't failures.
+    /// so they aren't failures. Then each fix in <paramref name="unmade"/>, with what to do.
     /// </summary>
-    private static void PrintSkipped(ApplyResult result, LeaseHold hold)
+    private static void PrintSkipped(ApplyResult result, LeaseHold hold, IReadOnlyList<TweakStep> unmade)
     {
+        // A reason can name a profile or a program of the PC, which stays on its line.
         foreach (var s in result.Tweaks.Where(t => t.Skipped is not null))
-            Console.WriteLine($"  Skipped {s.TweakId}: {hold.Explain(s.TweakId, s.Skipped)}");
+            Console.WriteLine($"  Skipped {s.TweakId}: {NvidiaAudit.Printable(hold.Explain(s.TweakId, s.Skipped)!)}");
+        foreach (var s in unmade)
+        {
+            Console.WriteLine($"  Skipped {s.TweakId}: {NvidiaAudit.Printable(s.Message!)}");
+            Console.WriteLine("    The PC is not as the scan found it, so this fix does not apply any more. Run zeroframe scan again.");
+        }
+    }
+
+    /// <summary>Keeps each step that skips a tweak, on the applying thread, so the steps are known when Apply returns.</summary>
+    private sealed class Skips : IProgress<ApplyStep>
+    {
+        public List<TweakStep> Steps { get; } = [];
+
+        public void Report(ApplyStep value)
+        {
+            if (value is TweakStep { Status: TweakStepStatus.Skipped } step)
+                Steps.Add(step);
+        }
     }
 
     private static int Select(CommandLine line, Session session)
