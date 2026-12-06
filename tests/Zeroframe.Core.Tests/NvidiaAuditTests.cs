@@ -27,6 +27,8 @@ public class NvidiaAuditTests
     private const uint ShaderCacheOff = 0;
     private const uint CacheSize = 0x00AC8497;
     private const uint CacheSizeUnlimited = 0xFFFFFFFF;
+    // PS_TEXFILTER_NO_NEG_LODBIAS: OFF 0, ON 1.
+    private const uint NegativeLodBias = 0x0019BB68;
 
     private const string ValorantExe = "VALORANT-Win64-Shipping.exe";
     private const string RainbowSixExe = "RainbowSix.exe";
@@ -89,6 +91,18 @@ public class NvidiaAuditTests
         Assert.Equal("Base Profile", underPreset.Base!.Name);
         Assert.Equal(new[] { "Vertical Sync = Off" }, Shown(underPreset.Base));
         Assert.Equal(new[] { "Tool" }, underPreset.Others.Select(p => p.Name));
+    }
+
+    /// <summary>The report names the values of a setting that changes what a player sees as the NVIDIA Control Panel does.</summary>
+    [Theory]
+    [InlineData(0u, "Allow")]
+    [InlineData(1u, "Clamp")]
+    public void Negative_LOD_bias_values_have_the_Control_Panel_labels(uint value, string label)
+    {
+        var fake = new FakePlatform();
+        fake.Nvidia.Global.User[NegativeLodBias] = value;
+
+        Assert.Equal(new[] { $"Texture filtering - Negative LOD bias = {label}" }, Shown(Report(fake).Global));
     }
 
     [Fact]

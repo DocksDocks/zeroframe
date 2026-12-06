@@ -436,8 +436,10 @@ public static class NvidiaAudit
             new("LODBIASADJUST", 0x00738E8F, "Texture filtering - LOD Bias", Default: 0, []),
             new("AUTO_LODBIASADJUST", 0x00638E8F, "Texture filtering - Driver Controlled LOD Bias", Default: 1,
                 [new("OFF", 0, "Off"), new("ON", 1, "On")]),
+            // The setting says "no negative LOD bias", so the header's ON (1) clamps a negative LOD bias and OFF (0) allows it,
+            // the NVIDIA Control Panel's Clamp and Allow.
             new("PS_TEXFILTER_NO_NEG_LODBIAS", 0x0019BB68, "Texture filtering - Negative LOD bias", Default: 0,
-                [new("OFF", 0, "Off"), new("ON", 1, "On")]),
+                [new("OFF", 0, "Allow"), new("ON", 1, "Clamp")]),
         ];
         return named.ToDictionary(s => s.Id);
     }
