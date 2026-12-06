@@ -61,7 +61,8 @@ public sealed class NvidiaNip
     /// <summary>
     /// The file: UTF-8 with a byte order mark and a declaration that says so, without namespace attributes. Inspector reads
     /// it with File.ReadAllText, which finds the encoding from the byte order mark. As Inspector's ImportExportUitl writes
-    /// them, DWORD and QWORD values are decimal and binary values are Base64.
+    /// them, DWORD and QWORD values are decimal and binary values are Base64. Text of only white space has
+    /// xml:space="preserve" (<see cref="WriteText"/>).
     /// </summary>
     public byte[] Content()
     {
@@ -89,20 +90,20 @@ public sealed class NvidiaNip
     private static void Write(XmlWriter xml, NvidiaSnapshotProfile profile)
     {
         xml.WriteStartElement("Profile");
-        xml.WriteElementString("ProfileName", profile.Name);
+        WriteText(xml, "ProfileName", profile.Name);
         // Inspector's spelling.
         xml.WriteStartElement("Executeables");
         foreach (var program in profile.Programs)
-            xml.WriteElementString("string", program.Name);
+            WriteText(xml, "string", program.Name);
         xml.WriteEndElement();
         xml.WriteStartElement("Settings");
         foreach (var setting in profile.Settings.Where(s => s.UserValue))
         {
             var (value, type) = Text(setting.Value);
             xml.WriteStartElement("ProfileSetting");
-            xml.WriteElementString("SettingNameInfo", setting.Name);
+            WriteText(xml, "SettingNameInfo", setting.Name);
             xml.WriteElementString("SettingID", setting.Id.ToString(CultureInfo.InvariantCulture));
-            xml.WriteElementString("SettingValue", value);
+            WriteText(xml, "SettingValue", value);
             xml.WriteElementString("ValueType", type);
             xml.WriteEndElement();
         }
@@ -116,6 +117,24 @@ public sealed class NvidiaNip
             xml.WriteEndElement();
         }
         xml.WriteEndElement();
+        xml.WriteEndElement();
+    }
+
+    /// <summary>
+    /// An element with its text. Inspector's reader (XmlSerializer) gives back text of only white space as empty text, except
+    /// where xml:space="preserve" applies, so such text gets that attribute; the xml prefix needs no namespace declaration.
+    /// Each other element is as XmlWriter.WriteElementString writes it.
+    /// </summary>
+    private static void WriteText(XmlWriter xml, string name, string text)
+    {
+        if (text.Length == 0 || text.AsSpan().IndexOfAnyExcept(XmlWhiteSpace) >= 0)
+        {
+            xml.WriteElementString(name, text);
+            return;
+        }
+        xml.WriteStartElement(name);
+        xml.WriteAttributeString("xml", "space", null, "preserve");
+        xml.WriteString(text);
         xml.WriteEndElement();
     }
 
@@ -133,8 +152,8 @@ public sealed class NvidiaNip
     /// <summary>The first data of the profile that the file cannot hold; null when the file can hold all of it.</summary>
     private static string? Unsupported(NvidiaSnapshotProfile profile)
     {
-        if (TextFault(profile.Name) is { } inName)
-            return $"{inName} (the profile name)";
+        if (!XmlText(profile.Name))
+            return $"{ForbiddenCharacter} (the profile name)";
         // An import of Inspector merges program names that are the same when it ignores case (InvariantCultureIgnoreCase).
         var names = new HashSet<string>(StringComparer.InvariantCultureIgnoreCase);
         foreach (var program in profile.Programs)
@@ -145,8 +164,8 @@ public sealed class NvidiaNip
                 return $"the program {program.Name} with a command line";
             if (program.Metro)
                 return $"the program {program.Name} with the Metro flag";
-            if (TextFault(program.Name) is { } inProgram)
-                return $"{inProgram} (a program name)";
+            if (!XmlText(program.Name))
+                return $"{ForbiddenCharacter} (a program name)";
             // An attribute keeps white space.
             if (!XmlText(program.FindFile))
                 return $"{ForbiddenCharacter} (the find file of {program.Name})";
@@ -160,27 +179,18 @@ public sealed class NvidiaNip
             {
                 NvidiaTypedValue.Float => "a FLOAT value",
                 NvidiaTypedValue.AnsiBytes => "ANSI text that does not convert back to the same bytes",
-                NvidiaTypedValue.AnsiText text => TextFault(text.Text),
-                NvidiaTypedValue.WideText text => TextFault(text.Text),
+                NvidiaTypedValue.AnsiText { Text: var text } when !XmlText(text) => ForbiddenCharacter,
+                NvidiaTypedValue.WideText { Text: var text } when !XmlText(text) => ForbiddenCharacter,
                 _ => null,
             };
             if (fault is not null)
                 return $"{fault} ({id})";
-            // The import does not read the name of a setting, so only a character that XML forbids matters.
+            // A character that XML forbids breaks the file, also in the name of a setting, which the import does not read.
             if (!XmlText(setting.Name))
                 return $"{ForbiddenCharacter} (the name of {id})";
         }
         return null;
     }
-
-    /// <summary>
-    /// Why the reader of Inspector cannot give back the text of an element: a character that XML 1.0 does not allow, or
-    /// text of only white space, which it reads as empty text. Null for text that it gives back exactly.
-    /// </summary>
-    private static string? TextFault(string text) =>
-        !XmlText(text) ? ForbiddenCharacter
-        : text.Length > 0 && text.AsSpan().IndexOfAnyExcept(XmlWhiteSpace) < 0 ? "text of only white space, which Profile Inspector reads as empty text"
-        : null;
 
     /// <summary>Each character of the text is one that XML 1.0 allows; a surrogate pair counts as one character.</summary>
     private static bool XmlText(string text)

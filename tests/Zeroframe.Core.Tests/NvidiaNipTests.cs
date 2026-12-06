@@ -105,7 +105,6 @@ public sealed class NvidiaNipTests : IDisposable
     [InlineData("a Metro program")]
     [InlineData("a repeated program name")]
     [InlineData("a character that XML 1.0 forbids")]
-    [InlineData("text of only white space")]
     public void Unsupported_profiles_are_left_out(string state)
     {
         var fake = new FakeNvidia();
@@ -149,11 +148,6 @@ public sealed class NvidiaNipTests : IDisposable
                 odd.UserTyped[0x10000003] = new NvidiaTypedValue.WideText("bell\u0007");
                 named = "0x10000003";
                 break;
-            case "text of only white space":
-                // Inspector's reader returns the text of an element with only white space as empty text.
-                odd.UserTyped[0x10000004] = new NvidiaTypedValue.WideText(" \t\r\n");
-                named = "0x10000004";
-                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(state));
         }
@@ -166,6 +160,37 @@ public sealed class NvidiaNipTests : IDisposable
         Assert.Equal("Odd", leftOut.Profile);
         Assert.Contains(named, leftOut.Reason, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(new[] { "Base Profile", "Kept" }, Read(Save(nip)).Select(p => p.ProfileName));
+    }
+
+    /// <summary>
+    /// Text of only white space comes back exactly through the reader of Inspector, which gives such text back as empty text
+    /// unless xml:space="preserve" applies: in the profile name, a program name, and a text value of each type.
+    /// </summary>
+    [Fact]
+    public void Text_of_only_white_space_comes_back_exactly()
+    {
+        var fake = new FakeNvidia();
+        fake.Profiles.Add(new FakeNvidia.FakeProfile(" \t")
+        {
+            Programs = { new NvidiaProgram("\t \t"), new NvidiaProgram("tool.exe") },
+            UserTyped =
+            {
+                [0x10000004] = new NvidiaTypedValue.WideText(" \t\r\n"),
+                [0x10000005] = new NvidiaTypedValue.AnsiText("  "),
+            },
+        });
+        var expected = Assert.Single(fake.Snapshot([], [], customized: true).Customized);
+
+        var nip = NvidiaNip.From([expected]);
+
+        Assert.Empty(nip.LeftOut);
+        var path = Save(nip);
+        var read = Assert.Single(Read(path));
+        Assert.Equal(expected.Name, read.ProfileName);
+        Assert.Equal(expected.Programs.Select(p => p.Name), read.Executeables);
+        Assert.Equal(expected.Settings.Select(s => (s.Id, s.Value)), read.Settings.Select(s => (s.SettingId, Imported(s))));
+        // The xml prefix needs no namespace declaration, so the file still has no namespace attributes.
+        Assert.DoesNotContain("xmlns", File.ReadAllText(path), StringComparison.Ordinal);
     }
 
     /// <summary>Reads a file as Profile Inspector's XMLHelper does: File.ReadAllText, then XmlSerializer through a StringReader.</summary>
