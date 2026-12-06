@@ -812,6 +812,38 @@ public sealed class ScannerTests : IDisposable
     }
 
     [Theory]
+    [InlineData("Shader Cache Off", "Shader Cache = On")]
+    [InlineData("size 0", "Shader disk cache maximum size above 0")]
+    [InlineData("size 0 and a driver default of 0", "Shader disk cache maximum size above 0")]
+    [InlineData("size below the driver default", "Shader disk cache maximum size of at least 16 GB (the driver default)")]
+    public void Nvidia_cache_findings_expect_a_value_without_the_problem(string state, string expected)
+    {
+        var fake = Clean();
+        var global = fake.Nvidia.Global;
+        switch (state)
+        {
+            case "Shader Cache Off":
+                global.User[ShaderCache] = CacheOff;
+                break;
+            case "size 0":
+                global.User[CacheSize] = 0;
+                break;
+            case "size 0 and a driver default of 0":
+                // A size of 0 is the problem, so the default of 0 is not the value to expect.
+                fake.Nvidia.Defaults[CacheSize] = new NvidiaTypedValue.Dword(0);
+                global.User[CacheSize] = 0;
+                break;
+            case "size below the driver default":
+                global.User[CacheSize] = 256;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(state));
+        }
+
+        Assert.Equal(expected, Assert.Single(Scan(fake).Findings).Expected);
+    }
+
+    [Theory]
     [InlineData("global profile")]
     [InlineData("shared profile")]
     [InlineData("cache size zero")]

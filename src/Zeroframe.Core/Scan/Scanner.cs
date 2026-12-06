@@ -681,10 +681,17 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
         };
     }
 
-    private static string CacheExpected(NvidiaCacheValue value) =>
-        value.Fault == NvidiaCacheFault.Off ? $"{value.Setting} = {CacheOn.Label}"
-        : value.DefaultText is { } fallback ? $"{value.Setting} of at least {fallback} (the driver default)"
-        : $"{value.Setting} above 0";
+    /// <summary>
+    /// A value without the problem: Shader Cache On for Off, a size limit above 0 for a size of 0, and at least the driver
+    /// default for a size below a positive default. A default of 0 is no size to expect, because a size of 0 is the problem.
+    /// </summary>
+    private static string CacheExpected(NvidiaCacheValue value) => value switch
+    {
+        { Fault: NvidiaCacheFault.Off } => $"{value.Setting} = {CacheOn.Label}",
+        { Fault: NvidiaCacheFault.SmallSize, Default: NvidiaTypedValue.Dword { Value: > 0 } } =>
+            $"{value.Setting} of at least {value.DefaultText} (the driver default)",
+        _ => $"{value.Setting} above 0",
+    };
 
     /// <summary>The steps by hand for one problem, on one line.</summary>
     private static string CacheStep(NvidiaCacheProfile profile, NvidiaCacheValue value)
