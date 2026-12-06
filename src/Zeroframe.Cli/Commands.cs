@@ -551,9 +551,9 @@ internal static class Commands
             CreateRestorePoint = restorePoint, RunKind = ChangeRunKind.ScanFix, Progress = skips,
         }, PrintEngineLine);
         // A fix that the run skipped without a result of its own had nothing to do, though the scan found work for it: the PC
-        // changed after the scan. A fix that is in place now, such as one that another tool made, needs nothing more.
-        var unmade = skips.Steps.Where(s => applied.Tweaks.All(t => t.TweakId != s.TweakId)
-            && reader.Evaluate(tweaks.Single(t => t.Id == s.TweakId)).State != TweakState.Applied).ToList();
+        // changed after the scan. A fix that was in place when the run skipped it, such as one that another tool made, needs
+        // nothing more. The state is the one that the run saw: a read after the run can see another state.
+        var unmade = skips.Steps.Where(s => s.State != TweakState.Applied && applied.Tweaks.All(t => t.TweakId != s.TweakId)).ToList();
         var code = ReportApply(applied, session.Catalog, hold, unmade: unmade);
         RestartExplorer(session, applied.RestartExplorer);
         return code;
@@ -1135,8 +1135,9 @@ internal static class Commands
     /// <param name="hold">Names what a game session holds of a skipped tweak.</param>
     /// <param name="restart">Windows restarts after the run when it needs to and nothing failed.</param>
     /// <param name="unmade">
-    /// The fixes of scan --fix that the run had nothing to do for, each with the engine's reason. The scan found work for each,
-    /// so the PC changed after the scan: a run that changed nothing else did not do what the command asked, and exits 1.
+    /// The fixes of scan --fix that the run skipped with nothing to do and not in place, each with the engine's reason. The scan
+    /// found work for each, so the PC changed after the scan: a run that changed nothing else did not do what the command
+    /// asked, and exits 1.
     /// </param>
     private static int ReportApply(ApplyResult result, TweakCatalog catalog, LeaseHold hold, bool restart = false, IReadOnlyList<TweakStep>? unmade = null)
     {

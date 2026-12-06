@@ -118,6 +118,12 @@ public sealed record TweakStep(string BatchId, int Index, int Total, string Twea
 {
     /// <summary>The finished tweak's changes take effect after a restart (<see cref="TweakApplyResult.RebootNeeded"/>).</summary>
     public bool RebootNeeded { get; init; }
+
+    /// <summary>
+    /// For a skipped tweak, its state when the run skipped it: Applied for a tweak that was already in place. Null for the
+    /// other steps.
+    /// </summary>
+    public TweakState? State { get; init; }
 }
 
 /// <param name="Changed">Changes in effect; for a failed tweak, the ones its rollback couldn't undo or left in place on purpose.</param>
@@ -405,6 +411,7 @@ public sealed partial class TweakEngine
                     options.Progress?.Report(new TweakStep(batchId, index, reports.Count, reports[index].Tweak.Id, status, message, changed)
                     {
                         RebootNeeded = rebootNeeded,
+                        State = status == TweakStepStatus.Skipped ? reports[index].State : null,
                     });
 
                 // What an open game session holds stays as the session set it until the game closes: its undo would otherwise put

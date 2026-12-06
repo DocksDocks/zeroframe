@@ -473,6 +473,58 @@ public sealed class CliChangeTests : IDisposable
     }
 
     [Fact]
+    public void A_scan_fix_in_place_when_the_run_starts_needs_nothing_more_whatever_a_later_read_gives()
+    {
+        var valorant = ValorantCacheOff();
+        var reads = 0;
+
+        // Another tool makes the fix at the confirmation. The first check of the run reads it in place; each later read fails.
+        var (code, output, _) = RunAtConfirmation("  ! nvidia-shader-cache-valorant ", () =>
+        {
+            valorant.User[ShaderCache] = 1;
+            _platform.Nvidia.ReadingApp = _ =>
+            {
+                if (++reads > 1)
+                    throw new InvalidOperationException("The NVIDIA driver did not answer.");
+            };
+        }, "scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+
+        Assert.Equal(0, code);
+        var lines = Lines(output);
+        Assert.Contains("Nothing to change.", lines);
+        Assert.DoesNotContain(lines, l => l.Contains("Run zeroframe scan again", StringComparison.Ordinal));
+        Assert.Empty(Journal.List());
+    }
+
+    [Fact]
+    public void A_scan_fix_that_the_run_skips_as_changed_is_reported_whatever_a_later_read_gives()
+    {
+        var scanned = ValorantCacheOff();
+        var replacement = new FakeNvidia.FakeProfile("VALORANT") { Apps = { ValorantExe }, User = { [ShaderCache] = 0 } };
+        var reads = 0;
+
+        // At the confirmation, another tool puts a new profile for the game in place of the one that the scan certified. After
+        // the first check of the run, which skips the fix, the tool turns Shader Cache on in the new profile.
+        var (code, output, _) = RunAtConfirmation("  ! nvidia-shader-cache-valorant ", () =>
+        {
+            _platform.Nvidia.Profiles.Remove(scanned);
+            _platform.Nvidia.Profiles.Add(replacement);
+            _platform.Nvidia.ReadingApp = _ =>
+            {
+                if (++reads > 1)
+                    replacement.User[ShaderCache] = 1;
+            };
+        }, "scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+
+        Assert.Equal(1, code);
+        AssertFollow(Lines(output),
+            "Nothing changed.",
+            $"  Skipped scan.nvidia-shader-cache-valorant: NVIDIA profile for {ValorantExe}: the profile is not the profile that the scan certified. Review Program Settings in NVIDIA Control Panel and try again.",
+            "    The PC is not as the scan found it, so this fix does not apply any more. Run zeroframe scan again.");
+        Assert.Empty(Journal.List());
+    }
+
+    [Fact]
     public void A_scan_fix_whose_profile_changed_while_the_restore_point_was_made_fails_with_its_reason()
     {
         var scanned = ValorantCacheOff();
