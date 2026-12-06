@@ -731,6 +731,7 @@ internal static class Commands
     private static int Nvidia(CommandLine line, Session session)
     {
         line.Allow("nip", "yes");
+        line.ExpectPositional(0, "nvidia [--nip <file> [--yes]]");
         // As export-profile does, it refuses an existing file before it reads anything.
         var nip = line.Value("nip") is { } file ? NewFile(file, line) : null;
         Console.WriteLine("Reading the NVIDIA driver settings (nothing changes)...");

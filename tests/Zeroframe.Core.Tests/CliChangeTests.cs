@@ -302,6 +302,18 @@ public sealed class CliChangeTests : IDisposable
     }
 
     [Fact]
+    public void The_Nvidia_report_refuses_a_file_without_nip()
+    {
+        var file = _folder.Track("backup.nip");
+
+        // A usage error, which the CLI reports with exit code 2.
+        var refused = Assert.Throws<UsageException>(() => Run("nvidia", file));
+
+        Assert.Equal("Usage: zeroframe nvidia [--nip <file> [--yes]]", refused.Message);
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
     public void The_Nvidia_report_without_a_driver_saves_nothing()
     {
         var file = _folder.Track("profiles.nip");
