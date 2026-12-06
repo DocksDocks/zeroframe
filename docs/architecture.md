@@ -151,7 +151,7 @@ state, and an absent diagnostic record is not evidence that no change occurred.
 | --- | --- |
 | `src/Zeroframe.Host` | `HostMethods.cs` (every method the UI calls), `Contract.cs` (the records they exchange), `RpcDispatcher.cs` (requests, replies, events, error codes), `HostServices.cs`, `AppOrigin.cs` (which origin may call), `TypeScriptContract.cs` (writes `ui/src/bridge/contract.ts`) |
 | `src/Zeroframe.App` | WPF window: `MainWindow.xaml.cs` (WebView2, web messages), `UiSource.cs` (dev server, `--dist` or the `ui` folder), `SmokeRun.cs`, `AppLog.cs`, `ShellLauncher.cs` (opens links as the signed-in user, unelevated, through Explorer) |
-| `src/Zeroframe.Cli` | `zeroframe.exe`: `CommandLine.cs`, `Commands.cs`, `Session.cs` |
+| `src/Zeroframe.Cli` | `zeroframe.exe`: `CommandLine.cs`, `Commands.cs`, `Session.cs`, `PrintableWriter.cs` (the output rule: a control or format character from the PC prints as its code) |
 | `ui` | React UI. `src/bridge`: `index.ts` picks the WebView2 bridge (`webview.ts`) or the mock (`mock.ts` + `fixtures.ts`) in a browser; `contract.ts` is generated, `types.ts` adds the UI's own. `src/screens` (one per sidebar page), `src/components` (`ui/` holds the shadcn/Base UI parts), `src/lib` (state, labels, routing, and `apply-flow.ts`, which follows runs and undos and takes up the one running when the page loads again, from `changes.status`) |
 | `tests/Zeroframe.Core.Tests` | xUnit, one file per area (`EngineTests`, `CatalogTests`, `GuardrailTests`, `Session*Tests`, `DriftGuardTests`, `PipeTests`, `HostTests`, `CliChangeTests` (CLI commands on a fake PC) …). `Fakes/` holds the fake platform and sources; `TempDatabase`/`TempFolder` give each test its own files |
 

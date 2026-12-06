@@ -93,12 +93,32 @@ internal static class Commands
             ["export-profile"] = (line, session) => ExportProfile(line, session ?? new Session()),
         };
 
+    /// <summary>
+    /// Runs the command of <paramref name="line"/>. Each command writes through <see cref="PrintableWriter"/>, the output rule
+    /// of the CLI, around the console's output and error output; both are as they were when the command ends.
+    /// </summary>
     /// <param name="session">
     /// For the commands that change the undo journal or the saved selection, plan, history, export-profile and the games':
     /// tests pass one on a fake PC, with games of their own.
     /// </param>
     /// <exception cref="InvalidDataException">A game's id is one of <see cref="Verbs"/>: no command runs.</exception>
     public static int Run(CommandLine line, Session? session = null)
+    {
+        var (output, error) = (Console.Out, Console.Error);
+        Console.SetOut(new PrintableWriter(output));
+        Console.SetError(new PrintableWriter(error));
+        try
+        {
+            return RunCommand(line, session);
+        }
+        finally
+        {
+            Console.SetOut(output);
+            Console.SetError(error);
+        }
+    }
+
+    private static int RunCommand(CommandLine line, Session? session)
     {
         var games = Games(session);
         if (GameModules.Refusals([.. games.Select(g => g.Game)], Verbs.Keys.ToHashSet(StringComparer.Ordinal)) is { Count: > 0 } refusals)

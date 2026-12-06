@@ -4,7 +4,8 @@
 # write <file>." for this run's file, with or without its two-space indent. With -ExpectProfile <name>, the file must be
 # there and hold the Profile with that ProfileName and at least one ProfileSetting. Prints "nvidia nip: ok", or the failed
 # check and exits 1, also when the job's processes did not all end. It searches the whole log after the job is closed,
-# then removes the file and the log, and fails when one of them is still there.
+# then removes the file and the log, and fails when one of them is still there. A failed check prints text from the file,
+# such as profile names, with each control and format character as its code.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/nvidia-nip.ps1 [-ExpectProfile <name>]
 
@@ -16,6 +17,24 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'JobLauncher.ps1')
 Assert-NotElevated 'nvidia nip'
+
+# Text, such as a profile name from the file, as part of one line: each control character, line or paragraph separator and
+# format character becomes \u and its four hexadecimal digits, as NvidiaAudit.Printable writes the names in the CLI's
+# output. So the text cannot end the line, add a line, or send the terminal a command.
+function ConvertTo-PrintableText([string]$Text) {
+    $escaped = @([Globalization.UnicodeCategory]::Control, [Globalization.UnicodeCategory]::Format,
+        [Globalization.UnicodeCategory]::LineSeparator, [Globalization.UnicodeCategory]::ParagraphSeparator)
+    $printable = New-Object Text.StringBuilder
+    foreach ($c in $Text.ToCharArray()) {
+        if ($escaped -contains [char]::GetUnicodeCategory($c)) {
+            [void]$printable.AppendFormat('\u{0:X4}', [int]$c)
+        }
+        else {
+            [void]$printable.Append($c)
+        }
+    }
+    $printable.ToString()
+}
 
 $root = Get-RepoRoot
 $cli = Join-Path $root 'src\Zeroframe.Cli\bin\Debug\net10.0-windows\zeroframe.exe'
@@ -105,7 +124,8 @@ finally {
 
 # A file that this run wrote and could not remove fails it; Remove-VerifyFile printed why.
 $kept = @(@($nip, $log) | Where-Object { Test-Path -LiteralPath $_ })
-if ($failure) { Write-Host "nvidia nip: $failure" }
+# A failed check can hold text from the file, such as the profile names that it holds.
+if ($failure) { Write-Host "nvidia nip: $(ConvertTo-PrintableText $failure)" }
 foreach ($path in $kept) { Write-Host "nvidia nip: could not remove $path" }
 if ($failure -or $kept.Count -gt 0) { exit 1 }
 if ($nothing) { Write-Host $nothing.Line.Trim() }

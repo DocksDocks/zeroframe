@@ -142,6 +142,24 @@ public sealed class CliChangeTests : IDisposable
     }
 
     [Fact]
+    public void A_command_prints_control_and_format_characters_from_the_PC_as_their_codes()
+    {
+        // A read error of the NVIDIA driver that names a profile, and the signed-in account, each with a terminal command (ESC)
+        // and a character that turns the text around (U+202E). The command prints the error to its output and the account to
+        // its error output.
+        const string injected = "\u001B[2J\u202E";
+        _platform.Nvidia.ReadingApp = _ => throw new InvalidOperationException($"Can't look up NVIDIA profile \"VALORANT{injected}\"");
+        _otherAccount = new OtherAccount(@"PC\admin", @"PC\you" + injected);
+
+        var (code, output, error) = Run("show", "nvidia.valorant-max-power");
+
+        Assert.Equal(0, code);
+        Assert.Contains(Lines(output), l => l.Contains(@"Can't look up NVIDIA profile ""VALORANT\u001B[2J\u202E""", StringComparison.Ordinal));
+        Assert.Contains(@"Zeroframe runs as PC\admin, not PC\you\u001B[2J\u202E, so your own settings are left out", error);
+        Assert.All(Lines(output).Concat(Lines(error)), NvidiaAuditTests.AssertOneLine);
+    }
+
+    [Fact]
     public void The_drivers_report_lists_interrupts_when_the_platforms_facts_fail()
     {
         var (code, output, _) = RunOn(() => throw new InvalidOperationException("WMI didn't answer."), "drivers");

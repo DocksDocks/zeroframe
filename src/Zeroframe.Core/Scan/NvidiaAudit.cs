@@ -416,7 +416,11 @@ public static class NvidiaAudit
         return printable.ToString();
     }
 
-    private static bool Escaped(char c) => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
+    /// <summary>
+    /// A character that <see cref="Printable"/> writes as its code: a control character, a line or paragraph separator, or a
+    /// format character. The CLI writes its whole output with the same rule, but keeps line feeds, carriage returns and tabs.
+    /// </summary>
+    public static bool Escaped(char c) => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
         or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
 
     private static Dictionary<uint, NvidiaSetting> NameSettings()
