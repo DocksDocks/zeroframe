@@ -2,7 +2,7 @@
 name: verify
 description: "Use when checking a change to Zeroframe end to end: build it, drive the CLI's read-only plan and checklist page and its usage error, open the browser preview on demo data and click every page, run the desktop app's smoke run, and stop everything. Not for unit tests (run scripts\\gates.ps1), a release, or changing this PC."
 metadata:
-  updated: "2026-12-05"
+  updated: "2026-12-06"
 ---
 
 # Verify Zeroframe
@@ -24,7 +24,10 @@ changing this PC.
   `/verify-<id>/` with a new id for each launch (`--base`). U1 is ready only when that URL serves a page that loads
   `/verify-<id>/@vite/client`, which no other server serves, and V4 and V5 open the URL U1 printed.
 - The scripts keep their logs and files in `zeroframe-verify` in this worktree's git folder (the `.git` folder, or the
-  folder a worktree's `.git` file names) and remove each one they wrote. B2 leaves `ui/dist`, which git ignores.
+  folder a worktree's `.git` file names) and remove each one they wrote. A file that the CLI saves goes in a folder of
+  the run's own there, with the new file that the CLI writes first (`.zeroframe-<8 hexadecimal digits>.tmp`); V2 and V9
+  also remove that new file when the job ended the CLI before the save, and then the folder. B2 leaves `ui/dist`, which
+  git ignores.
 - U1 runs until U3 stops it: start it as a background command of the harness (omp: an `async` bash call or a service;
   Claude Code: a background Bash command), never in the foreground. After U1 started, U3 is the stop, also when a
   later command fails.
@@ -83,7 +86,7 @@ and, in it, the profile with that name and at least one `ProfileSetting`.
 | V1 prints `This needs admin rights` | `plan` stopped reading only | `Plan` in `src/Zeroframe.Cli/Commands.cs` and `Session` in `src/Zeroframe.Cli/Session.cs`: an unelevated `plan` must use the default selection |
 | `checklist html: no Debug CLI at <path>`, `nvidia report: no Debug CLI at <path>`, `nvidia nip: no Debug CLI at <path>` or `app smoke: no Debug app at <path>` | B1 did not run, or the Debug output path moved | Run B1; otherwise find the new path in the project's `bin\Debug` folder and update the script |
 | `nvidia report: no line starts "NVIDIA driver "; the CLI says: No NVIDIA driver answered on this PC.` with `-ExpectDriver` | NVAPI did not answer: the PC has no NVIDIA driver, or the driver did not load | Use `-ExpectDriver` only on a PC with an NVIDIA driver; else `IsAvailable` in `src/Zeroframe.Core/Platform/Windows/WindowsNvidiaProfiles.cs` |
-| `nvidia report: could not remove <path>` or `nvidia nip: could not remove <path>`, after `Couldn't remove <path>: <error>` | The flow did not remove the log or the file that it wrote: another program holds it open without delete sharing (for example an editor, a virus scanner or the search indexer), or the account cannot delete it; `<error>` says which | Close the program that holds the file, remove the file through the Recycle Bin, and run the flow again; never end a process that this skill did not start |
+| `checklist html: could not remove <path>`, `nvidia report: could not remove <path>` or `nvidia nip: could not remove <path>`, after `Couldn't remove <path>: <error>` | The flow did not remove the log, the file that it wrote, the new file that the CLI wrote first, or the run's folder: another program holds a file open without delete sharing (for example an editor, a virus scanner or the search indexer), or the account cannot delete it; `<error>` says which | Close the program that holds the file, remove the file through the Recycle Bin, and run the flow again; never end a process that this skill did not start |
 | Another `nvidia report: ...` line, after the CLI's output | `zeroframe nvidia` failed, ran longer than 120 s, or printed no reading line or driver line | `Nvidia` and `NvidiaLines` in `src/Zeroframe.Cli/Commands.cs` print these lines; the output above names the error |
 | `nvidia nip: the CLI saved no file ...` with `-ExpectProfile <name>` | No profile has a user value, a user-added profile or program, or the file cannot hold the data of each one; the CLI's line follows `it says:` | Use `-ExpectProfile` only with a profile that holds a user value; the CLI's output above names each profile that it left out |
 | Another `nvidia nip: ...` line, after the CLI's output | `zeroframe nvidia --nip <file>` failed, or the file is not the XML of a Profile Inspector export, or it does not hold the expected profile and its settings | `SaveNip` in `src/Zeroframe.Cli/Commands.cs` and `NvidiaNip` in `src/Zeroframe.Core/Scan/NvidiaNip.cs` |

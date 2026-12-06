@@ -639,3 +639,34 @@ function Remove-VerifyFile([string]$Path) {
         Write-Host "Couldn't remove ${Path}: $($_.Exception.Message)"
     }
 }
+
+# A new folder of one run's own in the verify folder, for a file that the CLI saves there. The CLI writes a new file in the
+# same folder first (.zeroframe-<8 hexadecimal digits>.tmp), then puts it at the file's path, so a CLI that the job ends
+# between the two leaves that new file in this folder, where Remove-VerifyFolder finds it.
+function New-VerifyFolder([string]$Root, [string]$Prefix) {
+    $folder = New-VerifyPath $Root $Prefix ''
+    [void](New-Item -ItemType Directory -Path $folder)
+    $folder
+}
+
+# Each new file that the CLI wrote in $Folder and did not put at the path of the file that it saves.
+function Get-VerifyStagedFile([string]$Folder) {
+    if ($Folder -and (Test-Path -LiteralPath $Folder -PathType Container)) {
+        Get-ChildItem -LiteralPath $Folder -File -Force | Where-Object { $_.Name -like '.zeroframe-*.tmp' } | ForEach-Object { $_.FullName }
+    }
+}
+
+# Removes each new file that the CLI left in $Folder (Get-VerifyStagedFile), then the folder, which holds nothing more
+# unless the run left another file there. It never removes a file that it does not know, and it says so for each one
+# that it cannot remove, as Remove-VerifyFile does.
+function Remove-VerifyFolder([string]$Folder) {
+    foreach ($staged in @(Get-VerifyStagedFile $Folder)) { Remove-VerifyFile $staged }
+    if (-not $Folder -or -not (Test-Path -LiteralPath $Folder -PathType Container)) { return }
+    try {
+        # Not Remove-Item, which asks before it removes a folder that holds files.
+        [IO.Directory]::Delete($Folder)
+    }
+    catch {
+        Write-Host "Couldn't remove ${Folder}: $($_.Exception.GetBaseException().Message.Trim())"
+    }
+}

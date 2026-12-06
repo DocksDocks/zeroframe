@@ -7,13 +7,14 @@ namespace Zeroframe.Core.Tests;
 
 /// <summary>
 /// The verify skill's helpers in .agents/skills/verify/scripts/JobLauncher.ps1, run in Windows PowerShell 5.1 as the
-/// skill runs them. Confirm-PageReady, Read-PageBody, Find-InstanceId, Wait-StopAcknowledgement and Read-LogText are
-/// called with fixed inputs: Read-PageBody reads a scripted stream that runs a stop, an ended program or a spent budget
-/// inside a chosen read, directly and through Test-PageServes answered by a scripted response; the file helpers run with
-/// Test-Path and Start-Sleep shadowed and the stop lookup with Find-InstanceId shadowed, so nothing depends on how fast
-/// anything runs. Test-PageServes, the preview readiness probe, also runs against loopback servers that each answer one
-/// request their own way, in cases whose result doesn't depend on timing; every one first checks that its server
-/// accepted the probe and sent what the case says.
+/// skill runs them. Confirm-PageReady, Read-PageBody, Find-InstanceId, Wait-StopAcknowledgement, Read-LogText and
+/// Remove-VerifyFolder are called with fixed inputs: Read-PageBody reads a scripted stream that runs a stop, an ended
+/// program or a spent budget inside a chosen read, directly and through Test-PageServes answered by a scripted response;
+/// the file helpers run with Test-Path and Start-Sleep shadowed and the stop lookup with Find-InstanceId shadowed, so
+/// nothing depends on how fast anything runs; Remove-VerifyFolder runs on folders that the test made, one with a file that
+/// another handle holds. Test-PageServes, the preview readiness probe, also runs against loopback servers that each
+/// answer one request their own way, in cases whose result doesn't depend on timing; every one first checks that its
+/// server accepted the probe and sent what the case says.
 /// </summary>
 public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassFixture<VerifyScriptTests.ScriptRun>
 {
@@ -189,6 +190,18 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
         Assert.Equal("False", run.Probe("no-length"));
     }
 
+    // Remove-VerifyFolder on the folder of a run, after its job ended the CLI: the count of new files that the CLI wrote
+    // first and that are still there, and whether the folder is still there.
+
+    [Fact]
+    public void A_new_file_that_the_CLI_left_goes_and_then_its_folder() => Assert.Equal("0|False", run.Unit("folder-staged"));
+
+    [Fact]
+    public void A_new_file_that_another_handle_holds_stays_with_its_folder() => Assert.Equal("1|True", run.Unit("folder-held"));
+
+    [Fact]
+    public void A_file_that_the_run_does_not_know_stays_with_its_folder() => Assert.Equal("0|True|True", run.Unit("folder-other"));
+
     /// <summary>One PowerShell run for every case, which compiles the launcher once.</summary>
     public sealed class ScriptRun : IDisposable
     {
@@ -360,6 +373,10 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
             var stopFinished = _files.Track("stop-finished.instance");
             var stopStale = _files.Track("stop-stale.instance");
             var stopUnanswered = _files.Track("stop-unanswered.instance");
+            _files.Write(@"folder-staged\.zeroframe-0123abcd.tmp", "staged");
+            _files.Write(@"folder-held\.zeroframe-4567cdef.tmp", "staged");
+            _files.Write(@"folder-other\.zeroframe-89ab0123.tmp", "staged");
+            _files.Write(@"folder-other\kept.txt", "kept");
             var probes = string.Join(", ", _servers.Select(s => $"@('{s.Key}', '{s.Value.Url}')"));
             var script = $$"""
                 $ErrorActionPreference = 'Stop'
@@ -496,6 +513,20 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
                     $ready = Test-PageServes $case[1] '{{Marker}}' ([Diagnostics.Stopwatch]::StartNew()) 30000 (New-Event $false) (New-JobStandIn (New-Event $false))
                     "probe:$($case[0])=$ready"
                 }
+
+                # Remove-VerifyFolder: a new file that a handle holds without delete sharing stays, and so does a file that
+                # the run does not know, each with its folder.
+                $folders = {{Quote(_files.Root)}}
+                function Remove-Scripted([string]$Name) {
+                    $f = Join-Path $folders $Name
+                    Remove-VerifyFolder $f
+                    "$(@(Get-VerifyStagedFile $f).Count)|$(Test-Path -LiteralPath $f)"
+                }
+                "unit:folder-staged=$(Remove-Scripted 'folder-staged')"
+                $holder = [IO.File]::Open((Join-Path $folders 'folder-held\.zeroframe-4567cdef.tmp'), 'Open', 'Read', 'Read')
+                try { "unit:folder-held=$(Remove-Scripted 'folder-held')" } finally { $holder.Dispose() }
+                [void](Remove-Scripted 'folder-held')
+                "unit:folder-other=$(Remove-Scripted 'folder-other')|$(Test-Path -LiteralPath (Join-Path $folders 'folder-other\kept.txt'))"
                 """;
             var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
             {
@@ -504,8 +535,10 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
-            foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
-                         Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) })
+            // A file, as the skill runs its scripts: a command line holds at most 32,767 characters, which an encoded command
+            // of all the cases passes. UTF-8 with a byte order mark, which Windows PowerShell reads as UTF-8.
+            var units = _files.Write("units.ps1", script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", units })
                 start.ArgumentList.Add(argument);
             using var powershell = Process.Start(start)!;
             var standardError = powershell.StandardError.ReadToEndAsync();

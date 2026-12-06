@@ -1511,7 +1511,8 @@ internal static class Commands
     /// characters that a name can have. Then it puts that file at the path, so a write that fails leaves an existing file as
     /// it was. A file at the path is replaced with File.Replace, which gives the new file the old file's access control list
     /// and attributes; a link at the path is replaced as a name, not the file that it points to. When the write or the
-    /// replacement fails, it deletes the new file.
+    /// replacement fails, it deletes the new file. A process that ends before that leaves the new file: the verify scripts
+    /// remove it by its name (Remove-VerifyFolder in .agents/skills/verify/scripts/JobLauncher.ps1).
     /// </summary>
     /// <param name="overwrite">
     /// The command may replace an existing file. Without it, a file that came after the check of <see cref="NewFile"/> stays,
