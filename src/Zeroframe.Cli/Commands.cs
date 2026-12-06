@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Checklist;
@@ -930,9 +931,7 @@ internal static class Commands
             return;
         }
 
-        var content = nip.Content();
-        using (var file = new FileStream(path, overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            file.Write(content);
+        SaveFile(path, nip.Content(), overwrite);
         Console.WriteLine($"  Saved {path} with {(nip.Saved.Count == 1 ? "1 profile" : $"{nip.Saved.Count} profiles")}:");
         foreach (var profile in nip.Saved)
             Console.WriteLine($"    {NvidiaAudit.Printable(profile.Name)}");
@@ -1040,7 +1039,7 @@ internal static class Commands
         if (line.Value("html") is { } html)
         {
             var path = Path.GetFullPath(html);
-            File.WriteAllText(path, ChecklistHtml.Render(report, Environment.MachineName));
+            SaveFile(path, Encoding.UTF8.GetBytes(ChecklistHtml.Render(report, Environment.MachineName)), overwrite: true);
             Console.WriteLine($"Saved {path}.");
         }
         else
@@ -1414,7 +1413,7 @@ internal static class Commands
         var (selection, _) = session.LoadSelection();
         // The notes say what the file leaves out: what this version has no tweak for, such as an earlier version's pick of Edge.
         Resolve(session.Catalog, selection);
-        File.WriteAllText(path, JsonSerializer.Serialize(SelectionEditor.Clean(selection, session.Catalog), ZeroframeJson.Options));
+        SaveFile(path, JsonSerializer.SerializeToUtf8Bytes(SelectionEditor.Clean(selection, session.Catalog), ZeroframeJson.Options), overwrite: line.Has("yes"));
         Console.WriteLine($"Saved {path}. On another PC: zeroframe apply --profile {CommandLine.Quote(path)}");
         return 0;
     }
@@ -1424,8 +1423,42 @@ internal static class Commands
     {
         var path = Path.GetFullPath(file);
         if (File.Exists(path) && !line.Has("yes"))
-            throw new UsageException($"{path} already exists. Pass --yes to overwrite it.");
+            throw Exists(path);
         return path;
+    }
+
+    private static UsageException Exists(string path) => new($"{path} already exists. Pass --yes to overwrite it.");
+
+    /// <summary>
+    /// Saves <paramref name="content"/> as <paramref name="path"/>. It writes a new file with a random name in the same folder,
+    /// then moves that file onto the path: a write that fails leaves an existing file as it was, and the move replaces a link
+    /// at the path, not the file that the link points to. When the write or the move fails, it deletes the new file.
+    /// </summary>
+    /// <param name="overwrite">
+    /// The command may replace an existing file. Without it, a file that came after the check of <see cref="NewFile"/> stays,
+    /// and the save gets the refusal of that check.
+    /// </param>
+    private static void SaveFile(string path, byte[] content, bool overwrite)
+    {
+        var temporary = Path.Combine(Path.GetDirectoryName(path)!, $"{Path.GetFileName(path)}.{Path.GetRandomFileName()}.tmp");
+        // CreateNew, before the cleanup starts: the cleanup deletes only a file that this save made.
+        var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (file)
+                file.Write(content);
+            File.Move(temporary, path, overwrite);
+        }
+        catch (IOException) when (!overwrite && File.Exists(path))
+        {
+            File.Delete(temporary);
+            throw Exists(path);
+        }
+        catch
+        {
+            File.Delete(temporary);
+            throw;
+        }
     }
 
     /// <summary>

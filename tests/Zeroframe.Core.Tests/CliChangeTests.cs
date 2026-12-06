@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text.Json;
 using Zeroframe.Cli;
@@ -249,6 +251,54 @@ public sealed class CliChangeTests : IDisposable
         Assert.Equal(0, code);
         Assert.Contains($"  Saved {file} with 2 profiles:", Lines(output));
         Assert.Equal(new[] { "Base Profile", ValorantExe }, NvidiaNipTests.Read(file).Select(p => p.ProfileName));
+    }
+
+    [Fact]
+    public void A_nip_file_that_comes_after_the_check_stays_and_the_save_leaves_no_file()
+    {
+        var file = _folder.Track("profiles.nip");
+        // Another program saves a file at the path while the CLI reads the driver settings, after the CLI found no file there.
+        _platform.Nvidia.ReadingApp = _ =>
+        {
+            if (!File.Exists(file))
+                File.WriteAllText(file, "kept");
+        };
+
+        var refused = Assert.Throws<UsageException>(() => Run("nvidia", "--nip", file));
+
+        Assert.Equal($"{file} already exists. Pass --yes to overwrite it.", refused.Message);
+        Assert.Equal("kept", File.ReadAllText(file));
+        // The new file that the save wrote first is gone too.
+        Assert.Equal(new[] { file }, Directory.GetFiles(_folder.Root));
+    }
+
+    /// <summary>
+    /// A command that replaces a file moves a new file onto the path: another name of the old file keeps the old data, as the
+    /// file that a symbolic link points to does.
+    /// </summary>
+    [Theory]
+    [InlineData("nvidia")]
+    [InlineData("export-profile")]
+    [InlineData("checklist")]
+    public void A_replaced_file_leaves_another_name_of_the_old_file_as_it_was(string verb)
+    {
+        var other = _folder.Write("other.txt", "kept");
+        var file = _folder.Track("saved.txt");
+        if (!CreateHardLink(file, other, 0))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        string[] args = verb switch
+        {
+            "nvidia" => ["nvidia", "--nip", file, "--yes"],
+            "export-profile" => ["export-profile", file, "--yes"],
+            _ => ["checklist", "--html", file],
+        };
+
+        var (code, _, _) = Run(args);
+
+        Assert.Equal(0, code);
+        Assert.Equal("kept", File.ReadAllText(other));
+        Assert.NotEqual("kept", File.ReadAllText(file));
+        Assert.Equal(new[] { file, other }.Order(), Directory.GetFiles(_folder.Root).Order());
     }
 
     [Fact]
@@ -1511,4 +1561,8 @@ public sealed class CliChangeTests : IDisposable
         // Nothing changed, so nothing was saved, and the notes show again next time.
         Assert.Contains(EdgePick, SavedSelection!.Include);
     }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLink(string fileName, string existingFile, nint security);
 }
