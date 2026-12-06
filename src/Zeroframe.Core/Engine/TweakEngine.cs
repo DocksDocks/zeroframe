@@ -718,7 +718,15 @@ public sealed partial class TweakEngine
                     writes[entry] = entryWrites;
                 }
                 // An operation that asks for it gets its entry in the writing session, after that session found the PC as
-                // Capture recorded it.
+                // Capture recorded it. That entry joins the batch, and so the rollback, only once it is saved: a save that
+                // fails leaves no entry whose undo could take another program's later change for this one.
+                void AddSavedToJournal()
+                {
+                    _journal.SaveEntry(batch.Id, entry);
+                    batch.Entries.Add(entry);
+                    current = entry;
+                    writes[entry] = entryWrites;
+                }
                 var inSession = handler is IJournalsInWritingSession session && session.JournalsInSession(op) ? session : null;
                 if (inSession is null)
                     AddToJournal();
@@ -730,7 +738,7 @@ public sealed partial class TweakEngine
                 {
                     if (handler is IRecordingHandler recording)
                     {
-                        var made = inSession is null ? recording.Apply(op, entry.Snapshot) : inSession.Apply(op, entry.Snapshot, AddToJournal);
+                        var made = inSession is null ? recording.Apply(op, entry.Snapshot) : inSession.Apply(op, entry.Snapshot, AddSavedToJournal);
                         entry.Snapshot = made.Snapshot;
                         restart |= made.RestartNeeded;
                     }

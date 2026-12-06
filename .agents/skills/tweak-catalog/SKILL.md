@@ -259,7 +259,8 @@ new game needs no other change.
    entry with status Pending before Apply. A recording handler whose op is correct only while the PC is as a scan saw it
    implements `IJournalsInWritingSession` (`Engine/OperationHandler.cs`) and asks for that op: the engine then saves no
    entry before Apply, and Apply calls the journal step in its writing session, after that session's check and before the
-   write. A refusal before that step leaves no entry; a failure after it keeps the entry for the rollback, as for any op.
+   write. A refusal before that step, or a save in it that fails, leaves no entry (the entry joins the rollback only once
+   it is saved); a failure after it keeps the entry for the rollback, as for any op.
 4. Seed it in `FakePlatform.FreshInstall` so the whole-catalog round-trip test covers it.
 5. If it can lower security, extend `Guardrails.Check`.
 6. Give it a DriftGuard route in `Drift/DriftRouting.Route` (`DriftRoutingTests` requires one for every kind):

@@ -468,6 +468,63 @@ public class NvidiaSettingTests
         Assert.Equal(before, fake.Dump());
     }
 
+    /// <summary>
+    /// The fix of a scan whose journal entry cannot be saved in the writing session: nothing is written, and the run keeps no
+    /// entry, so its rollback cannot take a later change of another tool for the fix and undo it.
+    /// </summary>
+    [Fact]
+    public void A_failed_save_in_the_writing_session_leaves_nothing_to_undo()
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake);
+        profile.User[ShaderCache] = CacheOff;
+        var op = new NvidiaSettingOp
+        {
+            App = Game, Setting = "PS_SHADERDISKCACHE", Value = "ON",
+            Replaces = new NvidiaReplacedValue(fake.Nvidia.ReadApp(Game, ShaderCache).Target, "OFF"),
+        };
+        using var database = new TempDatabase();
+        var journal = new ObservedJournal(new SqliteJournalStore(database.Database));
+        var failed = false;
+        journal.Saving = _ =>
+        {
+            if (failed)
+                return;
+            failed = true;
+            // Another tool sets the value of the fix while the save of the entry fails.
+            profile.User[ShaderCache] = CacheOn;
+            throw new IOException("The disk is full.");
+        };
+        var writes = 0;
+        fake.Nvidia.Writing = () => writes++;
+
+        var applied = new TweakEngine(fake.Context, journal).Apply([ScanFix(op)], new ApplyOptions());
+
+        Assert.Equal("The disk is full.", Assert.Single(applied.Tweaks).Error);
+        Assert.Empty(journal.Load(applied.BatchId!)!.Entries);
+        // No write, also no undo of the other tool's value.
+        Assert.Equal(0, writes);
+        Assert.Equal(CacheOn, profile.User[ShaderCache]);
+    }
+
+    /// <summary>A journal that runs <see cref="Saving"/> before it saves an entry: something that happens while Zeroframe saves.</summary>
+    private sealed class ObservedJournal(IJournalStore inner) : IJournalStore
+    {
+        public Action<JournalEntry>? Saving { get; set; }
+
+        public void CreateBatch(JournalBatch batch) => inner.CreateBatch(batch);
+
+        public void SaveEntry(string batchId, JournalEntry entry)
+        {
+            Saving?.Invoke(entry);
+            inner.SaveEntry(batchId, entry);
+        }
+
+        public JournalBatch? Load(string id) => inner.Load(id);
+
+        public IReadOnlyList<BatchSummary> List() => inner.List();
+    }
+
     /// <summary>A scanner fix with this one operation.</summary>
     private static Tweak ScanFix(Operation op) => new()
     {
