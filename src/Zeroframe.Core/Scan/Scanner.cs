@@ -687,14 +687,14 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
     }
 
     /// <summary>
-    /// A value without the problem: Shader Cache On for Off, a size limit above 0 for a size of 0, and at least the driver
-    /// default for a size below a positive default. A default of 0 is no size to expect, because a size of 0 is the problem.
+    /// The smallest value that passes the check: Shader Cache On for Off; for a size of 0 or a size below the default, at
+    /// least the driver default when the default is positive, because a size above 0 but below it is a problem too, and
+    /// otherwise a size limit above 0. A default of 0 is no size to expect, because a size of 0 is the problem.
     /// </summary>
     private static string CacheExpected(NvidiaCacheValue value) => value switch
     {
         { Fault: NvidiaCacheFault.Off } => $"{value.Setting} = {CacheOn.Label}",
-        { Fault: NvidiaCacheFault.SmallSize, Default: NvidiaTypedValue.Dword { Value: > 0 } } =>
-            $"{value.Setting} of at least {value.DefaultText} (the driver default)",
+        { Default: NvidiaTypedValue.Dword { Value: > 0 } } => $"{value.Setting} of at least {value.DefaultText} (the driver default)",
         _ => $"{value.Setting} above 0",
     };
 

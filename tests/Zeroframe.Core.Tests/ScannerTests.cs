@@ -842,7 +842,7 @@ public sealed class ScannerTests : IDisposable
 
     [Theory]
     [InlineData("Shader Cache Off", "Shader Cache = On")]
-    [InlineData("size 0", "Shader disk cache maximum size above 0")]
+    [InlineData("size 0 and a driver default of 16 GB", "Shader disk cache maximum size of at least 16 GB (the driver default)")]
     [InlineData("size 0 and a driver default of 0", "Shader disk cache maximum size above 0")]
     [InlineData("size below the driver default", "Shader disk cache maximum size of at least 16 GB (the driver default)")]
     public void Nvidia_cache_findings_expect_a_value_without_the_problem(string state, string expected)
@@ -854,7 +854,8 @@ public sealed class ScannerTests : IDisposable
             case "Shader Cache Off":
                 global.User[ShaderCache] = CacheOff;
                 break;
-            case "size 0":
+            case "size 0 and a driver default of 16 GB":
+                // A size above 0 but below the default would get a finding again, so the default is the value to expect.
                 global.User[CacheSize] = 0;
                 break;
             case "size 0 and a driver default of 0":
