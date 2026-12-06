@@ -17,7 +17,10 @@ internal sealed class CommandLine
         "profile", "include", "exclude", "tweak", "tier", "category", "profiles", "fix", "account", "html", "done", "undone", "nip",
     };
 
-    /// <summary>The value options that name a file. A path can hold a comma, and a space at its start, so the value stays whole.</summary>
+    /// <summary>
+    /// The value options that name a file. A path can hold a comma, and a space at its start, so the value stays whole. A token
+    /// that starts with "--" is the next option, not the file: "--nip --yes" has no file, and "--nip=--yes" names one.
+    /// </summary>
     private static readonly HashSet<string> FileOptions = new(StringComparer.Ordinal)
     {
         "profile", "html", "nip",
@@ -66,7 +69,7 @@ internal sealed class CommandLine
                 throw new UsageException($"Unknown option --{name}.");
             if (value is null)
             {
-                if (i + 1 >= args.Length)
+                if (i + 1 >= args.Length || (FileOptions.Contains(name) && args[i + 1].StartsWith("--", StringComparison.Ordinal)))
                     throw new UsageException($"--{name} needs a value.");
                 value = args[++i];
             }

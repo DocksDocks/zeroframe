@@ -120,6 +120,19 @@ public class CommandLineTests
         Assert.Equal(" home,office.json", profile.Value("profile"));
     }
 
+    [Theory]
+    [InlineData("nvidia", "nip")]
+    [InlineData("checklist", "html")]
+    [InlineData("plan", "profile")]
+    public void A_file_option_followed_by_another_option_has_no_value(string verb, string option)
+    {
+        var e = Assert.Throws<UsageException>(() => CommandLine.Parse([verb, "--" + option, "--yes"]));
+
+        Assert.Equal($"--{option} needs a value.", e.Message);
+        // After an equals sign, the same text names a file.
+        Assert.Equal("--yes", CommandLine.Parse([verb, $"--{option}=--yes"]).Value(option));
+    }
+
     [Fact]
     public void Blanks_around_and_between_commas_are_dropped()
     {
