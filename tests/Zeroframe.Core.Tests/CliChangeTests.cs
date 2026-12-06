@@ -14,6 +14,19 @@ using Zeroframe.Core.Tests.Fakes;
 
 namespace Zeroframe.Core.Tests;
 
+/// <summary>
+/// A theory that makes a hard link in the temporary folder (<see cref="TempFolder"/>), so it runs only where the drive of that
+/// folder has hard links (NTFS or ReFS), and is skipped elsewhere, such as on exFAT.
+/// </summary>
+internal sealed class NtfsOrRefsTheoryAttribute : TheoryAttribute
+{
+    public NtfsOrRefsTheoryAttribute()
+    {
+        if (new DriveInfo(Path.GetTempPath()).DriveFormat is not ("NTFS" or "ReFS"))
+            Skip = "Makes a hard link: runs only where the temporary folder is on NTFS or ReFS.";
+    }
+}
+
 /// <summary>The CLI's commands that change the undo journal, on a freshly installed fake PC.</summary>
 [Collection(CliConsole.Collection)]
 public sealed class CliChangeTests : IDisposable
@@ -294,7 +307,7 @@ public sealed class CliChangeTests : IDisposable
     /// A command that replaces a file moves a new file onto the path: another name of the old file keeps the old data, as the
     /// file that a symbolic link points to does.
     /// </summary>
-    [Theory]
+    [NtfsOrRefsTheory]
     [InlineData("nvidia")]
     [InlineData("export-profile")]
     [InlineData("checklist")]
