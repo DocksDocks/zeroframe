@@ -1012,7 +1012,10 @@ internal sealed class FakeProcesses : IProcesses
 {
     public HashSet<string> Running { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-    public bool IsRunning(string name) => Running.Contains(name);
+    /// <summary>Thrown instead of an answer, as when Windows cannot list the running programs.</summary>
+    public Exception? Failure { get; set; }
+
+    public bool IsRunning(string name) => Failure is { } failure ? throw failure : Running.Contains(name);
 }
 
 /// <summary>The user's Explorer, which comes back at once unless told otherwise.</summary>

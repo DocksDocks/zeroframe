@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -539,6 +540,55 @@ public class NvidiaSettingTests
         // Neither the fix nor its rollback wrote.
         Assert.Equal(0, writes);
         Assert.Equal(CacheOff, profile.User[ShaderCache]);
+    }
+
+    /// <summary>
+    /// The fix of a scan when the check of the running programs fails after the writing session saved the journal entry:
+    /// nothing is written, and the entry keeps the error as one that wrote nothing, so its rollback does not take a later
+    /// change of another tool for the fix and undo it.
+    /// </summary>
+    [Fact]
+    public void A_failed_process_check_after_the_entry_is_saved_stops_the_write()
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake);
+        profile.User[ShaderCache] = CacheOff;
+        var op = new NvidiaSettingOp
+        {
+            App = Game, Setting = "PS_SHADERDISKCACHE", Value = "ON",
+            Replaces = new NvidiaReplacedValue(fake.Nvidia.ReadApp(Game, ShaderCache).Target, "OFF"),
+        };
+        using var database = new TempDatabase();
+        var journal = new ObservedJournal(new SqliteJournalStore(database.Database));
+        var saves = 0;
+        journal.Saving = _ =>
+        {
+            saves++;
+            if (saves == 1)
+            {
+                // The writing session saves the entry. Then Windows cannot list the running programs.
+                fake.Processes.Failure = new Win32Exception(5, "Can't list running programs.");
+            }
+            else if (saves == 2)
+            {
+                // The run saves the error on the entry. Windows lists the programs again, and another tool sets the value of the fix.
+                fake.Processes.Failure = null;
+                profile.User[ShaderCache] = CacheOn;
+            }
+        };
+        var writes = 0;
+        fake.Nvidia.Writing = () => writes++;
+
+        var applied = new TweakEngine(fake.Context, journal).Apply([ScanFix(op)], new ApplyOptions());
+
+        var error = Assert.Single(applied.Tweaks).Error;
+        Assert.Equal("Can't list running programs.", error);
+        var entry = Assert.Single(journal.Load(applied.BatchId!)!.Entries);
+        Assert.Equal(error, entry.Error);
+        Assert.True(entry.Snapshot.Deserialize<NvidiaSettingSnapshot>(ZeroframeJson.Options)!.NoWrite);
+        // Neither the fix nor its rollback wrote, so the value of the other tool stays.
+        Assert.Equal(0, writes);
+        Assert.Equal(CacheOn, profile.User[ShaderCache]);
     }
 
     /// <summary>A journal that runs <see cref="Saving"/> before it saves an entry: something that happens while Zeroframe saves.</summary>

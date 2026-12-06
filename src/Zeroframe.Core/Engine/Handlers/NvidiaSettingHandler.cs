@@ -88,7 +88,8 @@ public sealed class NvidiaSettingHandler(PlatformContext platform)
     /// <summary>
     /// Changes the captured user value in one writing session. The session checks that the profile and the user value are
     /// what Capture recorded and that the game is closed, then runs <paramref name="journal"/> when there is one and checks
-    /// again that the game is closed, and only then writes.
+    /// again that the game is closed, and only then writes. A failure before the write, that second check included, writes
+    /// nothing, so the entry gets <see cref="NvidiaSettingSnapshot.NoWrite"/> and its rollback writes nothing either.
     /// </summary>
     private AppliedChange Write(NvidiaSettingOp op, JsonNode? captured, Action? journal)
     {
@@ -104,20 +105,32 @@ public sealed class NvidiaSettingHandler(PlatformContext platform)
                     if (journal is null)
                         return;
                     journal();
-                    // The game can start while the journal step saves the entry. Then nothing is written, and the entry
-                    // keeps the refusal.
-                    if (Running(op) is { } running)
-                        throw NvidiaAppSafety.Refuse(app, $"{running} started while Zeroframe saved the undo record; close {running} and run the fix again");
+                    try
+                    {
+                        // The game can start while the journal step saves the entry. Then nothing is written, and the entry
+                        // keeps the refusal.
+                        if (Running(op) is { } running)
+                            throw NvidiaAppSafety.Refuse(app, $"{running} started while Zeroframe saved the undo record; close {running} and run the fix again");
+                    }
+                    catch (Exception error) when (error is not OutOfMemoryException)
+                    {
+                        // The entry is saved and nothing is written, also when Windows cannot list the running programs: a
+                        // rollback that wrote could take another tool's later change for this write and undo it.
+                        throw NoWrite(error.Message, snapshot);
+                    }
                 });
         }
         catch (NvidiaProfileRefusedException refused)
         {
             // A precondition or staging failure never saved. Do not try to undo a user's concurrent change.
-            throw new RecordedFailureException(refused.Message,
-                JsonSerializer.SerializeToNode(snapshot with { NoWrite = true }, ZeroframeJson.Options));
+            throw NoWrite(refused.Message, snapshot);
         }
         return new AppliedChange(captured, RestartNeeded: false);
     }
+
+    /// <summary>A failure before the write: the entry keeps the snapshot as one that wrote nothing, so its undo writes nothing.</summary>
+    private static RecordedFailureException NoWrite(string message, NvidiaSettingSnapshot snapshot) =>
+        new(message, JsonSerializer.SerializeToNode(snapshot with { NoWrite = true }, ZeroframeJson.Options));
 
     RestoreOutcome IRecordingHandler.Restore(Operation operation, JsonNode? snapshot, RestoreCheckpoint checkpoint)
     {
