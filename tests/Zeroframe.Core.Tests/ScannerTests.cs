@@ -786,18 +786,43 @@ public sealed class ScannerTests : IDisposable
         Assert.Equal(profile.Name, Assert.IsType<NvidiaSettingOp>(Assert.Single(fix!.Operations)).Replaces?.Target.Profile);
     }
 
-    [Fact]
-    public void Nvidia_findings_stay_when_the_certification_of_a_fix_fails()
+    [Theory]
+    [InlineData("driver error")]
+    [InlineData("admin rights")]
+    [InlineData("name that NVAPI cannot take")]
+    public void Nvidia_findings_stay_when_the_certification_of_a_fix_fails(string failure)
     {
         var fake = Clean();
         fake.Nvidia.Global.User[CacheSize] = 256;
         AddValorant(fake).User[ShaderCache] = CacheOff;
-        // The read that certifies the profile of the game for the fix fails after the snapshot, as when NVAPI opens no session.
+        // The read that certifies the profile of the game for the fix fails after the snapshot.
+        Exception error;
+        string reason;
+        switch (failure)
+        {
+            case "driver error":
+                // NVAPI opens no session.
+                error = new InvalidOperationException("Cannot open the NVIDIA driver settings: NVAPI_ERROR (NVAPI status -1).");
+                reason = error.Message;
+                break;
+            case "admin rights":
+                // NVAPI_INVALID_USER_PRIVILEGE, as NvApi.Check reports it.
+                error = new UnauthorizedAccessException("Can't verify NVIDIA profile bindings: the NVIDIA driver asks for admin rights.");
+                reason = error.Message;
+                break;
+            case "name that NVAPI cannot take":
+                // The driver gave the name, here with a terminal command (ESC) and a line feed.
+                error = new ArgumentException("Not a valid NVIDIA profile or program name: Valorant\u001B[2J\nInjected");
+                reason = "Not a valid NVIDIA profile or program name: Valorant\\u001B[2J\\u000AInjected.";
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(failure));
+        }
         var reads = 0;
         fake.Nvidia.ReadingApp = _ =>
         {
             reads++;
-            throw new InvalidOperationException("Cannot open the NVIDIA driver settings: NVAPI_ERROR (NVAPI status -1).");
+            throw error;
         };
 
         var result = Scan(fake, appliedAsPrinted: true);
@@ -805,10 +830,14 @@ public sealed class ScannerTests : IDisposable
         Assert.Equal(1, reads);
         Assert.Empty(result.Skipped);
         Assert.Equal(new[] { "nvidia-shader-cache-global", "nvidia-shader-cache-valorant" }, Ids(result));
-        // Without the fix, the finding of the game gives the step for Off.
+        // Without the fix, the finding of the game gives the step for Off, and its explanation says why it has no fix.
         var game = result.Findings.Single(f => f.Id == "nvidia-shader-cache-valorant");
         Assert.Null(game.Fix);
         Assert.Contains("set Shader Cache to On", game.Instructions);
+        Assert.EndsWith($" Zeroframe could not check the profile for an automatic fix: {reason}", game.Explanation);
+        NvidiaAuditTests.AssertOneLine(game.Explanation);
+        // A global profile never gets the fix, so its finding has no such sentence.
+        Assert.DoesNotContain("automatic fix", result.Findings.Single(f => f.Id == "nvidia-shader-cache-global").Explanation);
     }
 
     [Theory]

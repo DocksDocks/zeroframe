@@ -604,10 +604,10 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
             yield break;
         foreach (var profile in NvidiaAudit.Problems(NvidiaAudit.Read(platform.Nvidia, customized: false)))
         {
-            var fix = appliedAsPrinted ? CacheFix(profile) : null;
+            var (fix, noFix) = appliedAsPrinted ? CacheFix(profile) : default;
             // The fix sets Shader Cache back to On; the steps for a size limit stay.
             List<string> steps = [.. profile.Problems.Where(v => fix is null || v.Fault != NvidiaCacheFault.Off).Select(v => CacheStep(profile, v))];
-            IEnumerable<string?> explanation = [.. profile.Problems.Select(v => v.Why).Distinct(), profile.Statement];
+            IEnumerable<string?> explanation = [.. profile.Problems.Select(v => v.Why).Distinct(), profile.Statement, noFix];
             yield return new ScanFinding(
                 profile.FindingId, CacheTitle(profile), Severity.Harmful,
                 $"{CacheProfile(profile)}: {string.Join(", ", profile.Problems.Select(v => $"{v.Setting} = {v.ValueText}"))}",
@@ -623,34 +623,39 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
     /// The fix for Shader Cache Off in the profile of one game: On, the driver default. Only for a profile that the driver
     /// certifies for that game alone (<see cref="INvidiaProfiles.ReadApp"/>) and that holds the user value Off itself while
     /// the driver default is On; the operation holds that profile and that value, so it changes nothing that the scan did not
-    /// see. Null for every other profile, and when the read that certifies the profile fails: the finding keeps its steps.
+    /// see. No fix for every other profile. When the read that certifies the profile fails, there is no fix either, and
+    /// <c>NoFix</c> is the sentence of the explanation that says why: the findings of the snapshot and their steps stay.
     /// </summary>
-    private Tweak? CacheFix(NvidiaCacheProfile profile)
+    private (Tweak? Fix, string? NoFix) CacheFix(NvidiaCacheProfile profile)
     {
         var on = new NvidiaTypedValue.Dword(CacheOn.Value);
         if (profile is not { Role: NvidiaProfileRole.Game, Games: [var game] }
             || !profile.Problems.Any(v => v.Fault == NvidiaCacheFault.Off && v.Default == on))
-            return null;
+            return default;
         NvidiaAppSetting certified;
         try
         {
             certified = platform.Nvidia.ReadApp(game.Program, ShaderCache.Id);
         }
-        catch (InvalidOperationException)
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
-            // The profile is shared with another program, another check of the driver failed (NvidiaProfileRefusedException),
-            // or the driver did not answer this second read: the findings of the snapshot and the steps stay.
-            return null;
+            // Any failure, as Run treats a rule: the profile is shared with another program or another check of the driver
+            // failed (NvidiaProfileRefusedException), the driver asks for admin rights (UnauthorizedAccessException), or the
+            // driver did not answer this second read. The reason can name a profile of the driver, so a control character in
+            // it shows as its code.
+            var reason = NvidiaAudit.Printable(error.Message);
+            return (null, $"Zeroframe could not check the profile for an automatic fix: {(reason.EndsWith('.') ? reason : reason + ".")}");
         }
         if (certified.Target.Profile != profile.Profile || certified.UserValue != CacheOff.Value)
-            return null;
+            return default;
         var op = new NvidiaSettingOp
         {
             App = game.Program, Setting = ShaderCache.Name, Value = CacheOn.Name,
             Replaces = new NvidiaReplacedValue(certified.Target, CacheOff.Name),
         };
-        return Fix(profile.FindingId, $"Shader Cache back to On for {game.Name}", reboot: false, op)
+        var fix = Fix(profile.FindingId, $"Shader Cache back to On for {game.Name}", reboot: false, op)
             with { Description = "Sets Shader Cache to On, the NVIDIA default" };
+        return (fix, null);
     }
 
     private static string CacheTitle(NvidiaCacheProfile profile)
