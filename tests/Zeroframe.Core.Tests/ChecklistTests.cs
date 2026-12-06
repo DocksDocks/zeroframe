@@ -844,6 +844,7 @@ public class ChecklistTests
     [Theory]
     [InlineData("off by a user value in a game profile")]
     [InlineData("off in a game profile named with control characters")]
+    [InlineData("off with a healthy size in a game profile")]
     [InlineData("small size in the global profile")]
     [InlineData("unlimited size in the global profile")]
     [InlineData("size without a driver default")]
@@ -872,6 +873,14 @@ public class ChecklistTests
                 {
                     Apps = { "VALORANT-Win64-Shipping.exe" },
                     User = { [cache.Id] = off },
+                });
+                break;
+            case "off with a healthy size in a game profile":
+                // A size limit above the driver default is no problem.
+                pc.Platform.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Valorant", predefined: true)
+                {
+                    Apps = { "VALORANT-Win64-Shipping.exe", "VALORANT.exe" },
+                    User = { [cache.Id] = off, [size.Id] = 0x8000 },
                 });
                 break;
             case "small size in the global profile":
@@ -908,6 +917,14 @@ public class ChecklistTests
                 AssertItem(named, ChecklistStatus.Action, "Profile \"Valorant\\u001B[2J\\u000AInjected\" of VALORANT: Shader Cache = Off (driver default: On)");
                 NvidiaAuditTests.AssertOneLine(named.Note);
                 break;
+            case "off with a healthy size in a game profile":
+                // The value line shows both values, and the note names only the value to change.
+                var healthy = Assert.Single(rows);
+                AssertItem(healthy, ChecklistStatus.Action,
+                    "Profile \"Valorant\" of VALORANT: Shader Cache = Off (driver default: On), Shader disk cache maximum size = 32768 MB (driver default: 16 GB)");
+                Assert.Contains("Change only these values: Shader Cache = Off in the profile \"Valorant\" of VALORANT.", healthy.Note);
+                Assert.DoesNotContain("32768 MB", healthy.Note);
+                break;
             case "small size in the global profile":
                 var small = Assert.Single(rows);
                 AssertItem(small, ChecklistStatus.Action,
@@ -920,11 +937,15 @@ public class ChecklistTests
                     "Global profile \"Base Profile\": Shader disk cache maximum size = Unlimited (driver default: 16 GB)");
                 break;
             case "size without a driver default":
-                // The comparison is not possible, so the row does not say that the size is not below the default.
+                // The comparison is not possible, so the row does not say that the size is not below the default, and the note
+                // names no change: it asks to check the limit.
                 var uncompared = Assert.Single(rows);
                 AssertItem(uncompared, ChecklistStatus.Action, "Global profile \"Base Profile\": Shader disk cache maximum size = 256 MB (no driver default)");
-                Assert.Equal("The driver gives no default for Shader disk cache maximum size, so the check cannot tell if a size limit is below the default.",
+                Assert.Equal("The driver gives no default for Shader disk cache maximum size, so the check cannot tell if a size limit is below the default. "
+                    + "Check each size limit without a driver default against the needs of the games that you play: "
+                    + "Shader disk cache maximum size = 256 MB in the global profile \"Base Profile\".",
                     uncompared.Note);
+                Assert.DoesNotContain("Change", uncompared.Note);
                 break;
             default:
                 // The row applies to this PC, so only the driver settings leave it out.

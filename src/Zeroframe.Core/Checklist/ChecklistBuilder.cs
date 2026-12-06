@@ -343,8 +343,10 @@ public sealed partial class ChecklistBuilder(
     /// <summary>
     /// The shader cache values that someone set in the profiles that the supported games use: the selected global profile,
     /// the base profile under a global preset, and the established profile of each game (<see cref="NvidiaAudit.ShaderCache"/>).
-    /// No row without such a user value: then NVIDIA's values apply. A size limit that the driver gives no default for is not
-    /// compared, so the row is not Ok then.
+    /// No row without such a user value: then NVIDIA's values apply. The value line shows each of these values, and the note
+    /// names exactly the values to change, each with its profile, so that the steps change no value without a problem. A
+    /// size limit that the driver gives no default for is not compared, so the row is not Ok then: the note asks to check
+    /// that limit against the needs of the games and names no change for it.
     /// </summary>
     private ChecklistFinding? ShaderCache()
     {
@@ -353,33 +355,45 @@ public sealed partial class ChecklistBuilder(
         var stored = NvidiaAudit.ShaderCache(snapshot);
         if (stored.Count == 0)
             return null;
-        var detected = string.Join("; ", stored.Select(p => $"{CacheProfile(p)}: {string.Join(", ", p.Values.Select(CacheValue))}"));
+        var detected = string.Join("; ", stored.Select(p => $"{CacheProfile(p, capital: true)}: {string.Join(", ", p.Values.Select(CacheValue))}"));
         var problems = stored.Where(p => p.Problems.Count > 0).ToList();
-        var uncompared = stored.SelectMany(p => p.Values).FirstOrDefault(v => v.Uncompared) is { } size
-            ? $"The driver gives no default for {size.Setting}, so the check cannot tell if a size limit is below the default."
-            : null;
-        if (problems.Count == 0 && uncompared is null)
+        var uncompared = stored.SelectMany(p => p.Values.Where(v => v.Uncompared).Select(v => (Profile: p, Value: v))).ToList();
+        if (problems.Count == 0 && uncompared.Count == 0)
             return Ok(detected, "None of these values turns the shader cache off or limits its size below the driver default.");
         var why = problems.SelectMany(p => p.Problems).Select(v => v.Why).Distinct();
         // For the profile of a game, the note also says that NVIDIA does not document whether the driver reads a per-game value.
         var statements = problems.Select(p => p.Statement).Distinct();
-        return Action(detected, Sentences([.. why, uncompared, .. statements]));
+        var change = problems.Count == 0 ? null
+            : $"Change only these values: {string.Join("; ", problems.SelectMany(p => p.Problems.Select(v => CacheValueIn(p, v))))}.";
+        var check = uncompared.Count == 0 ? null
+            : $"The driver gives no default for {uncompared[0].Value.Setting}, so the check cannot tell if a size limit is below the default. "
+                + "Check each size limit without a driver default against the needs of the games that you play: "
+                + $"{string.Join("; ", uncompared.Select(u => CacheValueIn(u.Profile, u.Value)))}.";
+        return Action(detected, Sentences([.. why, .. statements, change, check]));
     }
 
-    /// <summary>The profile, whose name comes from the driver: a control character in it shows as its code (<see cref="NvidiaAudit.Printable"/>).</summary>
-    private static string CacheProfile(NvidiaCacheProfile profile)
+    /// <summary>
+    /// The profile, e.g. profile "Valorant" of VALORANT, with a capital letter first at the start of a line. The name comes
+    /// from the driver: a control character in it shows as its code (<see cref="NvidiaAudit.Printable"/>).
+    /// </summary>
+    private static string CacheProfile(NvidiaCacheProfile profile, bool capital)
     {
         var name = NvidiaAudit.Printable(profile.Profile);
-        return profile.Role switch
+        var text = profile.Role switch
         {
-            NvidiaProfileRole.Global => $"Global profile \"{name}\"",
-            NvidiaProfileRole.Base => $"Base profile \"{name}\" under the global preset",
-            _ => $"Profile \"{name}\" of {AndList(profile.Games.Select(g => g.Name))}",
+            NvidiaProfileRole.Global => $"global profile \"{name}\"",
+            NvidiaProfileRole.Base => $"base profile \"{name}\" under the global preset",
+            _ => $"profile \"{name}\" of {AndList(profile.Games.Select(g => g.Name))}",
         };
+        return capital ? char.ToUpperInvariant(text[0]) + text[1..] : text;
     }
 
     private static string CacheValue(NvidiaCacheValue value) => $"{value.Setting} = {value.ValueText}"
         + (value.DefaultText is { } fallback ? $" (driver default: {fallback})" : value.Uncompared ? " (no driver default)" : "");
+
+    /// <summary>A value in its profile, as the note names it, e.g. Shader Cache = Off in the profile "Valorant" of VALORANT.</summary>
+    private static string CacheValueIn(NvidiaCacheProfile profile, NvidiaCacheValue value) =>
+        $"{value.Setting} = {value.ValueText} in the {CacheProfile(profile, capital: false)}";
 
     // Games
 

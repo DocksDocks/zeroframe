@@ -48,10 +48,10 @@
     "title": "Check the shader cache",
     "why": "The NVIDIA Control Panel help says that shader compilation is a common cause of stutter, and that the shader cache keeps compiled shaders for the next runs of a game. The check shows the shader cache values that someone set in a global profile or in the profile of a supported game.",
     "steps": [
-      "Change only the values that the check shows, in the profile that it names. Do not change the other shader cache setting of that profile.",
+      "Change only the values that the note tells you to change, each in the profile that the note names. Do not change other values.",
       "For Shader Cache Off, open that profile in NVIDIA Profile Inspector and set Shader Cache to On.",
-      "For a size limit, open Manage 3D settings in the NVIDIA Control Panel. For the selected global profile, use the Global Settings tab. For the profile of a game, use the Program Settings tab and select the game. Set Shader Cache Size to a limit that is large enough for the games that you play and not larger than your free disk space.",
-      "For a size limit in the base profile under a global preset, or in the profile of a game when the Control Panel does not show Shader Cache Size for the game, open that profile in NVIDIA Profile Inspector. Set the size limit that the check shows to a limit as in the step before."
+      "For a size limit that the note tells you to change, open Manage 3D settings in the NVIDIA Control Panel. For the selected global profile, use the Global Settings tab. For the profile of a game, use the Program Settings tab and select the game. Set Shader Cache Size to a limit that is large enough for the games that you play and not larger than your free disk space.",
+      "For such a size limit in the base profile under a global preset, or in the profile of a game when the Control Panel does not show Shader Cache Size for the game, open that profile in NVIDIA Profile Inspector. Set that size limit to a limit as in the step before."
     ],
     "sources": [
       { "label": "NVIDIA Control Panel help: Manage 3D settings", "url": "https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-us/mergedProjects/nv3d/Manage_3D_Settings_(reference).htm" }
