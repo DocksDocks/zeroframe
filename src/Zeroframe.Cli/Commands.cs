@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Zeroframe.Core.Catalog;
@@ -1488,10 +1489,12 @@ internal static class Commands
     private static UsageException Exists(string path) => new($"{path} already exists. Pass --yes to overwrite it.");
 
     /// <summary>
-    /// Saves <paramref name="content"/> as <paramref name="path"/>. It writes a new file with a random name in the same folder,
-    /// then puts that file at the path, so a write that fails leaves an existing file as it was. A file at the path is replaced
-    /// with File.Replace, which gives the new file the old file's access control list and attributes; a link at the path is
-    /// replaced as a name, not the file that it points to. When the write or the replacement fails, it deletes the new file.
+    /// Saves <paramref name="content"/> as <paramref name="path"/>. It writes a new file with a short random name of its own in
+    /// the same folder, .zeroframe-&lt;8 hexadecimal digits&gt;.tmp: a name made from the path's name could pass the 255
+    /// characters that a name can have. Then it puts that file at the path, so a write that fails leaves an existing file as
+    /// it was. A file at the path is replaced with File.Replace, which gives the new file the old file's access control list
+    /// and attributes; a link at the path is replaced as a name, not the file that it points to. When the write or the
+    /// replacement fails, it deletes the new file.
     /// </summary>
     /// <param name="overwrite">
     /// The command may replace an existing file. Without it, a file that came after the check of <see cref="NewFile"/> stays,
@@ -1499,7 +1502,7 @@ internal static class Commands
     /// </param>
     private static void SaveFile(string path, byte[] content, bool overwrite)
     {
-        var temporary = Path.Combine(Path.GetDirectoryName(path)!, $"{Path.GetFileName(path)}.{Path.GetRandomFileName()}.tmp");
+        var temporary = Path.Combine(Path.GetDirectoryName(path)!, $".zeroframe-{RandomNumberGenerator.GetHexString(8, lowercase: true)}.tmp");
         // CreateNew, before the cleanup starts: the cleanup deletes only a file that this save made.
         var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try

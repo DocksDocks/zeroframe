@@ -361,6 +361,19 @@ public sealed class CliChangeTests : IDisposable
     };
 
     [Fact]
+    public void A_file_with_a_long_name_is_saved_and_replaced()
+    {
+        // 250 characters, near the 255 that a name in a folder can have.
+        var file = _folder.Track(new string('p', 245) + ".json");
+
+        var saved = Run("export-profile", file);
+        var replaced = Run("export-profile", file, "--yes");
+
+        Assert.Equal((0, 0), (saved.Code, replaced.Code));
+        Assert.Equal(new[] { file }, Directory.GetFiles(_folder.Root));
+    }
+
+    [Fact]
     public void The_Nvidia_report_refuses_a_file_without_nip()
     {
         var file = _folder.Track("backup.nip");
