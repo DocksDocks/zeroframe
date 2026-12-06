@@ -494,7 +494,9 @@ internal static class Commands
             _ = session.Database;
 
         Console.WriteLine("Scanning...");
-        var result = new Scanner(session.Platform, session.ScanSources()).Run();
+        // This command prints each finding with its fix, then applies the fixes of this scan alone: so it also gets the fixes
+        // that need that, such as the shader cache fix of a game's NVIDIA profile, which setup and the app leave to it.
+        var result = new Scanner(session.Platform, session.ScanSources(), appliedAsPrinted: true).Run();
         PrintFindings(result);
         if (fixIds.Count == 0)
         {

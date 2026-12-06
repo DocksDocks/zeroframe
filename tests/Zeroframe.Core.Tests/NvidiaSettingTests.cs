@@ -9,6 +9,7 @@ using Zeroframe.Core.Engine.Handlers;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
 using Zeroframe.Core.Platform.Windows;
+using Zeroframe.Core.Storage;
 using Zeroframe.Core.Tests.Fakes;
 
 namespace Zeroframe.Core.Tests;
@@ -360,6 +361,120 @@ public class NvidiaSettingTests
 
     private static AppliedChange Apply(IOperationHandler handler, NvidiaSettingOp op, JsonNode? snapshot) =>
         ((IRecordingHandler)handler).Apply(op, snapshot);
+
+    // Shader Cache in NvApiDriverSettings.h: PS_SHADERDISKCACHE 0x00198FFF, OFF 0, ON 1.
+    private const uint ShaderCache = 0x00198FFF;
+    private const uint CacheOff = 0;
+    private const uint CacheOn = 1;
+
+    /// <summary>
+    /// The fix of a scan: Shader Cache back to On in the profile that the scan certified, only while that profile holds the
+    /// user value Off that the scan saw. The engine makes it as zeroframe scan --fix does.
+    /// </summary>
+    [Theory]
+    [InlineData("own user value Off")]
+    [InlineData("inherited Off")]
+    [InlineData("Off that NVIDIA ships")]
+    [InlineData("removed before capture")]
+    [InlineData("profile changed before capture")]
+    [InlineData("profile changed after evaluation")]
+    [InlineData("changed in the writing session")]
+    public void Replaces_limits_the_write(string state)
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake);
+        profile.User[ShaderCache] = CacheOff;
+        // What the scan saw: the profile that the driver certified for the game alone, and its own user value.
+        var scanned = new NvidiaReplacedValue(fake.Nvidia.ReadApp(Game, ShaderCache).Target, "OFF");
+        var op = new NvidiaSettingOp { App = Game, Setting = "PS_SHADERDISKCACHE", Value = "ON", Replaces = scanned };
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+        Assert.Null(Guardrails.Check(op));
+        switch (state)
+        {
+            case "own user value Off":
+                // Only a program profile with a verified identity, and only values of the setting.
+                Assert.NotNull(Guardrails.Check(op with { App = null }));
+                Assert.NotNull(Guardrails.Check(op with { Replaces = scanned with { Value = "SOMETIMES" } }));
+                Assert.NotNull(Guardrails.Check(op with { Replaces = scanned with { Target = new NvidiaAppTarget("Game", ProfilePredefined: false) } }));
+                break;
+            case "inherited Off":
+                // The game's profile has no value of its own, so the Off of the global profile applies to the game.
+                profile.User.Remove(ShaderCache);
+                fake.Nvidia.Global.User[ShaderCache] = CacheOff;
+                break;
+            case "Off that NVIDIA ships":
+                profile.User.Remove(ShaderCache);
+                profile.Shipped[ShaderCache] = CacheOff;
+                break;
+            case "removed before capture":
+                profile.User.Remove(ShaderCache);
+                break;
+            case "profile changed before capture":
+                // The same name, program and value, in a profile that NVIDIA ships.
+                fake.Nvidia.Profiles.Remove(profile);
+                AddGame(fake, predefined: true).User[ShaderCache] = CacheOff;
+                break;
+            case "profile changed after evaluation":
+                Assert.Equal(OpStatus.Pending, handler.Evaluate(op).Status);
+                // The program entry becomes NVIDIA's. The value stays Off.
+                profile.ApplicationPredefined = true;
+                break;
+            case "changed in the writing session":
+                // Another tool removes the value after Capture read the profile, before the session that writes reads it.
+                fake.Nvidia.SessionOpening = () => profile.User.Remove(ShaderCache);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(state));
+        }
+        if (state is not ("own user value Off" or "changed in the writing session"))
+        {
+            Assert.NotEqual(OpStatus.Pending, handler.Evaluate(op).Status);
+            Assert.Contains("NVIDIA Control Panel", Assert.Throws<NvidiaProfileRefusedException>(() => handler.Capture(op)).Message);
+        }
+        using var database = new TempDatabase();
+        var journal = new SqliteJournalStore(database.Database);
+        var engine = new TweakEngine(fake.Context, journal);
+        IReadOnlyList<AppliedTweak>? atWrite = null;
+        fake.Nvidia.Writing = () => atWrite ??= journal.InEffect();
+        var before = fake.Dump();
+
+        var applied = engine.Apply([ScanFix(op)], new ApplyOptions());
+
+        var entries = applied.BatchId is { } batchId ? journal.Load(batchId)!.Entries : [];
+        if (state != "own user value Off")
+        {
+            // Nothing written, and nothing for undo.
+            Assert.Null(atWrite);
+            Assert.Empty(entries);
+            if (state == "changed in the writing session")
+            {
+                Assert.Contains("no longer matches", Assert.Single(applied.Tweaks).Error);
+                Assert.False(profile.User.ContainsKey(ShaderCache));
+            }
+            else
+            {
+                Assert.Equal(before, fake.Dump());
+            }
+            return;
+        }
+        // The session saved the entry after its check, before the write.
+        Assert.NotNull(atWrite);
+        Assert.Equal(EntryStatus.Pending, Assert.Single(Assert.Single(atWrite).Entries).Status);
+        Assert.Equal(CacheOn, profile.User[ShaderCache]);
+        var entry = Assert.Single(entries);
+        Assert.Equal(EntryStatus.Applied, entry.Status);
+        Assert.Equal(scanned, Assert.IsType<NvidiaSettingOp>(entry.Operation).Replaces);
+        Assert.Empty(engine.Revert(journal.Load(applied.BatchId!)!).Errors);
+        Assert.Equal(before, fake.Dump());
+    }
+
+    /// <summary>A scanner fix with this one operation.</summary>
+    private static Tweak ScanFix(Operation op) => new()
+    {
+        Id = "scan.nvidia-shader-cache-game", Category = "scan", Title = "Shader Cache back to On", Description = "Sets the NVIDIA default",
+        Evidence = Evidence.Recommended, Tier = Tier.Safe, Profiles = [], EvidenceNote = "A test fix.", UndoNote = "Puts back the old value.",
+        Operations = [op],
+    };
 
     [Theory]
     [InlineData("FORCEOFF", OpStatus.Satisfied)]

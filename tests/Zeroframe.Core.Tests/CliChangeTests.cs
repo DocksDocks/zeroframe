@@ -280,6 +280,84 @@ public sealed class CliChangeTests : IDisposable
         Assert.False(File.Exists(file));
     }
 
+    /// <summary>VALORANT's profile on the fresh install, which only the game uses, with Shader Cache Off.</summary>
+    private FakeNvidia.FakeProfile ValorantCacheOff()
+    {
+        var valorant = _platform.Nvidia.Profiles.Single(p => p.Apps.Contains(ValorantExe));
+        valorant.User[ShaderCache] = 0;
+        return valorant;
+    }
+
+    [Fact]
+    public void The_Nvidia_cache_fix_runs_from_scan_and_revert_restores_it()
+    {
+        var valorant = ValorantCacheOff();
+        var before = _platform.Dump();
+
+        // zeroframe scan prints the finding with the fix that --fix makes.
+        var scan = Lines(Run("scan").Out);
+        var at = scan.FindIndex(l => l.StartsWith("  ! nvidia-shader-cache-valorant ", StringComparison.Ordinal));
+        Assert.True(at >= 0, "No finding nvidia-shader-cache-valorant.");
+        Assert.StartsWith("      Fix: ", scan[at + 2]);
+
+        var (code, _, _) = Run("scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+
+        Assert.Equal(0, code);
+        Assert.Equal(1u, valorant.User[ShaderCache]);
+        var batch = Journal.Load(Assert.Single(Journal.List()).Id)!;
+        var entry = Assert.Single(batch.Entries);
+        Assert.Equal(("scan.nvidia-shader-cache-valorant", EntryStatus.Applied), (entry.TweakId, entry.Status));
+        // The journal keeps the profile and the value that the printed scan saw.
+        Assert.Equal(new NvidiaReplacedValue(_platform.Nvidia.ReadApp(ValorantExe, ShaderCache).Target, "OFF"),
+            Assert.IsType<NvidiaSettingOp>(entry.Operation).Replaces);
+        AssertChangeRun(ChangeRecords, batch.Id, "scanFix", "succeeded");
+        Assert.DoesNotContain("nvidia-shader-cache-valorant", Run("scan").Out);
+
+        var reverted = Run("revert", batch.Id, "--yes");
+
+        Assert.Equal(0, reverted.Code);
+        Assert.Equal(before, _platform.Dump());
+        Assert.Contains("  ! nvidia-shader-cache-valorant ", Run("scan").Out);
+    }
+
+    [Fact]
+    public void Setup_leaves_the_Nvidia_cache_fix_to_scan()
+    {
+        var valorant = ValorantCacheOff();
+        // A finding whose fix setup makes.
+        _platform.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex", RegValue.Dword(0xFFFFFFFF));
+
+        var plan = Run("plan");
+        var (code, _, _) = Run("setup", "--yes", "--no-restore-point");
+
+        Assert.Equal(0, code);
+        Assert.Contains("scan.network-throttling", plan.Out);
+        Assert.DoesNotContain("scan.nvidia-shader-cache", plan.Out);
+        Assert.Equal(10u, _platform.Registry.Get(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex")!.ToNative());
+        Assert.Equal(0u, valorant.User[ShaderCache]);
+        var tweakIds = Journal.List().SelectMany(b => Journal.Load(b.Id)!.Entries).Select(e => e.TweakId).ToList();
+        Assert.Contains("scan.network-throttling", tweakIds);
+        Assert.DoesNotContain(tweakIds, id => id.StartsWith("scan.nvidia", StringComparison.Ordinal));
+        // zeroframe scan still offers the fix.
+        Assert.Contains("  ! nvidia-shader-cache-valorant ", Run("scan").Out);
+    }
+
+    [Fact]
+    public void The_checklist_command_shows_the_Nvidia_cache_row()
+    {
+        ValorantCacheOff();
+
+        var (code, output, _) = Run("checklist");
+
+        Assert.Equal(0, code);
+        var lines = Lines(output);
+        var row = Assert.Single(lines, l => l.Contains("Check the shader cache", StringComparison.Ordinal));
+        Assert.StartsWith("  !", row);
+        Assert.EndsWith("Profile \"VALORANT-Win64-Shipping.exe\" of VALORANT: Shader Cache = Off (driver default: On)", row);
+        Assert.Contains(lines, l => l.Contains(NvidiaAudit.PerGameStatement, StringComparison.Ordinal));
+        Assert.Contains("          [nvidia.shader-cache]", lines);
+    }
+
     private static List<string> Lines(string output) => [.. output.Split('\n').Select(line => line.TrimEnd('\r'))];
 
     /// <summary>The lines hold <paramref name="block"/>, one line after another, from the first line that is its first line.</summary>

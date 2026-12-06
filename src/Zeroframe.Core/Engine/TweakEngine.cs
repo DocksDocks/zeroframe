@@ -671,7 +671,10 @@ public sealed partial class TweakEngine
         };
     }
 
-    /// <summary>Makes each pending change, journaled before it is made.</summary>
+    /// <summary>
+    /// Makes each pending change, journaled before it is made: before its Apply, or, for an operation that asks for it, in the
+    /// handler's writing session before the write (<see cref="IJournalsInWritingSession"/>).
+    /// </summary>
     /// <param name="writes">Receives each change's registry writes (<see cref="RegistryWrites"/>), for the registry backup.</param>
     /// <returns>
     /// The error that stopped it, saved on the change it stopped, or null when every change was made; and whether a change
@@ -695,7 +698,7 @@ public sealed partial class TweakEngine
                 if (op is IInstallOperation && !options.AllowInstalls)
                     throw new OperationSkippedException(InstallsNeedConfirming);
 
-                current = new JournalEntry
+                var entry = new JournalEntry
                 {
                     Seq = batch.Entries.Count,
                     TweakId = tweak.Id,
@@ -706,19 +709,29 @@ public sealed partial class TweakEngine
                     At = _time.GetUtcNow(),
                     Status = EntryStatus.Pending,
                 };
-                batch.Entries.Add(current);
-                _journal.SaveEntry(batch.Id, current);
-                var entryWrites = writes[current] = new RegistryWrites();
+                var entryWrites = new RegistryWrites();
+                void AddToJournal()
+                {
+                    batch.Entries.Add(entry);
+                    current = entry;
+                    _journal.SaveEntry(batch.Id, entry);
+                    writes[entry] = entryWrites;
+                }
+                // An operation that asks for it gets its entry in the writing session, after that session found the PC as
+                // Capture recorded it.
+                var inSession = handler is IJournalsInWritingSession session && session.JournalsInSession(op) ? session : null;
+                if (inSession is null)
+                    AddToJournal();
 
-                log?.Invoke("  " + current.Description);
+                log?.Invoke("  " + entry.Description);
                 var reporter = handler as IReportsRegistryWrites;
                 reporter?.ReportTo(entryWrites);
                 try
                 {
                     if (handler is IRecordingHandler recording)
                     {
-                        var made = recording.Apply(op, current.Snapshot);
-                        current.Snapshot = made.Snapshot;
+                        var made = inSession is null ? recording.Apply(op, entry.Snapshot) : inSession.Apply(op, entry.Snapshot, AddToJournal);
+                        entry.Snapshot = made.Snapshot;
                         restart |= made.RestartNeeded;
                     }
                     else
@@ -730,6 +743,9 @@ public sealed partial class TweakEngine
                 {
                     reporter?.ReportTo(null);
                 }
+                // The writing session returned without its journal step, so it changed nothing.
+                if (current is null)
+                    continue;
                 // A change with one target wrote it when Apply returned.
                 if (reporter is null)
                     entryWrites.Wrote(RegistryWrites.Whole);

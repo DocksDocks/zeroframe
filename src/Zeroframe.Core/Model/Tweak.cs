@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Zeroframe.Core.Platform;
 
 namespace Zeroframe.Core.Model;
 
@@ -353,7 +354,18 @@ public sealed record NvidiaSettingOp : Operation
     public required string Value { get; init; }
     /// <summary>Other value names that count as done and stay as they are, e.g. V-Sync Off where the target only stops it being forced on.</summary>
     public string[] AlsoDone { get; init; } = [];
+    /// <summary>
+    /// For a scanner fix: the profile and its user value that the scan saw. The operation changes the value only while the
+    /// driver certifies that same profile for <see cref="App"/> and the profile still holds that user value itself, and it is
+    /// journaled inside the session that writes. Null for a catalog tweak, which sets its value over the value that it finds.
+    /// </summary>
+    public NvidiaReplacedValue? Replaces { get; init; }
 }
+
+/// <summary>A user value that a scan saw in a program profile, which the driver certified for that program.</summary>
+/// <param name="Target">The whole identity of the profile as the driver certified it: its name, its predefined flag and its programs.</param>
+/// <param name="Value">The name of the user value that the profile holds itself, e.g. <c>OFF</c>.</param>
+public sealed record NvidiaReplacedValue(NvidiaAppTarget Target, string Value);
 
 /// <summary>
 /// Installs the driver an entry of <c>Catalog.DriverUpdates</c> names, for that one device: from Windows Update, or the

@@ -9,8 +9,12 @@ namespace Zeroframe.Core.Engine.Handlers;
 /// <param name="UserValue">The profile's own user value before; null when it had none (NVIDIA's value or an inherited one applied).</param>
 public sealed record NvidiaSettingSnapshot(uint? UserValue, NvidiaAppTarget? Target = null, bool NoWrite = false);
 
-/// <summary>One driver setting on an existing, dedicated NVIDIA application profile.</summary>
-public sealed class NvidiaSettingHandler(PlatformContext platform) : OperationHandler<NvidiaSettingOp, NvidiaSettingSnapshot>(platform), IRecordingHandler, IOwnershipCheck
+/// <summary>
+/// One driver setting on an existing, dedicated NVIDIA application profile. A scanner fix (<see cref="NvidiaSettingOp.Replaces"/>)
+/// changes only the profile and the user value that its scan saw, and gets its journal entry in the session that writes.
+/// </summary>
+public sealed class NvidiaSettingHandler(PlatformContext platform)
+    : OperationHandler<NvidiaSettingOp, NvidiaSettingSnapshot>(platform), IJournalsInWritingSession, IOwnershipCheck
 {
     public override string Describe(NvidiaSettingOp op)
     {
@@ -26,45 +30,78 @@ public sealed class NvidiaSettingHandler(PlatformContext platform) : OperationHa
         var (setting, target) = NvidiaSettings.Resolve(op);
         if (op.App is not { } app)
             return OpEvaluation.NotApplicable("Global NVIDIA settings are not changed by Zeroframe.");
-        NvidiaSettingValue current;
+        NvidiaAppSetting read;
         try
         {
-            current = Platform.Nvidia.ReadApp(app, setting.Id).Effective
-                ?? new(setting.Default, NvidiaSettingSource.Default, UserValue: false);
+            read = Platform.Nvidia.ReadApp(app, setting.Id);
         }
         catch (NvidiaProfileRefusedException refused)
         {
             return OpEvaluation.NotApplicable(refused.Message);
         }
+        var current = read.Effective ?? new(setting.Default, NvidiaSettingSource.Default, UserValue: false);
         var from = current.Source == NvidiaSettingSource.Default ? " (driver default)"
             : current.Source != NvidiaSettingSource.Profile ? " (global)" : "";
         var satisfied = current.Value == target || AlsoDone(op, setting).Contains(current.Value);
+        // Once the value is in place the fix is done; until then, it applies only to the profile and value that its scan saw.
+        if (!satisfied && Changed(op, setting, read) is { } changed)
+            return OpEvaluation.NotApplicable(NvidiaAppSafety.Refuse(app, changed).Message);
         var note = !satisfied && Running(op) is { } running ? $"Close {running} before applying." : null;
         return OpEvaluation.Of(satisfied, setting.Show(current.Value) + from, setting.Show(target), note);
     }
 
     private static IEnumerable<uint> AlsoDone(NvidiaSettingOp op, NvidiaSetting setting) => op.AlsoDone.Select(v => setting.Parse(v)!.Value);
 
+    /// <summary>
+    /// For a scanner fix, why the profile is not as its scan saw it: another profile identity, or another user value of the
+    /// profile itself. Null when it is as the scan saw it, and for an operation that replaces no value.
+    /// </summary>
+    private static string? Changed(NvidiaSettingOp op, NvidiaSetting setting, NvidiaAppSetting current) => op.Replaces switch
+    {
+        null => null,
+        { Target: var target } when current.Target != target => "the profile is not the profile that the scan certified",
+        { Value: var value } when current.UserValue != setting.Parse(value) => "the profile does not hold the user value that the scan saw",
+        _ => null,
+    };
+
     public override NvidiaSettingSnapshot Capture(NvidiaSettingOp op)
     {
         RequireClosed(op);
-        var current = Platform.Nvidia.ReadApp(Application(op), NvidiaSettings.Resolve(op).Setting.Id);
+        var app = Application(op);
+        var setting = NvidiaSettings.Resolve(op).Setting;
+        var current = Platform.Nvidia.ReadApp(app, setting.Id);
+        if (Changed(op, setting, current) is { } changed)
+            throw NvidiaAppSafety.Refuse(app, changed);
         return new(current.UserValue, current.Target);
     }
 
     public override void Apply(NvidiaSettingOp op) =>
         throw new InvalidOperationException("Changing the NVIDIA profile needs the journaled application snapshot.");
 
-    AppliedChange IRecordingHandler.Apply(Operation operation, JsonNode? captured)
+    bool IJournalsInWritingSession.JournalsInSession(Operation op) => ((NvidiaSettingOp)op).Replaces is not null;
+
+    AppliedChange IRecordingHandler.Apply(Operation operation, JsonNode? captured) => Write((NvidiaSettingOp)operation, captured, journal: null);
+
+    AppliedChange IJournalsInWritingSession.Apply(Operation operation, JsonNode? captured, Action journal) =>
+        Write((NvidiaSettingOp)operation, captured, journal);
+
+    /// <summary>
+    /// Changes the captured user value in one writing session. The session checks that the profile and the user value are
+    /// what Capture recorded, then runs <paramref name="journal"/> when there is one, and only then writes.
+    /// </summary>
+    private AppliedChange Write(NvidiaSettingOp op, JsonNode? captured, Action? journal)
     {
-        var op = (NvidiaSettingOp)operation;
         var snapshot = Read(captured);
         var (setting, value) = NvidiaSettings.Resolve(op);
         var app = Application(op);
         try
         {
             Platform.Nvidia.UpdateApp(app, setting.Id, Target(app, snapshot), snapshot.UserValue, value,
-                restoring: false, beforeWrite: () => RequireClosed(op));
+                restoring: false, beforeWrite: () =>
+                {
+                    RequireClosed(op);
+                    journal?.Invoke();
+                });
         }
         catch (NvidiaProfileRefusedException refused)
         {

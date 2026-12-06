@@ -1,4 +1,5 @@
 using Zeroframe.Core.Catalog;
+using Zeroframe.Core.Checklist;
 using Zeroframe.Core.Engine.Handlers;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
@@ -430,6 +431,47 @@ public class NvidiaAuditTests
         var report = Report(fake, NvidiaAudit.Read(fake.Nvidia, customized: true), sources.Services());
 
         Assert.Equal(expected, report.Services.Select(s => $"{s.DisplayName} ({s.Name}): {s.Start}"));
+    }
+
+    [Fact]
+    public void Report_checklist_and_scan_show_the_same_Nvidia_problems()
+    {
+        var fake = new FakePlatform();
+        // A problem of each kind: in the global profile, in VALORANT's profile, and in one profile that two games use.
+        fake.Nvidia.Global.User[CacheSize] = 256;
+        var valorant = AddValorant(fake);
+        valorant.User[ShaderCache] = ShaderCacheOff;
+        fake.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Shared") { Apps = { RainbowSixExe, LeagueExe }, User = { [CacheSize] = 0 } });
+        // No problem: a value that NVIDIA ships, and a profile that no supported game uses.
+        valorant.Shipped[CacheSize] = 0;
+        fake.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Tool") { Apps = { "tool.exe" }, User = { [ShaderCache] = ShaderCacheOff } });
+
+        var problems = Report(fake).Problems;
+        var row = Assert.Single(new ChecklistBuilder(fake.Context, new FakeChecklistSources(), ChecklistCatalog.LoadEmbedded(), [])
+            .Build(new HashSet<string>()).Items, i => i.Id == "nvidia.shader-cache");
+        var findings = new Scanner(fake.Context, new FakeScanSources()).Run().Findings
+            .Where(f => f.Id.StartsWith("nvidia-", StringComparison.Ordinal)).ToList();
+
+        Assert.Equal(new[] { "nvidia-shader-cache-global", "nvidia-shader-cache-valorant", "nvidia-shader-cache-r6-lol" }, problems.Select(p => p.FindingId));
+        Assert.Equal(problems.Select(p => p.FindingId), findings.Select(f => f.Id));
+        Assert.Equal(ChecklistStatus.Action, row.Status);
+        foreach (var problem in problems)
+        {
+            var finding = findings.Single(f => f.Id == problem.FindingId);
+            Assert.Contains($"\"{problem.Profile}\"", finding.Current);
+            Assert.Contains($"\"{problem.Profile}\"", row.Detected);
+            foreach (var value in problem.Problems)
+            {
+                var shown = $"{value.Setting} = {value.ValueText}";
+                Assert.Contains(shown, finding.Current);
+                Assert.Contains(shown, row.Detected);
+                Assert.Contains(value.Why!, finding.Explanation);
+                Assert.Contains(value.Why!, row.Note);
+            }
+            Assert.Equal(problem.Statement is not null, finding.Explanation.Contains(NvidiaAudit.PerGameStatement, StringComparison.Ordinal));
+        }
+        Assert.DoesNotContain("\"Tool\"", row.Detected);
+        Assert.DoesNotContain(findings, f => f.Current.Contains("\"Tool\"", StringComparison.Ordinal));
     }
 
     /// <summary>VALORANT's profile as driver 610.88 ships it: NVIDIA's profile lists the game and its stub.</summary>

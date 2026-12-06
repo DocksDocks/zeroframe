@@ -1105,12 +1105,22 @@ internal sealed class FakeNvidia : INvidiaProfiles
 
     public FakeProfile Global => Profiles[0];
 
+    /// <summary>
+    /// Runs when a writing session (<see cref="UpdateApp"/>) starts, before it reads the profile: another tool that saves
+    /// after an earlier read, such as Capture's.
+    /// </summary>
+    public Action? SessionOpening { get; set; }
+
+    /// <summary>Runs in a writing session after its check and the caller's step, right before it writes.</summary>
+    public Action? Writing { get; set; }
+
     public bool IsAvailable() => Available;
 
     public NvidiaAppSetting ReadApp(string app, uint setting) => new(Dedicated(app).Target, Effective(app, setting));
 
     public void UpdateApp(string app, uint setting, NvidiaAppTarget target, uint? expected, uint? value, bool restoring, Action beforeWrite)
     {
+        SessionOpening?.Invoke();
         var (p, current) = Dedicated(app);
         if (!NvidiaAppSafety.NeedsWrite(app, new(current, Effective(app, setting)), target, expected, value, restoring))
             return;
@@ -1122,6 +1132,7 @@ internal sealed class FakeNvidia : INvidiaProfiles
         {
             throw new NvidiaProfileRefusedException(error.Message);
         }
+        Writing?.Invoke();
         if (value is { } number)
             p.User[setting] = number;
         else
