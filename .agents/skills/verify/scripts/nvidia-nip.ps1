@@ -4,7 +4,7 @@
 # write <file>." for this run's file, with or without its two-space indent. With -ExpectProfile <name>, the file must be
 # there and hold the Profile with that ProfileName and at least one ProfileSetting. Prints "nvidia nip: ok", or the failed
 # check and exits 1, also when the job's processes did not all end. It searches the whole log after the job is closed,
-# then removes the file and the log.
+# then removes the file and the log, and fails when one of them is still there.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/nvidia-nip.ps1 [-ExpectProfile <name>]
 
@@ -103,9 +103,10 @@ finally {
     Remove-VerifyFile $log
 }
 
-if ($failure) {
-    Write-Host "nvidia nip: $failure"
-    exit 1
-}
+# A file that this run wrote and could not remove fails it; Remove-VerifyFile printed why.
+$kept = @(@($nip, $log) | Where-Object { Test-Path -LiteralPath $_ })
+if ($failure) { Write-Host "nvidia nip: $failure" }
+foreach ($path in $kept) { Write-Host "nvidia nip: could not remove $path" }
+if ($failure -or $kept.Count -gt 0) { exit 1 }
 if ($nothing) { Write-Host $nothing.Line.Trim() }
 Write-Host 'nvidia nip: ok'

@@ -3,7 +3,8 @@
 # line that starts "NVIDIA driver " or the line "No NVIDIA driver answered on this PC.". With -ExpectDriver, the
 # "NVIDIA driver " line must be there, and the script prints the heading lines that it found (the driver line,
 # "Global profile" and each "Game"). Prints "nvidia report: ok", or the failed check and exits 1, also when the job's
-# processes did not all end. It searches the whole log after the job is closed, then removes the log.
+# processes did not all end. It searches the whole log after the job is closed, then removes the log, and fails when the
+# log is still there.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/nvidia-report.ps1 [-ExpectDriver]
 
@@ -68,9 +69,10 @@ finally {
     Remove-VerifyFile $log
 }
 
-if ($failure) {
-    Write-Host "nvidia report: $failure"
-    exit 1
-}
+# A log that this run wrote and could not remove fails it; Remove-VerifyFile printed why.
+$kept = @(@($log) | Where-Object { Test-Path -LiteralPath $_ })
+if ($failure) { Write-Host "nvidia report: $failure" }
+foreach ($path in $kept) { Write-Host "nvidia report: could not remove $path" }
+if ($failure -or $kept.Count -gt 0) { exit 1 }
 foreach ($heading in $headings) { Write-Host $heading }
 Write-Host 'nvidia report: ok'
