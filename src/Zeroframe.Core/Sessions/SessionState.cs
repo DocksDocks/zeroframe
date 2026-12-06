@@ -1,4 +1,3 @@
-using Zeroframe.Core.Engine;
 using Zeroframe.Core.Storage;
 
 namespace Zeroframe.Core.Sessions;
@@ -35,11 +34,10 @@ public interface ISessionInputs
     SessionContext Context();
 }
 
-/// <summary>The switches and the test record from the settings store, the build from Windows, and the tweaks in effect from the journal.</summary>
-public sealed class StoredSessionInputs(SettingsStore settings, IJournalStore journal, IBootInfo boot) : ISessionInputs
+/// <summary>The switches and the test record from the settings store, and the build from Windows.</summary>
+public sealed class StoredSessionInputs(SettingsStore settings, IBootInfo boot) : ISessionInputs
 {
     public SessionSettings? Settings() => settings.Get<SessionSettings>(SettingsStore.SessionsKey);
 
-    public SessionContext Context() => new(settings.Get<UpdatePauseTest>(SettingsStore.UpdatePauseTestKey), boot.Build.CurrentBuild,
-        journal.InEffect().Select(a => a.TweakId).ToHashSet(StringComparer.Ordinal));
+    public SessionContext Context() => new(settings.Get<UpdatePauseTest>(SettingsStore.UpdatePauseTestKey), boot.Build.CurrentBuild);
 }

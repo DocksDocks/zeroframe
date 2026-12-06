@@ -776,10 +776,13 @@ public sealed class CliChangeTests : IDisposable
         }
     }
 
-    private void AppendPowerDependent(string batchId, EntryStatus status = EntryStatus.Applied)
+    /// <summary>A live dependency pair: the offline maps service tweak needs the Maps app tweak, so undoing the app undoes both.</summary>
+    private const string MapsApp = "apps.maps", MapsService = "services.maps-broker";
+
+    private void AppendMapsServiceDependent(string batchId, EntryStatus status = EntryStatus.Applied)
     {
         var batch = Journal.Load(batchId)!;
-        var tweak = Catalog.Find("power.plan-always")!;
+        var tweak = Catalog.Find(MapsService)!;
         var op = Assert.Single(tweak.Operations);
         var handler = HandlerSet.CreateDefault(_platform.Context).For(op);
         var entry = new JournalEntry
@@ -916,7 +919,7 @@ public sealed class CliChangeTests : IDisposable
         var seed = Catalog.Find("telemetry.diagnostic-data")!;
         Assert.Equal(0, Apply(seed.Id).Code);
         var seedId = Assert.Single(Journal.List()).Id;
-        var next = Catalog.Find("power.plan")!;
+        var next = Catalog.Find(MapsApp)!;
         if (command == "scan")
             _platform.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex", RegValue.Dword(0xFFFFFFFF));
         var beforeLog = ChangeLogBytes;
@@ -1120,15 +1123,16 @@ public sealed class CliChangeTests : IDisposable
     }
 
     [Fact]
-    public void A_change_a_game_session_holds_is_skipped_with_the_action_that_holds_it()
+    public void A_change_a_game_session_holds_is_skipped_and_what_it_needs_still_applies()
     {
-        TestSessions.Open(_db.Database, "s1", "PowerActiveOp");
+        TestSessions.Open(_db.Database, "s1", SessionResources.Keys(Catalog.Find(MapsService)!.Operations).ToArray());
 
-        var (code, output, _) = Apply("power.plan-always");
+        var (code, output, _) = Apply(MapsService);
 
         Assert.Equal(0, code);
-        Assert.Contains("Skipped power.plan-always: Close the game first: a game session is using this (Zeroframe power plan).", output);
-        Assert.Equal((TweakState.Applied, TweakState.NotApplied), (State(Catalog.Find("power.plan")!), State(Catalog.Find("power.plan-always")!)));
+        // No session action changes the service, so the message names none.
+        Assert.Contains($"Skipped {MapsService}: Close the game first: a game session is using this.{Environment.NewLine}", output);
+        Assert.Equal((TweakState.Applied, TweakState.NotApplied), (State(Catalog.Find(MapsApp)!), State(Catalog.Find(MapsService)!)));
     }
 
     [Fact]
@@ -1194,17 +1198,18 @@ public sealed class CliChangeTests : IDisposable
     }
 
     [Fact]
-    public void An_undo_a_game_session_holds_waits_and_says_which_action_holds_it()
+    public void An_undo_a_game_session_holds_waits_and_says_to_close_the_game()
     {
-        Apply("power.plan-always");
-        var batchId = Assert.Single(Journal.List()).Id;
-        TestSessions.Open(_db.Database, "s1", "PowerActiveOp");
+        Apply(MapsService);
+        var batch = Journal.Load(Assert.Single(Journal.List()).Id)!;
+        var held = Assert.Single(batch.Entries, e => e.TweakId == MapsService);
+        TestSessions.Open(_db.Database, "s1", SessionResources.Keys(held.Operation).ToArray());
 
-        var (code, output, _) = Run("revert", batchId, "--tweak", "power.plan-always", "--yes");
+        var (code, output, _) = Run("revert", batch.Id, "--tweak", MapsService, "--yes");
 
         Assert.Equal(3, code);
-        Assert.Contains(": Close the game first: a game session is using this (Zeroframe power plan).", output);
-        Assert.Equal(TweakState.Applied, State(Catalog.Find("power.plan-always")!));
+        Assert.Contains($"{held.Description}: Close the game first: a game session is using this.", output);
+        Assert.Equal(TweakState.Applied, State(Catalog.Find(MapsService)!));
     }
 
     [Fact]
@@ -1228,9 +1233,9 @@ public sealed class CliChangeTests : IDisposable
     public void Targeted_undo_names_same_batch_dependents_and_leases_their_resources()
     {
         var before = _platform.Dump();
-        Assert.Equal(0, Apply("power.plan-always").Code);
+        Assert.Equal(0, Apply(MapsService).Code);
         var batch = Journal.Load(Assert.Single(Journal.List()).Id)!;
-        var dependent = Catalog.Find("power.plan-always")!;
+        var dependent = Catalog.Find(MapsService)!;
         LeaseInfo? held = null;
         var beforeUndo = ChangeRecords.Length;
 
@@ -1238,7 +1243,7 @@ public sealed class CliChangeTests : IDisposable
         {
             if (text == $"Batch {batch.Id}")
                 held = Lease().Current();
-        }, "revert", batch.Id, "--tweak", "power.plan", "--yes");
+        }, "revert", batch.Id, "--tweak", MapsApp, "--yes");
 
         Assert.Equal(0, result.Code);
         Assert.Contains($"  Also undo: {dependent.Title}", result.Out);
@@ -1258,25 +1263,26 @@ public sealed class CliChangeTests : IDisposable
     [Fact]
     public void A_held_dependent_is_reported_as_still_needing_undo_and_the_same_command_retries_it()
     {
-        Assert.Equal(0, Apply("power.plan-always").Code);
+        Assert.Equal(0, Apply(MapsService).Code);
         var batchId = Assert.Single(Journal.List()).Id;
-        var dependent = Catalog.Find("power.plan-always")!;
+        var dependent = Catalog.Find(MapsService)!;
+        var held = Assert.Single(Journal.Load(batchId)!.Entries, e => e.TweakId == MapsService);
         TestSessions.Open(_db.Database, "dependent-held", SessionResources.Keys(dependent.Operations).ToArray());
         var before = _platform.Dump();
 
-        var result = Run("revert", batchId, "--tweak", "power.plan", "--yes");
+        var result = Run("revert", batchId, "--tweak", MapsApp, "--yes");
 
         Assert.Equal(3, result.Code);
         Assert.Contains($"  Also undo: {dependent.Title}", result.Out);
         Assert.Contains($"  Dependent still needs undo: {dependent.Title}", result.Out);
         Assert.DoesNotContain("Dependent undo completed", result.Out);
-        Assert.Contains("Zeroframe power plan", result.Out);
+        Assert.Contains($"{held.Description}: Close the game first: a game session is using this.", result.Out);
         Assert.Contains("Run the same command again", result.Out);
         Assert.Equal(before, _platform.Dump());
         Assert.All(Journal.Load(batchId)!.Entries, entry => Assert.True(entry.NeedsUndo));
         TestSessions.End(_db.Database, "dependent-held");
 
-        var retry = Run("revert", batchId, "--tweak", "power.plan", "--yes");
+        var retry = Run("revert", batchId, "--tweak", MapsApp, "--yes");
 
         Assert.Equal(0, retry.Code);
         Assert.Contains($"  Dependent undo completed: {dependent.Title}", retry.Out);
@@ -1287,11 +1293,11 @@ public sealed class CliChangeTests : IDisposable
     [Fact]
     public void Targeted_undo_retries_when_only_a_dependent_still_needs_undo()
     {
-        Assert.Equal(0, Apply("power.plan-always").Code);
+        Assert.Equal(0, Apply(MapsService).Code);
         var batch = Journal.Load(Assert.Single(Journal.List()).Id)!;
         // A batch left by the old prerequisite-only undo behavior.
         var handlers = HandlerSet.CreateDefault(_platform.Context);
-        foreach (var entry in batch.Entries.Where(e => e.TweakId == "power.plan").Reverse())
+        foreach (var entry in batch.Entries.Where(e => e.TweakId == MapsApp).Reverse())
         {
             var handler = handlers.For(entry.Operation);
             if (handler is IRecordingHandler recording)
@@ -1304,11 +1310,11 @@ public sealed class CliChangeTests : IDisposable
         var pending = batch.Entries.Count(e => e.NeedsUndo);
         Assert.True(pending > 0);
 
-        var result = Run("revert", batch.Id, "--tweak", "power.plan", "--yes");
+        var result = Run("revert", batch.Id, "--tweak", MapsApp, "--yes");
 
         Assert.Equal(0, result.Code);
         Assert.Contains($"Undo {pending} changes?", result.Out);
-        Assert.Contains($"  Also undo: {Catalog.Find("power.plan-always")!.Title}", result.Out);
+        Assert.Contains($"  Also undo: {Catalog.Find(MapsService)!.Title}", result.Out);
         Assert.Contains("Dependent undo completed", result.Out);
         Assert.DoesNotContain("Nothing to undo", result.Out);
         Assert.All(Journal.Load(batch.Id)!.Entries, entry => Assert.False(entry.NeedsUndo));
@@ -1319,17 +1325,17 @@ public sealed class CliChangeTests : IDisposable
     [InlineData(true)]
     public void A_named_undo_refuses_an_appended_dependent_after_confirmation(bool targeted)
     {
-        Assert.Equal(0, Apply("power.plan").Code);
+        Assert.Equal(0, Apply(MapsApp).Code);
         var batchId = Assert.Single(Journal.List()).Id;
         var beforeLog = ChangeLogBytes;
         string? afterAppend = null;
         var command = targeted
-            ? new[] { "revert", batchId, "--tweak", "power.plan", "--yes" }
+            ? new[] { "revert", batchId, "--tweak", MapsApp, "--yes" }
             : ["revert", batchId, "--yes"];
 
         var result = RunAtConfirmation(() =>
         {
-            AppendPowerDependent(batchId);
+            AppendMapsServiceDependent(batchId);
             afterAppend = _platform.Dump();
         }, command);
 
@@ -1348,13 +1354,13 @@ public sealed class CliChangeTests : IDisposable
     [InlineData(true)]
     public void The_confirmed_extent_includes_entries_that_no_longer_need_undo(bool all)
     {
-        Assert.Equal(0, Apply("power.plan").Code);
+        Assert.Equal(0, Apply(MapsApp).Code);
         var batchId = Assert.Single(Journal.List()).Id;
         var before = _platform.Dump();
         var beforeLog = ChangeLogBytes;
         var command = all ? new[] { "revert", "--all", "--yes" } : ["revert", batchId, "--yes"];
 
-        var result = RunAtConfirmation(() => AppendPowerDependent(batchId, EntryStatus.RolledBack), command);
+        var result = RunAtConfirmation(() => AppendMapsServiceDependent(batchId, EntryStatus.RolledBack), command);
 
         Assert.Equal(1, result.Code);
         Assert.Contains("undo history changed", result.Error);
@@ -1402,7 +1408,7 @@ public sealed class CliChangeTests : IDisposable
     [Fact]
     public void Undo_everything_validates_older_extents_before_it_restores_a_newer_batch()
     {
-        Assert.Equal(0, Apply("power.plan").Code);
+        Assert.Equal(0, Apply(MapsApp).Code);
         var olderId = Assert.Single(Journal.List()).Id;
         Assert.Equal(0, Apply("telemetry.diagnostic-data").Code);
         Assert.Equal(olderId, Journal.List()[^1].Id);
@@ -1411,7 +1417,7 @@ public sealed class CliChangeTests : IDisposable
 
         var result = RunAtConfirmation(() =>
         {
-            AppendPowerDependent(olderId);
+            AppendMapsServiceDependent(olderId);
             afterAppend = _platform.Dump();
         }, "revert", "--all", "--yes");
 
@@ -1429,7 +1435,7 @@ public sealed class CliChangeTests : IDisposable
     public void Undo_everything_allows_an_already_undone_or_missing_batch_to_shrink_the_confirmation(bool remove)
     {
         var before = _platform.Dump();
-        Assert.Equal(0, Apply("power.plan").Code);
+        Assert.Equal(0, Apply(MapsApp).Code);
         Assert.Equal(0, Apply("telemetry.diagnostic-data").Code);
         var id = Journal.List()[0].Id;
 
@@ -1457,7 +1463,7 @@ public sealed class CliChangeTests : IDisposable
     [InlineData(true)]
     public void Undo_everything_rejects_readability_changes_before_any_restore(bool unreadableAtConfirmation)
     {
-        Assert.Equal(0, Apply("power.plan").Code);
+        Assert.Equal(0, Apply(MapsApp).Code);
         Assert.Equal(0, Apply("telemetry.diagnostic-data").Code);
         var oldest = Journal.Load(Journal.List()[^1].Id)!;
         var entry = oldest.Entries[0];
@@ -1482,7 +1488,7 @@ public sealed class CliChangeTests : IDisposable
     [Fact]
     public void Undo_everything_skips_a_batch_that_stays_unreadable()
     {
-        Assert.Equal(0, Apply("power.plan").Code);
+        Assert.Equal(0, Apply(MapsApp).Code);
         var unreadable = Journal.Load(Assert.Single(Journal.List()).Id)!;
         SetOperation(unreadable.Id, unreadable.Entries[0].Seq, """{"kind":"futureOperation"}""");
         Assert.Equal(0, Apply("telemetry.diagnostic-data").Code);
@@ -1558,12 +1564,12 @@ public sealed class CliChangeTests : IDisposable
     [InlineData(true)]
     public void A_named_undo_rejects_a_batch_that_becomes_unreadable_during_confirmation(bool targeted)
     {
-        Assert.Equal(0, Apply("power.plan").Code);
+        Assert.Equal(0, Apply(MapsApp).Code);
         var batch = Journal.Load(Assert.Single(Journal.List()).Id)!;
         var before = _platform.Dump();
         var beforeLog = ChangeLogBytes;
         var command = targeted
-            ? new[] { "revert", batch.Id, "--tweak", "power.plan", "--yes" }
+            ? new[] { "revert", batch.Id, "--tweak", MapsApp, "--yes" }
             : ["revert", batch.Id, "--yes"];
 
         var result = RunAtConfirmation(() => SetOperation(batch.Id, batch.Entries[0].Seq, """{"kind":"futureOperation"}"""), command);
@@ -1580,7 +1586,7 @@ public sealed class CliChangeTests : IDisposable
     [Fact]
     public void Undo_everything_checks_the_complete_active_set_even_for_an_unselected_tweak()
     {
-        Assert.Equal(0, Apply("power.plan").Code);
+        Assert.Equal(0, Apply(MapsApp).Code);
         string? afterApply = null;
         var beforeLog = ChangeLogBytes;
 
@@ -1590,7 +1596,7 @@ public sealed class CliChangeTests : IDisposable
                 new ApplyOptions { CreateRestorePoint = false });
             Assert.NotNull(applied.BatchId);
             afterApply = _platform.Dump();
-        }, "revert", "--all", "--tweak", "power.plan", "--yes");
+        }, "revert", "--all", "--tweak", MapsApp, "--yes");
 
         Assert.Equal(1, result.Code);
         Assert.Contains("undo history changed", result.Error);
@@ -1605,13 +1611,13 @@ public sealed class CliChangeTests : IDisposable
     [InlineData(true)]
     public void Cancellation_during_undo_confirmation_leases_and_restores_nothing(bool all)
     {
-        Assert.Equal(0, Apply("power.plan-always").Code);
+        Assert.Equal(0, Apply(MapsService).Code);
         var batchId = Assert.Single(Journal.List()).Id;
         var before = _platform.Dump();
         var beforeLog = ChangeLogBytes;
         var command = all
             ? new[] { "revert", "--all", "--yes" }
-            : ["revert", batchId, "--tweak", "power.plan", "--yes"];
+            : ["revert", batchId, "--tweak", MapsApp, "--yes"];
 
         Assert.Throws<OperationCanceledException>(() => RunOn(() => _platform.Context, text =>
         {

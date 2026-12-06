@@ -1,53 +1,6 @@
 // D. Power. CPU idle states stay ON: cores that sleep while idle leave power and heat headroom for the busy ones to boost.
 [
   {
-    "id": "power.plan", "category": "power", "title": "Zeroframe power plan", "description": "No parking, no link sleep",
-    "evidence": "recommended", "tier": "safe", "profiles": ["competitive"], "appliesWhen": ["form.desktop"],
-    // Desktops only by design, not from a source: every setting here is AC-only, and an always-on High performance copy
-    // would stay active on battery.
-    // Minimum and maximum processor state, energy preference and boost mode pin what High performance ships (powercfg /qh:
-    // 100, 100, 0 and 2 on AC), so a copy of a plan another tool lowered, or of Balanced where High performance is missing,
-    // still gets them. Setup's scan fixes the plan active when it ran, which the always-on plan then replaces.
-    "evidenceNote": "A copy of High performance (Balanced where this PC has none) with core parking and PCIe link power saving off, processor state 100 %, energy preference on performance and boost on; High performance already ships those. On top, on AC: USB selective suspend off and Turn off hard disk: never. Idle states stay on, so idle cores sleep and the busy ones boost. The screen, sleep and hibernate timeouts are copied from the plan active when Zeroframe makes it, so they stay yours. Desktops only: every setting is for AC power.",
-    "undoNote": "Switches back to the plan that was active before if this one is active, then deletes the plan if Zeroframe created it.",
-    "sources": [
-      { "label": "Microsoft: powercfg command-line options", "url": "https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options" },
-      { "label": "Microsoft: Processor power management options", "url": "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/configure-processor-power-management-options" },
-      { "label": "Microsoft: CPMinCores (core parking)", "url": "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/options-for-core-parking-cpmincores" },
-      { "label": "Microsoft: MinPerformance (minimum processor state)", "url": "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/options-for-perf-state-engine-minperformance" },
-      { "label": "Microsoft: MaxPerformance (maximum processor state)", "url": "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/options-for-perf-state-engine-maxperformance" },
-      { "label": "Microsoft: PerfEnergyPreference", "url": "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/options-for-perf-state-engine-perfenergypreference" },
-      { "label": "Microsoft: PERFBOOSTMODE", "url": "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/options-for-perf-state-engine-perfboostmode" },
-      { "label": "Microsoft: Disk idle timeout", "url": "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/disk-settings-disk-idle-timeout" },
-      { "label": "Microsoft: Display idle timeout", "url": "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/display-settings-display-idle-timeout" },
-      { "label": "Microsoft: Sleep idle timeout", "url": "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/sleep-settings-sleep-idle-timeout" }
-    ],
-    "operations": [
-      { "kind": "powerPlan", "scheme": "56728049-b47c-47c3-9afb-a2fcb3bffa3a", "baseScheme": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "name": "Zeroframe", "keepTimeouts": true },
-      { "kind": "powerSetting", "scheme": "56728049-b47c-47c3-9afb-a2fcb3bffa3a", "subgroup": "54533251-82be-4824-96c1-47b60b740d00", "setting": "0cc5b647-c1df-4637-891a-dec35c318583", "label": "Core parking minimum cores (%)", "ac": 100 },
-      { "kind": "powerSetting", "scheme": "56728049-b47c-47c3-9afb-a2fcb3bffa3a", "subgroup": "54533251-82be-4824-96c1-47b60b740d00", "setting": "5d76a2ca-e8c0-402f-a133-2158492d58ad", "label": "Processor idle disable (keep 0)", "ac": 0 },
-      { "kind": "powerSetting", "scheme": "56728049-b47c-47c3-9afb-a2fcb3bffa3a", "subgroup": "501a4d13-42af-4429-9fd1-a8218c268e20", "setting": "ee12f906-d277-404b-b6da-e5fa1a576df5", "label": "PCI Express link state power management", "ac": 0 },
-      { "kind": "powerSetting", "scheme": "56728049-b47c-47c3-9afb-a2fcb3bffa3a", "subgroup": "2a737441-1930-4402-8d77-b2bebba308a3", "setting": "48e6b7a6-50f5-4782-a5d4-53bb8f07e226", "label": "USB selective suspend", "ac": 0 },
-      { "kind": "powerSetting", "scheme": "56728049-b47c-47c3-9afb-a2fcb3bffa3a", "subgroup": "0012ee47-9041-4b5d-9b77-535fba8b1442", "setting": "6738e2c4-e8a5-4a42-b16a-e040e769756e", "label": "Turn off hard disk after (s)", "ac": 0 },
-      { "kind": "powerSetting", "scheme": "56728049-b47c-47c3-9afb-a2fcb3bffa3a", "subgroup": "19cbb8fa-5279-450e-9fac-8a3d5fedd0c1", "setting": "12bbebe6-58d6-4636-95bb-3217ef867c1a", "label": "Wireless adapter power saving", "ac": 0 },
-      { "kind": "powerSetting", "scheme": "56728049-b47c-47c3-9afb-a2fcb3bffa3a", "subgroup": "54533251-82be-4824-96c1-47b60b740d00", "setting": "893dee8e-2bef-41e0-89c6-b55d0929964c", "label": "Minimum processor state (%)", "ac": 100 },
-      { "kind": "powerSetting", "scheme": "56728049-b47c-47c3-9afb-a2fcb3bffa3a", "subgroup": "54533251-82be-4824-96c1-47b60b740d00", "setting": "bc5038f7-23e0-4960-96da-33abaf5935ec", "label": "Maximum processor state (%)", "ac": 100 },
-      { "kind": "powerSetting", "scheme": "56728049-b47c-47c3-9afb-a2fcb3bffa3a", "subgroup": "54533251-82be-4824-96c1-47b60b740d00", "setting": "36687f9e-e3a5-4dbf-b1dc-15eb381c6863", "label": "Processor energy performance preference (%)", "ac": 0 },
-      { "kind": "powerSetting", "scheme": "56728049-b47c-47c3-9afb-a2fcb3bffa3a", "subgroup": "54533251-82be-4824-96c1-47b60b740d00", "setting": "be337238-0d82-4146-a960-4f3749d470c7", "label": "Processor performance boost mode", "ac": 2 }
-    ]
-  },
-  {
-    "id": "power.plan-always", "category": "power", "title": "Zeroframe plan always on", "description": "Active, so its settings apply",
-    "evidence": "recommended", "tier": "safe", "profiles": ["competitive"], "appliesWhen": ["form.desktop"], "dependsOn": ["power.plan"],
-    "evidenceNote": "Windows uses only the active plan, so the Zeroframe plan does nothing until it's active. It stays on all the time, so idle power rises slightly. Its sleep and screen timeouts are the ones your plan had when Zeroframe made the copy; change them in Settings and they stay. Desktops only, like the plan.",
-    "undoNote": "Switches back to the plan that was active before, unless you picked another one since.",
-    "sources": [
-      { "label": "Microsoft: Power policy settings", "url": "https://learn.microsoft.com/en-us/windows/win32/power/power-policy-settings" },
-      { "label": "Microsoft: powercfg command-line options", "url": "https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options" }
-    ],
-    "operations": [{ "kind": "powerActive", "scheme": "56728049-b47c-47c3-9afb-a2fcb3bffa3a" }]
-  },
-  {
     "id": "power.device-power-saving", "category": "power", "title": "Device power saving off", "description": "USB and NIC stay awake",
     "evidence": "recommended", "tier": "safe", "profiles": ["competitive"], "appliesWhen": ["form.desktop"],
     "evidenceNote": "Clears \"Allow the computer to turn off this device\" so a mouse receiver or NIC never wakes from a low-power state mid-game.",

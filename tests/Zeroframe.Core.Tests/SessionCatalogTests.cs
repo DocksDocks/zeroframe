@@ -21,9 +21,7 @@ public class SessionCatalogTests
         new DateTimeOffset(2026, 10, 30, 18, 0, 0, TimeSpan.Zero), build, 7000, "Professional", result,
         new PauseStatusReadings(0, 1, 0), new PauseStatusReadings(0, 1, 0), 40, "REG_SZ");
 
-    private static SessionContext Context(UpdatePauseTest? test = null, params string[] inEffect) => new(test, Build, inEffect.ToHashSet());
-
-    private static readonly SessionContext PlanAlwaysOn = Context(null, SessionCatalog.PlanAlwaysTweak);
+    private static SessionContext Context(UpdatePauseTest? test = null) => new(test, Build);
 
     [Fact]
     public void The_session_catalog_passes_validation_and_the_guardrails()
@@ -32,7 +30,7 @@ public class SessionCatalogTests
         Assert.All(Sessions.Actions.SelectMany(a => a.Ops), op => Assert.Null(Guardrails.Check(op)));
         Assert.Subset(Sessions.Games.Select(g => g.Key).ToHashSet(), new HashSet<string> { "valorant", "r6", "lol" });
         Assert.Equal(
-            [SessionCatalog.PowerPlan, SessionCatalog.Tailscale, SessionCatalog.ParsecService, SessionCatalog.ParsecDisplay, SessionCatalog.Monitor, SessionCatalog.UpdatePause],
+            [SessionCatalog.Tailscale, SessionCatalog.ParsecService, SessionCatalog.ParsecDisplay, SessionCatalog.Monitor, SessionCatalog.UpdatePause],
             Sessions.Actions.Select(a => a.Id));
     }
 
@@ -51,7 +49,7 @@ public class SessionCatalogTests
     public void VALORANT_keeps_its_launchers_and_defaults_and_the_session_only_games_have_none()
     {
         Assert.Equal(["RiotClientServices.exe", "VALORANT.exe", "vgc.exe", "vgtray.exe"], Valorant.NeverOpen);
-        Assert.Equal([SessionCatalog.PowerPlan, SessionCatalog.Tailscale, SessionCatalog.ParsecService], Valorant.DefaultActions);
+        Assert.Equal([SessionCatalog.Tailscale, SessionCatalog.ParsecService], Valorant.DefaultActions);
         Assert.All(new[] { "r6", "lol" }, key =>
         {
             var game = Sessions.Game(key)!;
@@ -68,10 +66,10 @@ public class SessionCatalogTests
 
         Assert.Empty(catalog.Validate());
         Assert.Equal(("example-game", "Example Game"), (example.Key, example.DisplayName));
-        Assert.Equal("session.example-game.power-plan", catalog.TweakFor("session.example-game.power-plan")?.Id);
-        Assert.Equal([SessionCatalog.PowerPlan], SessionPlan.Effective(catalog, example, null, Context()));
+        Assert.Equal("session.example-game.parsec-display", catalog.TweakFor("session.example-game.parsec-display")?.Id);
+        Assert.Equal([SessionCatalog.ParsecDisplay], SessionPlan.Effective(catalog, example, null, Context()));
         var chosen = new SessionSettings().WithAction(catalog, example, SessionCatalog.Tailscale, true, Context());
-        Assert.Equal([SessionCatalog.PowerPlan, SessionCatalog.Tailscale], SessionPlan.Effective(catalog, example, chosen, Context()));
+        Assert.Equal([SessionCatalog.Tailscale, SessionCatalog.ParsecDisplay], SessionPlan.Effective(catalog, example, chosen, Context()));
     }
 
     [Fact]
@@ -104,30 +102,18 @@ public class SessionCatalogTests
     }
 
     [Fact]
-    public void The_session_plan_is_the_one_power_plan_always_keeps_active()
+    public void Valorant_stops_tailscale_and_parsec_by_default()
     {
-        var planAlways = TweakCatalog.LoadEmbedded().Tweaks.Single(t => t.Id == SessionCatalog.PlanAlwaysTweak);
+        var states = SessionPlan.Resolve(Sessions, Valorant, null, Context()).ToDictionary(s => s.Id);
 
-        Assert.Equal(SessionCatalog.ZeroframePlan, Assert.IsType<PowerActiveOp>(Assert.Single(planAlways.Operations)).Scheme);
-        Assert.Equal(SessionCatalog.ZeroframePlan, Assert.IsType<PowerActiveOp>(Assert.Single(Sessions.Action(SessionCatalog.PowerPlan)!.Ops)).Scheme);
-    }
-
-    [Fact]
-    public void Valorant_stops_tailscale_and_parsec_by_default_and_rests_the_plan_while_it_is_always_on()
-    {
-        var states = SessionPlan.Resolve(Sessions, Valorant, null, PlanAlwaysOn).ToDictionary(s => s.Id);
-
-        Assert.Equal(new ActionState(SessionCatalog.PowerPlan, true, false, SessionPlan.AlwaysOn), states[SessionCatalog.PowerPlan]);
         Assert.Equal(new ActionState(SessionCatalog.Tailscale, true, true, null), states[SessionCatalog.Tailscale]);
         Assert.Equal(new ActionState(SessionCatalog.ParsecService, true, true, null), states[SessionCatalog.ParsecService]);
         Assert.Equal(new ActionState(SessionCatalog.ParsecDisplay, false, true, SessionPlan.TryFirst), states[SessionCatalog.ParsecDisplay]);
         Assert.Equal(new ActionState(SessionCatalog.Monitor, false, false, SessionPlan.NoMonitor), states[SessionCatalog.Monitor]);
         Assert.Equal(new ActionState(SessionCatalog.UpdatePause, false, false, SessionPlan.TestFirst), states[SessionCatalog.UpdatePause]);
-        Assert.Equal([SessionCatalog.Tailscale, SessionCatalog.ParsecService], SessionPlan.Effective(Sessions, Valorant, null, PlanAlwaysOn));
-        // Without the plan always on, the session switches to it and back.
-        Assert.Equal([SessionCatalog.PowerPlan, SessionCatalog.Tailscale, SessionCatalog.ParsecService], SessionPlan.Effective(Sessions, Valorant, null, Context()));
+        Assert.Equal([SessionCatalog.Tailscale, SessionCatalog.ParsecService], SessionPlan.Effective(Sessions, Valorant, null, Context()));
         Assert.Equal(["session.valorant.tailscale", "session.valorant.parsec-service"],
-            Sessions.Tweaks(Valorant, SessionPlan.Effective(Sessions, Valorant, null, PlanAlwaysOn)).Select(t => t.Id));
+            Sessions.Tweaks(Valorant, SessionPlan.Effective(Sessions, Valorant, null, Context())).Select(t => t.Id));
     }
 
     [Fact]
@@ -141,7 +127,7 @@ public class SessionCatalogTests
         var settings = new SessionSettings().WithAction(Sessions, r6, SessionCatalog.Tailscale, true, Context());
         Assert.Equal([SessionCatalog.Tailscale], SessionPlan.Effective(Sessions, r6, settings, Context()));
         // VALORANT keeps its own defaults.
-        Assert.Equal(3, SessionPlan.Effective(Sessions, Valorant, settings, Context()).Count);
+        Assert.Equal([SessionCatalog.Tailscale, SessionCatalog.ParsecService], SessionPlan.Effective(Sessions, Valorant, settings, Context()));
     }
 
     [Fact]
@@ -171,16 +157,17 @@ public class SessionCatalogTests
     [Fact]
     public void An_action_that_isnt_available_cant_be_switched_on_but_always_off()
     {
-        var settings = new SessionSettings();
+        var settings = new SessionSettings().WithAction(Sessions, Valorant, SessionCatalog.UpdatePause, true, Context(Tested(UpdatePauseTestResult.Pass)));
 
-        Assert.Equal(SessionPlan.AlwaysOn,
-            Assert.Throws<InvalidOperationException>(() => settings.WithAction(Sessions, Valorant, SessionCatalog.PowerPlan, true, PlanAlwaysOn)).Message);
+        Assert.Equal(SessionPlan.TestFirst,
+            Assert.Throws<InvalidOperationException>(() => settings.WithAction(Sessions, Valorant, SessionCatalog.UpdatePause, true, Context())).Message);
         Assert.Equal(SessionPlan.NoMonitor,
             Assert.Throws<InvalidOperationException>(() => settings.WithAction(Sessions, Valorant, SessionCatalog.Monitor, true, Context())).Message);
         Assert.Throws<ArgumentException>(() => settings.WithAction(Sessions, Valorant, "timer", true, Context()));
 
-        settings = settings.WithAction(Sessions, Valorant, SessionCatalog.PowerPlan, false, PlanAlwaysOn);
-        Assert.False(settings.Choice(Valorant, SessionCatalog.PowerPlan));
+        // The test record is gone: the pause can't run now, but the user can still switch it off.
+        settings = settings.WithAction(Sessions, Valorant, SessionCatalog.UpdatePause, false, Context());
+        Assert.False(settings.Choice(Valorant, SessionCatalog.UpdatePause));
         settings = (settings with { Monitor = new MonitorChoice("DELA103", "DELL AW2518HF") })
             .WithAction(Sessions, Valorant, SessionCatalog.Monitor, true, Context());
         Assert.Equal([SessionCatalog.Tailscale, SessionCatalog.ParsecService, SessionCatalog.Monitor], SessionPlan.Effective(Sessions, Valorant, settings, Context()));
@@ -220,9 +207,6 @@ public class SessionCatalogTests
     {
         using var db = new TempDatabase();
         var fake = new FakePlatform();
-        fake.Power.AddScheme(PowerSchemes.Balanced);
-        fake.Power.AddScheme(SessionCatalog.ZeroframePlan);
-        fake.Power.Active = PowerSchemes.Balanced;
         fake.Services.State["Tailscale"] = new(ServiceStart.Automatic, Running: true);
         fake.Services.State["Parsec"] = new(ServiceStart.Disabled, Running: false);
         var display = fake.DeviceControl.Add(@"ROOT\DISPLAY\0000", Guardrails.DisplayClass, @"Root\Parsec\VDA");
@@ -239,20 +223,19 @@ public class SessionCatalogTests
         var applied = engine.Apply(tweaks,
             new ApplyOptions { CreateRestorePoint = false, RequireRestorePoint = false, Kind = BatchKind.Session, SessionId = "s1" });
 
-        Assert.Equal(5, tweaks.Count);
+        Assert.Equal(4, tweaks.Count);
         Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
-        Assert.Equal(SessionCatalog.ZeroframePlan, fake.Power.Active);
         Assert.False(fake.Services.State["Tailscale"].Running);
         Assert.Equal(DeviceNodeState.DisabledProblem, display.Problem);
         Assert.NotNull(fake.Registry.Get(RegHive.HKLM, UpdatePauseHandler.PolicyKey, UpdatePauseHandler.QualityValue));
         // Parsec's service was off already: nothing to undo of it.
-        Assert.Equal(4, journal.Load(applied.BatchId!)!.Entries.Count);
+        Assert.Equal(3, journal.Load(applied.BatchId!)!.Entries.Count);
 
         var reverted = engine.Revert(journal.Load(applied.BatchId!)!, new RevertOptions { SessionUndo = true, SkipChanged = true });
 
         Assert.Empty(reverted.Errors);
         Assert.Empty(reverted.Kept);
-        Assert.Equal(4, reverted.Restored);
+        Assert.Equal(3, reverted.Restored);
         Assert.Equal(before, fake.Dump());
     }
 }

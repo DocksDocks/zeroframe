@@ -1,5 +1,6 @@
 using Zeroframe.Core.Engine;
 using Zeroframe.Core.Engine.Handlers;
+using Zeroframe.Core.Model;
 using Zeroframe.Core.Sessions;
 using Zeroframe.Core.Storage;
 using Zeroframe.Core.Tests.Fakes;
@@ -61,7 +62,6 @@ public sealed class SessionRecoveryTests : IDisposable
         _h.NewCoordinator().Recover();
 
         Assert.True(_h.TailscaleRunning);
-        Assert.Equal(PowerSchemes.Balanced, _h.ActivePlan);
         Assert.Equal(SessionEndReason.Replayed, _h.Store.Load(id)!.EndReason);
     }
 
@@ -106,40 +106,77 @@ public sealed class SessionRecoveryTests : IDisposable
         Assert.Equal(SessionEndReason.Replayed, _h.Store.Load(id)!.EndReason);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_power_plan_switch_an_older_version_journaled_for_a_session_is_undone_at_the_start(bool closed)
+    {
+        // Released versions switched to the Zeroframe plan as a session's first change. Their journals still hold it.
+        _h.Fake.Power.AddScheme(PowerSchemes.Balanced);
+        _h.Fake.Power.AddScheme(LegacyPowerTweaks.Scheme);
+        _h.Fake.Power.Active = PowerSchemes.Balanced;
+        var pc = _h.Fake.Dump();
+        const string id = "older";
+        Assert.True(_h.Store.Open(new SessionRow(id, _h.Clock.GetUtcNow(), _h.Session.Boot.LastBootUpTime, 1),
+            new Dictionary<string, IReadOnlySet<string>>()).Opened);
+        var valorant = SessionCatalog.Default.Game("valorant")!;
+        var plan = SessionCatalog.Default.Tweaks(valorant, [SessionCatalog.Tailscale])[0] with
+        {
+            Id = "session.valorant.power-plan", Title = "Zeroframe power plan",
+            Operations = [new PowerActiveOp { Scheme = LegacyPowerTweaks.Scheme }],
+        };
+        _h.Engine.Apply([plan, .. SessionCatalog.Default.Tweaks(valorant, [SessionCatalog.Tailscale])],
+            new ApplyOptions { Kind = BatchKind.Session, SessionId = id, CreateRestorePoint = false });
+        Assert.Equal(["session.valorant.power-plan", "session.valorant.tailscale"], Assert.Single(_h.SessionBatches()).Entries.Select(e => e.TweakId));
+        Assert.Equal(LegacyPowerTweaks.Scheme, _h.Fake.Power.Active);
+        if (closed)
+            _h.Store.Close(id, SessionEndReason.GameExited, _h.Clock.GetUtcNow());
+
+        _h.NewCoordinator().Recover();
+
+        Assert.Equal(PowerSchemes.Balanced, _h.Fake.Power.Active);
+        Assert.Equal(pc, _h.Fake.Dump());
+        Assert.All(_h.SessionBatches(), b => Assert.All(b.Entries, e => Assert.False(e.NeedsUndo)));
+        Assert.Empty(_h.Store.OpenSessions());
+    }
+
     [Fact]
     public void A_shutdown_without_fast_startup_undoes_nothing_and_the_next_start_does()
     {
+        _h.RunParsec();
         var id = Crashed();
         _h.Session.Boot.FastStartupEnabled = false;
 
         _h.Coordinator.ServiceStopping(ServiceStopReason.Shutdown);
 
         Assert.False(_h.TailscaleRunning);
+        Assert.False(_h.ParsecRunning);
         Assert.True(_h.Store.Load(id)!.InterruptedByShutdown);
         Assert.Null(_h.Store.Load(id)!.EndedAt);
 
-        // Windows starts again: the game is gone and the boot time is new.
+        // Windows starts again: the game is gone and the boot time is new. Tailscale starts with Windows; Parsec doesn't.
         _h.Session.Processes.Running.Clear();
         _h.Session.Boot.LastBootUpTime = _h.Clock.GetUtcNow().AddMinutes(2);
         _h.Fake.Services.State["Tailscale"] = _h.Fake.Services.State["Tailscale"] with { Running = true };
         _h.NewCoordinator().Recover();
 
-        Assert.Equal(PowerSchemes.Balanced, _h.ActivePlan);
+        Assert.True(_h.ParsecRunning);
         Assert.Equal(SessionEndReason.Replayed, _h.Store.Load(id)!.EndReason);
     }
 
     [Fact]
     public void A_shutdown_with_fast_startup_undoes_until_the_budget_and_the_next_start_finishes()
     {
+        _h.RunParsec();
         var id = Crashed();
         _h.Session.Boot.FastStartupEnabled = true;
-        // Tailscale is undone first (the newest change) and takes longer than the budget to start.
+        // Parsec's service is undone first (the newest change) and takes longer than the budget to start.
         _h.Fake.Services.Started = _ => _h.Clock.Advance(SessionCoordinator.ShutdownBudget + TimeSpan.FromSeconds(1));
 
         _h.Coordinator.ServiceStopping(ServiceStopReason.Shutdown);
 
-        Assert.True(_h.TailscaleRunning);
-        Assert.Equal(SessionCatalog.ZeroframePlan, _h.ActivePlan);
+        Assert.True(_h.ParsecRunning);
+        Assert.False(_h.TailscaleRunning);
         var row = _h.Store.Load(id)!;
         Assert.True(row.InterruptedByShutdown);
         Assert.Null(row.EndedAt);
@@ -149,7 +186,7 @@ public sealed class SessionRecoveryTests : IDisposable
         _h.Session.Processes.Running.Clear();
         _h.NewCoordinator().Recover();
 
-        Assert.Equal(PowerSchemes.Balanced, _h.ActivePlan);
+        Assert.True(_h.TailscaleRunning);
         Assert.Equal(SessionEndReason.Replayed, _h.Store.Load(id)!.EndReason);
     }
 

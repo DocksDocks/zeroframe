@@ -118,7 +118,6 @@
     "section": "bios",
     "appliesWhen": [],
     "title": "Check PCIe link power policy",
-    "tweak": "power.plan-always",
     "why": "This is the active Windows power plan's plugged-in policy, not a readout of the physical PCIe link. Power savings may be worth keeping, especially on a laptop.",
     "steps": [
       "To review it by hand: open Power Options > PCI Express > Link State Power Management in the active plan. Change only the plugged-in value if you intend to trade power savings for responsiveness."

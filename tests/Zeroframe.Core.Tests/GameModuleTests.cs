@@ -195,13 +195,13 @@ public class GameModuleTests
             new(id, new GameSettings(id, @"%LOCALAPPDATA%\Example Game", new ExampleChecklist(), new ExampleReport()));
 
         /// <summary>
-        /// A game whose session opens on <c>ExampleGame.exe</c>, never on its launcher, and switches the power plan unless
-        /// the user says otherwise.
+        /// A game whose session opens on <c>ExampleGame.exe</c>, never on its launcher, and turns off Parsec's virtual display
+        /// unless the user says otherwise.
         /// </summary>
         public static ExampleGame WithSession(string id = "example-game") => new(id, session: new GameSession("ExampleGame.exe")
         {
             NeverOpen = ["ExampleLauncher.exe"],
-            DefaultActions = [SessionCatalog.PowerPlan],
+            DefaultActions = [SessionCatalog.ParsecDisplay],
         });
     }
 

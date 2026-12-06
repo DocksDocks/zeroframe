@@ -360,23 +360,27 @@ public sealed class EngineTests : IDisposable
     [InlineData(true)]
     public void Applying_the_whole_catalog_and_reverting_restores_every_value(bool newUsers)
     {
-        var fake = FakePlatform.FreshInstall(Catalog);
+        // With the power plan tweaks released versions applied: no catalog tweak has their powerPlan, powerSetting and
+        // powerActive changes, whose undo older journals still need.
+        var catalog = LegacyPowerTweaks.With(Catalog);
+        var fake = FakePlatform.FreshInstall(catalog);
         var engine = new TweakEngine(fake.Context, _journal);
         var before = fake.Dump();
         var options = new ApplyOptions { NewUsers = newUsers, AllowInstalls = true };
 
-        var applied = engine.Apply(Catalog.Tweaks, options);
+        var applied = engine.Apply(catalog.Tweaks, options);
 
         Assert.NotNull(applied.BatchId);
         Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
         Assert.All(applied.Tweaks, t => Assert.Null(t.Skipped));
         Assert.Single(fake.RestorePoints.Created);
+        Assert.Equal(LegacyPowerTweaks.Scheme, fake.Power.Active);
         // The catalog's drivers undo takes back were installed, and the PSP fix, which stays, had no device.
-        Assert.Equal(Catalog.Tweaks.SelectMany(t => t.Operations.OfType<DriverUpdateOp>()).Count(d => DriverUpdates.Find(d.Driver)?.Undo == DriverUndo.RollBack),
+        Assert.Equal(catalog.Tweaks.SelectMany(t => t.Operations.OfType<DriverUpdateOp>()).Count(d => DriverUpdates.Find(d.Driver)?.Undo == DriverUndo.RollBack),
             fake.WindowsUpdate.Installs);
-        Assert.All(Catalog.Tweaks.Select(t => engine.Evaluate(t, newUsers)),
+        Assert.All(catalog.Tweaks.Select(t => engine.Evaluate(t, newUsers)),
             r => Assert.True(r.State is TweakState.Applied or TweakState.NotApplicable, $"{r.Tweak.Id} is {r.State} after apply"));
-        Assert.Null(engine.Apply(Catalog.Tweaks, options).BatchId);
+        Assert.Null(engine.Apply(catalog.Tweaks, options).BatchId);
         // The registry values it replaced, in the batch's backup until it is undone.
         Assert.NotNull(engine.BackupFolder(applied.BatchId));
 
@@ -749,21 +753,26 @@ public sealed class EngineTests : IDisposable
     [Fact]
     public void A_selected_tweak_that_no_longer_applies_to_this_pc_is_left_over()
     {
-        // A laptop applied the power plan before it became desktop-only; setup now skips it, and the plan stays active.
+        // Applied while this PC read as a desktop. It reads as a laptop now, so setup skips the desktop-only tweak, and its
+        // change stays.
         var fake = FakePlatform.FreshInstall(Catalog);
         var engine = new TweakEngine(fake.Context, _journal);
-        Tweak[] plan = [Catalog.Find("power.plan")!, Catalog.Find("power.plan-always")!];
-        Assert.All(engine.Apply(plan, new ApplyOptions()).Tweaks, t => Assert.Null(t.Error));
+        var devices = Catalog.Find("power.device-power-saving")!;
+        var fastStartup = Catalog.Find("power.fast-startup-off")!;
+        Assert.All(engine.Apply([devices, fastStartup], new ApplyOptions()).Tweaks, t => Assert.Null(t.Error));
         fake.Facts.Remove(Facts.Desktop);
         var resolved = SelectionResolver.Resolve(Catalog, new Selection());
-        Assert.Contains(resolved.Tweaks, t => t.Id == "power.plan-always");
-        Assert.Equal(TweakState.NotApplicable, engine.Evaluate(plan[1]).State);
+        Assert.Contains(resolved.Tweaks, t => t.Id == devices.Id);
+        Assert.Contains(resolved.Tweaks, t => t.Id == fastStartup.Id);
+        Assert.Equal(TweakState.NotApplicable, engine.Evaluate(devices).State);
 
         var left = SelectionResolver.Leftovers(_journal.InEffect(), resolved, fake.Facts);
 
-        Assert.Equal(["power.plan", "power.plan-always"], left.Select(l => l.TweakId));
-        Assert.All(left, l => Assert.False(l.Selected));
-        Assert.All(left, l => Assert.True(l.NoLongerApplies));
+        // The selected tweak that still applies isn't left over.
+        var leftover = Assert.Single(left);
+        Assert.Equal(devices.Id, leftover.TweakId);
+        Assert.False(leftover.Selected);
+        Assert.True(leftover.NoLongerApplies);
         Assert.Empty(SelectionResolver.Leftovers(_journal.InEffect(), resolved, DesktopFacts));
     }
 
@@ -899,22 +908,24 @@ public sealed class EngineTests : IDisposable
     {
         var fake = FakePlatform.FreshInstall(Catalog);
         var engine = new TweakEngine(fake.Context, _journal);
-        var plan = Catalog.Find("power.plan")!;
-        var always = Catalog.Find("power.plan-always")!;
-        // A session that switched the active plan for the game holds it.
-        TestSessions.Open(_db.Database, "s1", SessionResources.Keys(new PowerActiveOp { Scheme = PowerSchemes.Balanced }).ToArray());
+        var maps = Catalog.Find("apps.maps")!;
+        var broker = Catalog.Find("services.maps-broker")!;
+        var service = Assert.IsType<ServiceOp>(Assert.Single(broker.Operations)).Name;
+        var running = fake.Services.State[service];
+        // A session that stopped the service for the game holds it.
+        TestSessions.Open(_db.Database, "s1", SessionResources.Keys(new ServiceStopOp { Name = service }).ToArray());
 
-        var held = engine.Apply([plan, always], new ApplyOptions());
+        var held = engine.Apply([maps, broker], new ApplyOptions());
 
-        Assert.Null(held.Tweaks.Single(t => t.TweakId == plan.Id).Skipped);
-        Assert.Equal("Close the game first: a game session is using this.", held.Tweaks.Single(t => t.TweakId == always.Id).Skipped);
-        Assert.Equal(PowerSchemes.Balanced, fake.Power.Active);
+        Assert.Null(held.Tweaks.Single(t => t.TweakId == maps.Id).Skipped);
+        Assert.Equal("Close the game first: a game session is using this.", held.Tweaks.Single(t => t.TweakId == broker.Id).Skipped);
+        Assert.Equal(running, fake.Services.State[service]);
         // Alone, it's a run with nothing to change, which still says why.
-        var alone = engine.Apply([always], new ApplyOptions());
+        var alone = engine.Apply([broker], new ApplyOptions());
         Assert.Null(alone.BatchId);
         Assert.Equal("Close the game first: a game session is using this.", Assert.Single(alone.Tweaks).Skipped);
         // A session's own batch is the holder, so it isn't held.
-        Assert.NotNull(engine.Apply([always], new ApplyOptions { CreateRestorePoint = false, Kind = BatchKind.Session, SessionId = "s1" }).BatchId);
+        Assert.NotNull(engine.Apply([broker], new ApplyOptions { CreateRestorePoint = false, Kind = BatchKind.Session, SessionId = "s1" }).BatchId);
     }
 
     [Fact]
@@ -922,21 +933,23 @@ public sealed class EngineTests : IDisposable
     {
         var fake = FakePlatform.FreshInstall(Catalog);
         var engine = new TweakEngine(fake.Context, _journal);
-        var always = Catalog.Find("power.plan-always")!;
-        var applied = engine.Apply([Catalog.Find("power.plan")!, always, Catalog.Find("telemetry.diagnostic-data")!], new ApplyOptions());
-        TestSessions.Open(_db.Database, "s1", SessionResources.Keys(always.Operations[0]).ToArray());
+        var broker = Catalog.Find("services.maps-broker")!;
+        var service = Assert.IsType<ServiceOp>(Assert.Single(broker.Operations)).Name;
+        var running = fake.Services.State[service];
+        var applied = engine.Apply([Catalog.Find("apps.maps")!, broker, Catalog.Find("telemetry.diagnostic-data")!], new ApplyOptions());
+        TestSessions.Open(_db.Database, "s1", SessionResources.Keys(new ServiceStopOp { Name = service }).ToArray());
 
         var refused = engine.Revert(_journal.Load(applied.BatchId!)!);
 
-        Assert.Equal($"{engine.Describe(always.Operations[0])}: Close the game first: a game session is using this.", Assert.Single(refused.Errors));
-        var entry = _journal.Load(applied.BatchId!)!.Entries.Single(e => e.TweakId == always.Id);
+        Assert.Equal($"{engine.Describe(broker.Operations[0])}: Close the game first: a game session is using this.", Assert.Single(refused.Errors));
+        var entry = _journal.Load(applied.BatchId!)!.Entries.Single(e => e.TweakId == broker.Id);
         Assert.Equal(EntryStatus.RevertFailed, entry.Status);
         Assert.True(entry.NeedsUndo);
         // The other changes were undone; once the game closed, the held one is too.
-        Assert.Equal([always.Id], _journal.InEffect().Select(a => a.TweakId));
+        Assert.Equal([broker.Id], _journal.InEffect().Select(a => a.TweakId));
         TestSessions.End(_db.Database, "s1");
         Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
-        Assert.Equal(PowerSchemes.Balanced, fake.Power.Active);
+        Assert.Equal(running, fake.Services.State[service]);
     }
 
     [Fact]
@@ -1258,13 +1271,16 @@ public sealed class EngineTests : IDisposable
         Assert.Equal(EntryStatus.Reverted, _journal.Load(result.BatchId!)!.Entries.Single().Status);
     }
 
+    /// <summary>The catalog with the power plan tweaks released versions applied, so a fresh install has their settings to change.</summary>
+    private static readonly TweakCatalog WithPower = LegacyPowerTweaks.With(Catalog);
+
     [Fact]
     public void The_power_plan_is_based_on_balanced_when_high_performance_is_missing()
     {
-        var fake = FakePlatform.FreshInstall(Catalog);
+        var fake = FakePlatform.FreshInstall(WithPower);
         fake.Power.DeleteScheme(PowerSchemes.HighPerformance);
         var engine = new TweakEngine(fake.Context, _journal);
-        var plan = Catalog.Find("power.plan")!;
+        var plan = LegacyPowerTweaks.Plan;
 
         var result = engine.Apply([plan], new ApplyOptions());
 
@@ -1272,25 +1288,10 @@ public sealed class EngineTests : IDisposable
         Assert.Equal(TweakState.Applied, engine.Evaluate(plan).State);
     }
 
-    private Guid ZeroframeScheme => Catalog.Find("power.plan")!.Operations.OfType<PowerPlanOp>().Single().Scheme;
-
-    [Fact]
-    public void Setup_on_a_fresh_install_activates_the_plan()
-    {
-        // The plan op makes the scheme; the always-on op, Pending until then, must still run in the same batch.
-        var fake = FakePlatform.FreshInstall(Catalog);
-        var engine = new TweakEngine(fake.Context, _journal);
-
-        var result = engine.Apply([Catalog.Find("power.plan")!, Catalog.Find("power.plan-always")!], new ApplyOptions());
-
-        Assert.All(result.Tweaks, t => Assert.Null(t.Error));
-        Assert.Equal(ZeroframeScheme, fake.Power.Active);
-    }
-
     [Fact]
     public void With_no_plan_to_copy_the_power_plan_is_skipped_not_failed()
     {
-        var fake = FakePlatform.FreshInstall(Catalog);
+        var fake = FakePlatform.FreshInstall(WithPower);
         var oem = Guid.NewGuid();
         fake.Power.AddScheme(oem);
         fake.Power.Active = oem;
@@ -1299,7 +1300,7 @@ public sealed class EngineTests : IDisposable
         var before = fake.Dump();
         var engine = new TweakEngine(fake.Context, _journal);
 
-        var result = engine.Apply([Catalog.Find("power.plan")!], new ApplyOptions());
+        var result = engine.Apply([LegacyPowerTweaks.Plan], new ApplyOptions());
 
         var tweak = Assert.Single(result.Tweaks);
         Assert.Null(tweak.Error);
@@ -1311,13 +1312,13 @@ public sealed class EngineTests : IDisposable
     [Fact]
     public void The_plan_always_on_is_skipped_when_the_plan_was_deleted()
     {
-        var fake = FakePlatform.FreshInstall(Catalog);
+        var fake = FakePlatform.FreshInstall(WithPower);
         var engine = new TweakEngine(fake.Context, _journal);
-        engine.Apply([Catalog.Find("power.plan")!], new ApplyOptions());
-        // Deleted in Control Panel while power.plan's change is still in effect.
-        fake.Power.DeleteScheme(ZeroframeScheme);
+        engine.Apply([LegacyPowerTweaks.Plan], new ApplyOptions());
+        // Deleted in Control Panel while the plan's change is still in effect.
+        fake.Power.DeleteScheme(LegacyPowerTweaks.Scheme);
 
-        var result = engine.Apply([Catalog.Find("power.plan-always")!], new ApplyOptions { CreateRestorePoint = false });
+        var result = engine.Apply([LegacyPowerTweaks.Always], new ApplyOptions { CreateRestorePoint = false });
 
         var tweak = Assert.Single(result.Tweaks);
         Assert.Null(tweak.Error);
@@ -1326,46 +1327,36 @@ public sealed class EngineTests : IDisposable
     }
 
     [Fact]
-    public void The_power_plan_is_for_desktops_only()
-    {
-        var fake = FakePlatform.FreshInstall(Catalog);
-        fake.Facts.Remove(Facts.Desktop);
-        fake.Facts.Add(Facts.Laptop);
-        var engine = new TweakEngine(fake.Context, _journal);
-
-        Assert.All(new[] { "power.plan", "power.plan-always" }, id => Assert.Equal(TweakState.NotApplicable, engine.Evaluate(Catalog.Find(id)!).State));
-    }
-
-    [Fact]
     public void Undoing_the_power_plan_alone_also_undoes_its_always_on_dependent()
     {
-        var fake = FakePlatform.FreshInstall(Catalog);
+        var fake = FakePlatform.FreshInstall(WithPower);
         fake.Power.Active = PowerSchemes.HighPerformance;
-        var engine = new TweakEngine(fake.Context, _journal);
-        var result = engine.Apply([Catalog.Find("power.plan")!, Catalog.Find("power.plan-always")!], new ApplyOptions());
+        // The engine finds a tweak's dependents in the catalog it is given.
+        var engine = new TweakEngine(fake.Context, _journal, catalog: WithPower);
+        var result = engine.Apply([LegacyPowerTweaks.Plan, LegacyPowerTweaks.Always], new ApplyOptions());
 
-        var reverted = engine.Revert(_journal.Load(result.BatchId!)!, new HashSet<string> { "power.plan" });
+        var reverted = engine.Revert(_journal.Load(result.BatchId!)!, new HashSet<string> { LegacyPowerTweaks.PlanId });
 
         Assert.Empty(reverted.Errors);
-        Assert.Equal(["power.plan-always"], reverted.SucceededDependents);
+        Assert.Equal([LegacyPowerTweaks.AlwaysId], reverted.SucceededDependents);
         Assert.Empty(reverted.FailedDependents);
 
         Assert.Equal(PowerSchemes.HighPerformance, fake.Power.Active);
-        Assert.False(fake.Power.SchemeExists(ZeroframeScheme));
+        Assert.False(fake.Power.SchemeExists(LegacyPowerTweaks.Scheme));
         Assert.All(_journal.Load(result.BatchId!)!.Entries, entry => Assert.False(entry.NeedsUndo));
-        Assert.Equal(0, engine.Revert(_journal.Load(result.BatchId!)!, new HashSet<string> { "power.plan-always" }).Restored);
+        Assert.Equal(0, engine.Revert(_journal.Load(result.BatchId!)!, new HashSet<string> { LegacyPowerTweaks.AlwaysId }).Restored);
     }
 
     [Fact]
     public void Undoing_the_plan_always_on_keeps_a_plan_the_user_picked_since()
     {
-        var fake = FakePlatform.FreshInstall(Catalog);
+        var fake = FakePlatform.FreshInstall(WithPower);
         var engine = new TweakEngine(fake.Context, _journal);
-        var result = engine.Apply([Catalog.Find("power.plan")!, Catalog.Find("power.plan-always")!], new ApplyOptions());
+        var result = engine.Apply([LegacyPowerTweaks.Plan, LegacyPowerTweaks.Always], new ApplyOptions());
         // Picked in Settings after setup.
         fake.Power.Active = PowerSchemes.HighPerformance;
 
-        Assert.Empty(engine.Revert(_journal.Load(result.BatchId!)!, new HashSet<string> { "power.plan-always" }).Errors);
+        Assert.Empty(engine.Revert(_journal.Load(result.BatchId!)!, new HashSet<string> { LegacyPowerTweaks.AlwaysId }).Errors);
 
         Assert.Equal(PowerSchemes.HighPerformance, fake.Power.Active);
     }
@@ -1374,8 +1365,8 @@ public sealed class EngineTests : IDisposable
     public void An_older_journal_without_the_previous_plan_or_a_token_undoes_its_plan_to_balanced()
     {
         // That version's plan: a copy with its source's description, no token.
-        var fake = FakePlatform.FreshInstall(Catalog);
-        var op = Catalog.Find("power.plan")!.Operations.OfType<PowerPlanOp>().Single();
+        var fake = FakePlatform.FreshInstall(WithPower);
+        var op = LegacyPowerTweaks.Plan.Operations.OfType<PowerPlanOp>().Single();
         fake.Power.DuplicateScheme(PowerSchemes.HighPerformance, op.Scheme, op.Name, description: null);
         fake.Power.Active = op.Scheme;
         IRecordingHandler handler = new PowerPlanHandler(fake.Context);
@@ -1390,8 +1381,8 @@ public sealed class EngineTests : IDisposable
     [Fact]
     public void An_older_journals_undo_leaves_a_plan_this_version_made()
     {
-        var fake = FakePlatform.FreshInstall(Catalog);
-        var op = Catalog.Find("power.plan")!.Operations.OfType<PowerPlanOp>().Single();
+        var fake = FakePlatform.FreshInstall(WithPower);
+        var op = LegacyPowerTweaks.Plan.Operations.OfType<PowerPlanOp>().Single();
         fake.Power.DuplicateScheme(PowerSchemes.HighPerformance, op.Scheme, op.Name, PowerSchemes.Description(PowerSchemes.NewToken()));
         IRecordingHandler handler = new PowerPlanHandler(fake.Context);
 
@@ -1404,12 +1395,12 @@ public sealed class EngineTests : IDisposable
     [Fact]
     public void Undoing_an_older_run_leaves_the_plan_a_later_run_made_again()
     {
-        var fake = FakePlatform.FreshInstall(Catalog);
+        var fake = FakePlatform.FreshInstall(WithPower);
         var engine = new TweakEngine(fake.Context, _journal);
-        var plan = Catalog.Find("power.plan")!;
+        var plan = LegacyPowerTweaks.Plan;
         var first = engine.Apply([plan], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
         // Deleted in Control Panel, then made again by setup, whose settings are journaled again in the new plan.
-        fake.Power.DeleteScheme(ZeroframeScheme);
+        fake.Power.DeleteScheme(LegacyPowerTweaks.Scheme);
         var second = engine.Apply([plan], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
         Assert.Contains(_journal.Load(second)!.Entries, e => e.Operation is PowerSettingOp);
         var made = fake.Dump();
@@ -1421,15 +1412,15 @@ public sealed class EngineTests : IDisposable
         // The plan and its settings, as the later run made them.
         Assert.Equal(made, fake.Dump());
         Assert.Empty(engine.Revert(_journal.Load(second)!).Errors);
-        Assert.False(fake.Power.SchemeExists(ZeroframeScheme));
+        Assert.False(fake.Power.SchemeExists(LegacyPowerTweaks.Scheme));
     }
 
     [Fact]
     public void A_plan_no_change_in_the_journal_made_is_noted_and_left_by_undo()
     {
         // Made by a run whose journal is gone, a data folder moved aside say: its token is in no change this journal holds.
-        var fake = FakePlatform.FreshInstall(Catalog);
-        var plan = Catalog.Find("power.plan")!;
+        var fake = FakePlatform.FreshInstall(WithPower);
+        var plan = LegacyPowerTweaks.Plan;
         using var lost = new TempDatabase();
         var theirs = new TweakEngine(fake.Context, new SqliteJournalStore(lost.Database));
         theirs.Apply([plan], new ApplyOptions { CreateRestorePoint = false });
@@ -1440,9 +1431,9 @@ public sealed class EngineTests : IDisposable
         Assert.Equal(TweakEngine.MadeElsewhere, PlanOp(engine).Note);
         Assert.Null(PlanOp(theirs).Note);
         // This journal's change made in that plan undoes, and the plan stays.
-        var always = engine.Apply([Catalog.Find("power.plan-always")!], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
+        var always = engine.Apply([LegacyPowerTweaks.Always], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
         Assert.Empty(engine.Revert(_journal.Load(always)!).Errors);
-        Assert.True(fake.Power.SchemeExists(ZeroframeScheme));
+        Assert.True(fake.Power.SchemeExists(LegacyPowerTweaks.Scheme));
     }
 
     private static readonly Guid WirelessSubgroup = new("19cbb8fa-5279-450e-9fac-8a3d5fedd0c1");
@@ -1451,14 +1442,14 @@ public sealed class EngineTests : IDisposable
     [Fact]
     public void A_power_setting_this_pc_lacks_doesnt_stop_the_plan()
     {
-        var fake = FakePlatform.FreshInstall(Catalog);
+        var fake = FakePlatform.FreshInstall(WithPower);
         fake.Power.Missing.Add((WirelessSubgroup, WirelessPowerSaving));
         var before = fake.Dump();
         var engine = new TweakEngine(fake.Context, _journal);
-        var plan = Catalog.Find("power.plan")!;
-        var scheme = plan.Operations.OfType<PowerPlanOp>().Single().Scheme;
+        var plan = LegacyPowerTweaks.Plan;
+        var scheme = LegacyPowerTweaks.Scheme;
 
-        var result = engine.Apply([plan, Catalog.Find("power.plan-always")!], new ApplyOptions());
+        var result = engine.Apply([plan, LegacyPowerTweaks.Always], new ApplyOptions());
 
         Assert.All(result.Tweaks, t => Assert.Null(t.Error));
         Assert.True(fake.Power.SchemeExists(scheme));
@@ -1475,9 +1466,9 @@ public sealed class EngineTests : IDisposable
     [Fact]
     public void A_plan_that_exists_with_a_setting_this_pc_lacks_still_reads_as_applied()
     {
-        var fake = FakePlatform.FreshInstall(Catalog);
+        var fake = FakePlatform.FreshInstall(WithPower);
         var engine = new TweakEngine(fake.Context, _journal);
-        var plan = Catalog.Find("power.plan")!;
+        var plan = LegacyPowerTweaks.Plan;
         engine.Apply([plan], new ApplyOptions());
 
         fake.Power.Missing.Add((WirelessSubgroup, WirelessPowerSaving));
@@ -1492,8 +1483,9 @@ public sealed class EngineTests : IDisposable
     {
         // Another tool capped High performance and lowered Balanced on AC: minimum state 5 % and energy preference 50 (powercfg
         // /qh shows Balanced with 0 and 0 on AC; 5 and 50 are its DC values).
-        var fake = FakePlatform.FreshInstall(Catalog);
+        var fake = FakePlatform.FreshInstall(WithPower);
         var sub = PowerSettings.ProcessorSubgroup;
+        var scheme = LegacyPowerTweaks.Scheme;
         fake.Power.Write(PowerSchemes.HighPerformance, sub, PowerSettings.MaxState, ac: true, 80);
         fake.Power.Write(PowerSchemes.Balanced, sub, PowerSettings.MinState, ac: true, 5);
         fake.Power.Write(PowerSchemes.Balanced, sub, PowerSettings.EnergyPreference, ac: true, 50);
@@ -1501,11 +1493,11 @@ public sealed class EngineTests : IDisposable
             fake.Power.DeleteScheme(PowerSchemes.HighPerformance);
         var engine = new TweakEngine(fake.Context, _journal);
 
-        Assert.All(engine.Apply([Catalog.Find("power.plan")!], new ApplyOptions()).Tweaks, t => Assert.Null(t.Error));
+        Assert.All(engine.Apply([LegacyPowerTweaks.Plan], new ApplyOptions()).Tweaks, t => Assert.Null(t.Error));
 
-        Assert.Equal(100u, fake.Power.Read(ZeroframeScheme, sub, PowerSettings.MinState, ac: true));
-        Assert.Equal(100u, fake.Power.Read(ZeroframeScheme, sub, PowerSettings.MaxState, ac: true));
-        Assert.Equal(0u, fake.Power.Read(ZeroframeScheme, sub, PowerSettings.EnergyPreference, ac: true));
+        Assert.Equal(100u, fake.Power.Read(scheme, sub, PowerSettings.MinState, ac: true));
+        Assert.Equal(100u, fake.Power.Read(scheme, sub, PowerSettings.MaxState, ac: true));
+        Assert.Equal(0u, fake.Power.Read(scheme, sub, PowerSettings.EnergyPreference, ac: true));
     }
 
     [Theory]
@@ -1515,7 +1507,8 @@ public sealed class EngineTests : IDisposable
     {
         // Representative Balanced values (display off, dim, sleep, hibernate; AC then DC), and High
         // performance's never-sleep ones, which the copy would otherwise bring.
-        var fake = FakePlatform.FreshInstall(Catalog);
+        var fake = FakePlatform.FreshInstall(WithPower);
+        var scheme = LegacyPowerTweaks.Scheme;
         uint[] balanced = [300, 180, 585, 285, 900, 600, 0, 0];
         uint[] highPerformance = [900, 600, 0, 0, 0, 0, 0, 0];
         var keys = PowerSettings.Timeouts.SelectMany(t => new[] { (t.Subgroup, t.Setting, Ac: true), (t.Subgroup, t.Setting, Ac: false) }).ToArray();
@@ -1531,55 +1524,30 @@ public sealed class EngineTests : IDisposable
         var before = fake.Dump();
         var engine = new TweakEngine(fake.Context, _journal);
 
-        var result = engine.Apply([Catalog.Find("power.plan")!, Catalog.Find("power.plan-always")!], new ApplyOptions());
+        // The always-on change is pending until the plan exists, and still runs in the same batch.
+        var result = engine.Apply([LegacyPowerTweaks.Plan, LegacyPowerTweaks.Always], new ApplyOptions());
 
         Assert.All(result.Tweaks, t => Assert.Null(t.Error));
-        Assert.Equal(ZeroframeScheme, fake.Power.Active);
+        Assert.Equal(scheme, fake.Power.Active);
         foreach (var (key, i) in keys.Select((k, i) => (k, i)).Where(k => !hibernateMissing || (k.k.Subgroup, k.k.Setting) != hibernate))
         {
-            Assert.Equal(balanced[i], fake.Power.Read(ZeroframeScheme, key.Subgroup, key.Setting, key.Ac));
+            Assert.Equal(balanced[i], fake.Power.Read(scheme, key.Subgroup, key.Setting, key.Ac));
             Assert.Equal(highPerformance[i], fake.Power.Read(PowerSchemes.HighPerformance, key.Subgroup, key.Setting, key.Ac));
         }
         // Not targets: a timeout changed in Settings since leaves the plan applied.
-        fake.Power.Write(ZeroframeScheme, keys[0].Subgroup, keys[0].Setting, ac: true, 600);
-        Assert.Equal(TweakState.Applied, engine.Evaluate(Catalog.Find("power.plan")!).State);
+        fake.Power.Write(scheme, keys[0].Subgroup, keys[0].Setting, ac: true, 600);
+        Assert.Equal(TweakState.Applied, engine.Evaluate(LegacyPowerTweaks.Plan).State);
 
         Assert.Empty(engine.Revert(_journal.Load(result.BatchId!)!).Errors);
         Assert.Equal(before, fake.Dump());
     }
 
     [Fact]
-    public void Setup_leaves_boost_on_in_the_always_on_plan_when_another_tool_turned_it_off_in_the_active_plan()
-    {
-        // Another tool turned boost off in High performance, which is active. Setup scans first, so the scan's fix targets
-        // High performance and runs after power.plan copied it and power.plan-always replaced it.
-        var fake = FakePlatform.FreshInstall(Catalog);
-        var sub = PowerSettings.ProcessorSubgroup;
-        foreach (var ac in new[] { true, false })
-            fake.Power.Write(PowerSchemes.HighPerformance, sub, PowerSettings.BoostMode, ac, 0);
-        fake.Power.Active = PowerSchemes.HighPerformance;
-        var selection = new Selection();
-        var resolved = SelectionResolver.Resolve(Catalog, selection);
-        var fixes = SelectionResolver.SetupFixes(Catalog, selection, resolved, new Scanner(fake.Context, new FakeScanSources()).Run().Fixes);
-        var fix = Assert.Single(fixes, f => f.Id == Scanner.FixPrefix + "boost-disabled");
-        Assert.All(fix.Operations, op => Assert.Equal(PowerSchemes.HighPerformance, Assert.IsType<PowerSettingOp>(op).Scheme));
-        // In setup's order: the selection's tweaks, then the scan's fixes.
-        Tweak[] tweaks = [.. resolved.Tweaks.Where(t => t.Category == "power"), fix];
-        Assert.Contains(tweaks, t => t.Id == "power.plan-always");
-        var engine = new TweakEngine(fake.Context, _journal);
-
-        Assert.All(engine.Apply(tweaks, new ApplyOptions()).Tweaks, t => Assert.Null(t.Error));
-
-        Assert.Equal(ZeroframeScheme, fake.Power.Active);
-        Assert.Equal(2u, fake.Power.Read(ZeroframeScheme, sub, PowerSettings.BoostMode, ac: true));
-    }
-
-    [Fact]
     public void The_power_plan_journals_only_the_settings_its_copy_lacks_and_undo_deletes_it()
     {
         // As on a real PC, High performance already holds several of the plan's values.
-        var fake = FakePlatform.FreshInstall(Catalog);
-        var plan = Catalog.Find("power.plan")!;
+        var fake = FakePlatform.FreshInstall(WithPower);
+        var plan = LegacyPowerTweaks.Plan;
         var settings = plan.Operations.OfType<PowerSettingOp>().ToList();
         var held = settings.Take(settings.Count / 2).ToList();
         foreach (var op in held)

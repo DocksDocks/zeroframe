@@ -92,12 +92,12 @@ public sealed class StorageTests : IDisposable
         Assert.Null(settings.Get<Selection>(SettingsStore.SelectionKey));
 
         settings.Set(SettingsStore.SelectionKey, new Selection { Include = ["apps.paint"] });
-        settings.Set(SettingsStore.SelectionKey, new Selection { Include = ["apps.onedrive"], Exclude = ["power.plan"] });
+        settings.Set(SettingsStore.SelectionKey, new Selection { Include = ["apps.onedrive"], Exclude = ["apps.maps"] });
         var loaded = settings.Get<Selection>(SettingsStore.SelectionKey);
 
         Assert.NotNull(loaded);
         Assert.Equal(new[] { "apps.onedrive" }, loaded.Include);
-        Assert.Equal(new[] { "power.plan" }, loaded.Exclude);
+        Assert.Equal(new[] { "apps.maps" }, loaded.Exclude);
         settings.Remove(SettingsStore.SelectionKey);
         Assert.Null(settings.Get<Selection>(SettingsStore.SelectionKey));
     }

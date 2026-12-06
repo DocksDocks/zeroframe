@@ -2,7 +2,7 @@
 name: tweak-catalog
 description: Use when adding, changing or removing a Zeroframe tweak (src/Zeroframe.Core/Catalog/*.json or a game module's <id>.tweaks.json), adding an operation kind or handler, adding a game module, or touching Guardrails.cs — covers the entry schema, evidence and tier rules, Vanguard rules, game modules and game policy, undo semantics, and the tests that must pass.
 metadata:
-  updated: "2026-12-05"
+  updated: "2026-12-06"
 ---
 
 # Zeroframe tweak catalog
@@ -125,6 +125,10 @@ UI copy rules: title 3–5 words (app rows may be just the app name), descriptio
   revert values to entries. One exception: a security driver on `Catalog/DriverUpdates.cs` (`DriverUndo.Keep`)
   stays installed once verified, since the old driver has the flaw, and undo reports it kept (`RevertResult.Kept`).
   `powerActive` undo also leaves the active plan alone once the user has switched away from Zeroframe's.
+- **Retired tweaks keep their handlers.** No catalog tweak or session action uses `powerPlan` or `powerActive` since
+  `power.plan`, `power.plan-always` and the session's `power-plan` action were removed (2026-12-06: Balanced stays the
+  user's plan). Released journals still undo through those handlers, so never delete an op kind or handler that a released
+  version wrote. The tests build the old tweaks from `LegacyPowerTweaks`.
 - **Targeted undo includes same-batch dependents.** `TweakEngine.DependentUndoIds` follows transitive `dependsOn`
   links, including through tweaks without entries, but adds only dependents with entries still needing undo in this
   Tweaks batch. Never cross batches or expand whole-batch, Session or Probe undo. Expand before `LeaseHold.Revert`

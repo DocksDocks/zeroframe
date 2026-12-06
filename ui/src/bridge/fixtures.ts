@@ -668,10 +668,8 @@ export const checklistItems: ChecklistItem[] = [
     status: "ok",
     detected: "Off in the active power plan",
     optional: true,
-    tweak: "power.plan-always",
     why: "This is the active Windows power plan's plugged-in policy, not a readout of the physical PCIe link.",
     steps: [
-      'Zeroframe\'s setup can set this with its "Zeroframe plan always on" tweak; the check confirms it.',
       "To review it by hand, open Power Options > PCI Express > Link State Power Management in the active plan.",
     ],
   }),

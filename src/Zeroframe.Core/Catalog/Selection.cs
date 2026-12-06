@@ -47,7 +47,7 @@ public sealed record ResolvedSelection(IReadOnlyList<Tweak> Tweaks, IReadOnlyLis
 /// <param name="Tweaks">The defaults left out, in catalog order.</param>
 public sealed record LeftOutDefaults(Tweak Need, IReadOnlyList<Tweak> Tweaks)
 {
-    /// <summary>By title, e.g. "Leaves out Zeroframe plan always on: it needs Zeroframe power plan, which your selection leaves out."</summary>
+    /// <summary>By title, e.g. "Leaves out Offline maps service off: it needs Remove Maps, which your selection leaves out."</summary>
     public string Reason
     {
         get
@@ -84,7 +84,7 @@ public static class SelectionResolver
         chosen.ExceptWith(excluded);
 
         // A default that needs an excluded tweak goes too: a saved selection outlives the catalog, which can make a
-        // tweak a default after its dependency was excluded (power.plan-always and power.plan). Only an include is an error.
+        // tweak a default after its dependency was excluded. Only an include is an error.
         Tweak? ExcludedNeed(Tweak t, HashSet<string> seen)
         {
             foreach (var dependency in t.DependsOn.Select(catalog.Find).OfType<Tweak>().Where(d => seen.Add(d.Id)))
@@ -151,7 +151,7 @@ public static class SelectionResolver
     /// <summary>
     /// The scan's fixes setup runs with the selection: not one whose every change a selected tweak makes already (the slow
     /// refresh fix and graphics.highest-refresh-rate are one change), or an excluded tweak would make. Changes compare
-    /// whole, not by target: the idle-states fix sets AC and DC, where power.plan sets only AC on the same setting.
+    /// whole, not by target.
     /// </summary>
     public static IReadOnlyList<Tweak> SetupFixes(TweakCatalog catalog, Selection selection, ResolvedSelection resolved, IEnumerable<Tweak> fixes)
     {

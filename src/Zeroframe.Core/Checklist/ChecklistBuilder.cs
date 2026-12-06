@@ -266,7 +266,7 @@ public sealed partial class ChecklistBuilder(
         // FADT IAPC_BOOT_ARCH (offset 109), bit 4: the firmware tells Windows not to control ASPM.
         if (sources.AcpiTable("FACP") is { Length: > 110 } fadt && (fadt[109] & 0x10) != 0)
             return null;
-        var fix = SetupOr("power.plan-always", "Zeroframe's power plan is for desktops: set it by hand in the active power plan.");
+        const string fix = "Change it by hand in the active power plan only if you prefer responsiveness to power savings.";
         return platform.Power.Read(platform.Power.GetActive(), PciExpressSubgroup, LinkStatePower, ac: true) switch
         {
             0 => Ok("Off in the active power plan"),

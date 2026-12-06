@@ -116,7 +116,7 @@ public sealed partial class ChecklistCatalog
             if (e.Sources.Length == 0)
                 Error("needs at least one source");
             if (e.Tweak is { } tweak && !IdPattern().IsMatch(tweak))
-                Error($"tweak \"{tweak}\" must be a tweak id such as power.plan-always");
+                Error($"tweak \"{tweak}\" must be a tweak id such as ads.firmware-app-installs");
             foreach (var s in e.Sources.Where(s => string.IsNullOrWhiteSpace(s.Label) || !Uri.TryCreate(s.Url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
                 Error($"source \"{s.Label}\" needs a label and a web address");
             if (e.AppliesWhen is not { } conditions)
