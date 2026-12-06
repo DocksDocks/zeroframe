@@ -1097,9 +1097,13 @@ internal sealed class FakeNvidia : INvidiaProfiles
     /// <summary>The version that a snapshot gives; null for a driver that does not give it.</summary>
     public string? DriverVersion { get; set; } = "610.88";
 
-    /// <summary>The default of the driver for each setting that it knows: Zeroframe's list, at the defaults of NVIDIA's header.</summary>
+    /// <summary>
+    /// The default of the driver for each setting that it knows, at the defaults of NVIDIA's header: Zeroframe's list and Max Frame
+    /// Rate (FRL_FPS), as driver 610.88 gives them. That driver does not know SILK Smoothness.
+    /// </summary>
     public Dictionary<uint, NvidiaTypedValue> Defaults { get; } =
-        NvidiaSettings.All.ToDictionary(s => s.Id, NvidiaTypedValue (s) => new NvidiaTypedValue.Dword(s.Default));
+        NvidiaSettings.All.Select(s => (s.Id, s.Default)).Append((Id: 0x10835002u, Default: 0u))
+            .ToDictionary(s => s.Id, NvidiaTypedValue (s) => new NvidiaTypedValue.Dword(s.Default));
 
     public List<FakeProfile> Profiles { get; } = [new("Base Profile", predefined: true)];
 

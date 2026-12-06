@@ -637,8 +637,10 @@ public class NvidiaSettingTests
         Assert.Matches(@"^\d+\.\d\d$", snapshot.DriverVersion);
         Assert.False(string.IsNullOrWhiteSpace(snapshot.Base.Name));
         Assert.False(string.IsNullOrWhiteSpace(snapshot.Global.Name));
-        // The driver knows each setting on Zeroframe's list. Its V-Sync default is the one in NVIDIA's header.
-        Assert.All(NvidiaSettings.All, s => Assert.IsType<NvidiaTypedValue.Dword>(snapshot.Defaults[s.Id]));
+        // From R495 on, which brought the size limit of the shader cache, the driver knows each setting on Zeroframe's list.
+        // Its V-Sync default is the one in NVIDIA's header.
+        if (int.Parse(snapshot.DriverVersion!.Split('.')[0], CultureInfo.InvariantCulture) >= 495)
+            Assert.All(NvidiaSettings.All, s => Assert.IsType<NvidiaTypedValue.Dword>(snapshot.Defaults[s.Id]));
         Assert.Equal(new NvidiaTypedValue.Dword(vsync.Default), snapshot.Defaults[vsync.Id]);
         Assert.False(snapshot.Defaults.ContainsKey(invalidSetting));
         // No profile lists a new name, so the global profile applies to it.

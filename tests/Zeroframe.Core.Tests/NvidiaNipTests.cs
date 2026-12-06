@@ -100,6 +100,7 @@ public sealed class NvidiaNipTests : IDisposable
     [InlineData("a FLOAT value")]
     [InlineData("ANSI text that does not round-trip")]
     [InlineData("a program with a command line")]
+    [InlineData("a program that the driver finds by its command line")]
     [InlineData("an NVIDIA program with a launcher")]
     [InlineData("a Metro program")]
     [InlineData("a repeated program name")]
@@ -123,7 +124,11 @@ public sealed class NvidiaNipTests : IDisposable
                 named = "0x10000002";
                 break;
             case "a program with a command line":
-                odd.Programs.Add(new NvidiaProgram("odd.exe", CommandLine: "-dx11", MatchesCommandLine: true));
+                odd.Programs.Add(new NvidiaProgram("odd.exe", CommandLine: "-dx11"));
+                named = "odd.exe";
+                break;
+            case "a program that the driver finds by its command line":
+                odd.Programs.Add(new NvidiaProgram("odd.exe", MatchesCommandLine: true));
                 named = "odd.exe";
                 break;
             case "an NVIDIA program with a launcher":

@@ -309,15 +309,20 @@ public sealed class CliChangeTests : IDisposable
         var valorant = ValorantCacheOff();
         var before = _platform.Dump();
 
-        // zeroframe scan prints the finding with the fix that --fix makes.
-        var scan = Lines(Run("scan").Out);
-        var at = scan.FindIndex(l => l.StartsWith("  ! nvidia-shader-cache-valorant ", StringComparison.Ordinal));
-        Assert.True(at >= 0, "No finding nvidia-shader-cache-valorant.");
-        Assert.StartsWith("      Fix: ", scan[at + 2]);
+        // zeroframe scan --fix prints the finding with its fix before the driver session writes.
+        var printed = new List<string>();
+        List<string>? beforeWrite = null;
+        _platform.Nvidia.Writing = () => beforeWrite ??= [.. printed];
 
-        var (code, _, _) = Run("scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
+        var (code, _, _) = RunOn(() => _platform.Context, text => printed.AddRange(text.Split('\n').Select(l => l.TrimEnd('\r'))),
+            "scan", "--fix", "nvidia-shader-cache-valorant", "--yes", "--no-restore-point");
 
         Assert.Equal(0, code);
+        Assert.NotNull(beforeWrite);
+        var at = beforeWrite.FindIndex(l => l.StartsWith("  ! nvidia-shader-cache-valorant ", StringComparison.Ordinal));
+        Assert.True(at >= 0, "zeroframe scan --fix wrote before it printed the finding.");
+        Assert.StartsWith("      Fix: ", beforeWrite[at + 2]);
+
         Assert.Equal(1u, valorant.User[ShaderCache]);
         var batch = Journal.Load(Assert.Single(Journal.List()).Id)!;
         var entry = Assert.Single(batch.Entries);
