@@ -848,6 +848,7 @@ public class ChecklistTests
     [InlineData("small size in the global profile")]
     [InlineData("unlimited size in the global profile")]
     [InlineData("size without a driver default")]
+    [InlineData("unlimited size without a driver default")]
     [InlineData("nothing stored")]
     public void Nvidia_cache_row_shows_stored_values(string state)
     {
@@ -893,6 +894,10 @@ public class ChecklistTests
                 // A driver before R495 does not know the size limit, so it gives no default to compare with.
                 pc.Platform.Nvidia.Defaults.Remove(size.Id);
                 pc.Platform.Nvidia.Global.User[size.Id] = 256;
+                break;
+            case "unlimited size without a driver default":
+                pc.Platform.Nvidia.Defaults.Remove(size.Id);
+                pc.Platform.Nvidia.Global.User[size.Id] = size.Parse("MAX")!.Value;
                 break;
             case "nothing stored":
                 break;
@@ -946,6 +951,12 @@ public class ChecklistTests
                     + "Shader disk cache maximum size = 256 MB in the global profile \"Base Profile\".",
                     uncompared.Note);
                 Assert.DoesNotContain("Change", uncompared.Note);
+                break;
+            case "unlimited size without a driver default":
+                // Unlimited is below no default, so the missing default leaves nothing to check.
+                var unlimited = Assert.Single(rows);
+                AssertItem(unlimited, ChecklistStatus.Ok, "Global profile \"Base Profile\": Shader disk cache maximum size = Unlimited");
+                Assert.DoesNotContain("no default", unlimited.Note);
                 break;
             default:
                 // The row applies to this PC, so only the driver settings leave it out.
