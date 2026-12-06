@@ -10,8 +10,8 @@ using Zeroframe.Core.Tests.Fakes;
 namespace Zeroframe.Core.Tests;
 
 /// <summary>
-/// A game session coordinator on fakes and a real database: this PC as the session sees it (Balanced active with the
-/// Zeroframe plan there, Tailscale running, Parsec's service disabled, its virtual display on, no pause dates).
+/// A game session coordinator on fakes and a real database: this PC as the session sees it (Tailscale running, Parsec's
+/// service disabled, its virtual display on, no pause dates).
 /// </summary>
 internal sealed class SessionHarness : IDisposable
 {
@@ -49,9 +49,6 @@ internal sealed class SessionHarness : IDisposable
         Settings = new SettingsStore(Db.Database);
         Lease = new ChangeLease(Db.Database, Clock);
         Engine = new TweakEngine(Fake.Context, Journal, time: Clock, changeLog: changeLog);
-        Fake.Power.AddScheme(PowerSchemes.Balanced);
-        Fake.Power.AddScheme(SessionCatalog.ZeroframePlan);
-        Fake.Power.Active = PowerSchemes.Balanced;
         Fake.Services.State["Tailscale"] = new ServiceState(ServiceStart.Automatic, Running: true);
         Fake.Services.State["Parsec"] = new ServiceState(ServiceStart.Disabled, Running: false);
         ParsecDisplay = Fake.DeviceControl.Add(@"ROOT\DISPLAY\0000", Guardrails.DisplayClass, @"Root\Parsec\VDA");
@@ -61,7 +58,7 @@ internal sealed class SessionHarness : IDisposable
 
     /// <summary>A coordinator as a restarted service has it: nothing in memory, the same database and PC.</summary>
     public SessionCoordinator NewCoordinator() => Coordinator = new SessionCoordinator(_catalog, Engine, Flaky, Tray,
-        Session.Context, new StoredSessionInputs(Settings, Journal, Session.Boot), Gate, Lease, Clock, Log.Add, changeLog: _changeLog);
+        Session.Context, new StoredSessionInputs(Settings, Session.Boot), Gate, Lease, Clock, Log.Add, changeLog: _changeLog);
 
     public void Dispose() => Db.Dispose();
 
@@ -108,7 +105,15 @@ internal sealed class SessionHarness : IDisposable
 
     public bool TailscaleRunning => Fake.Services.State["Tailscale"].Running;
 
-    public Guid ActivePlan => Fake.Power.Active;
+    public bool ParsecRunning => Fake.Services.State["Parsec"].Running;
+
+    /// <summary>Parsec's service started by hand: a session that stops it has a second change, made after Tailscale's.</summary>
+    public void RunParsec() => Fake.Services.State["Parsec"] = new ServiceState(ServiceStart.Manual, Running: true);
+
+    /// <summary>What the <see cref="SessionCatalog.ParsecDisplay"/> action claims while a session holds it.</summary>
+    public const string ParsecDisplayKey = @"pnpDevice|ROOT\PARSEC\VDA";
+
+    public bool ParsecDisplayOn => ParsecDisplay.Problem is null;
 }
 
 /// <summary>The tray as the service sees it: every message kept, and an answer to the end of a session a test picks.</summary>

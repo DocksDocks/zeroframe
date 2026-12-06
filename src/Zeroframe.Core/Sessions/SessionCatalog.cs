@@ -31,18 +31,11 @@ public sealed record SessionActionDefinition(string Id, string Title, string Des
 /// </summary>
 public sealed partial class SessionCatalog(IReadOnlyList<GameDefinition> games, IReadOnlyList<SessionActionDefinition> actions)
 {
-    public const string PowerPlan = "power-plan";
     public const string Tailscale = "tailscale";
     public const string ParsecService = "parsec-service";
     public const string ParsecDisplay = "parsec-display";
     public const string Monitor = "monitor";
     public const string UpdatePause = "update-pause";
-
-    /// <summary>The Zeroframe power plan, the scheme <c>power.plan-always</c> keeps active (a test reads it from power.json).</summary>
-    public static readonly Guid ZeroframePlan = new("56728049-b47c-47c3-9afb-a2fcb3bffa3a");
-
-    /// <summary>The catalog tweak that keeps <see cref="ZeroframePlan"/> on all the time; while it is in effect the session's plan action rests.</summary>
-    public const string PlanAlwaysTweak = "power.plan-always";
 
     /// <summary>
     /// How much of a process name the start and stop traces are matched on: the traces' ProcessName can be cut short, so a
@@ -52,8 +45,6 @@ public sealed partial class SessionCatalog(IReadOnlyList<GameDefinition> games, 
 
     private static readonly SessionActionDefinition[] AllActions =
     [
-        new(PowerPlan, "Zeroframe power plan", "Switches to the Zeroframe plan while you play.", SessionActionRunner.Service, 1,
-            [new PowerActiveOp { Scheme = ZeroframePlan }]),
         new(Tailscale, "Tailscale off", "Stops the Tailscale VPN service while you play.", SessionActionRunner.Service, 2,
             [new ServiceStopOp { Name = "Tailscale" }]),
         new(ParsecService, "Parsec off", "Stops the Parsec service while you play.", SessionActionRunner.Service, 3,
@@ -202,9 +193,8 @@ public sealed partial class SessionCatalog(IReadOnlyList<GameDefinition> games, 
                 Error("the service's action needs an operation");
             foreach (var (op, index) in a.Ops.Select((op, i) => (op, i)))
             {
-                // A session's own changes, and the plan switch the catalog's power plan already makes.
-                if (!TweakCatalog.SessionOnly(op) && op is not PowerActiveOp)
-                    Error($"operation {index}: a game session makes only its own changes and switches the power plan");
+                if (!TweakCatalog.SessionOnly(op))
+                    Error($"operation {index}: a game session makes only its own changes");
                 if (Guardrails.Check(op) is { } reason)
                     Error($"operation {index}: {reason}");
             }

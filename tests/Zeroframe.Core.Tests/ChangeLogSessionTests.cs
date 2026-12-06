@@ -87,9 +87,9 @@ public sealed class ChangeLogSessionTests
         using var files = new ChangeLogTestFolder();
         var sink = new RecordingLog(files.Writer(ChangeProcess.Service));
         using var h = new SessionHarness(sink);
-        OnlyActions(h, trayOnly ? SessionCatalog.Monitor : SessionCatalog.PowerPlan);
+        // Parsec's service is stopped already: the session has nothing to change.
+        OnlyActions(h, trayOnly ? SessionCatalog.Monitor : SessionCatalog.ParsecService);
         h.SetMonitor();
-        h.Fake.Power.Active = SessionCatalog.ZeroframePlan;
         var before = h.Fake.Dump();
 
         h.Start(SessionHarness.Valorant, 4242);
@@ -113,10 +113,10 @@ public sealed class ChangeLogSessionTests
     {
         var sink = new RecordingLog();
         using var h = new SessionHarness(sink);
-        OnlyActions(h, SessionCatalog.PowerPlan);
+        OnlyActions(h, SessionCatalog.Tailscale);
         var before = h.Fake.Dump();
         using var owner = Assert.IsType<LeaseResult.Acquired>(h.Lease.TryAcquire(
-            new LeaseRequest("app", LeasePurpose.Apply, ["PowerActiveOp"]))).Owner;
+            new LeaseRequest("app", LeasePurpose.Apply, ["service|TAILSCALE"]))).Owner;
 
         h.Start(SessionHarness.Valorant, 4242);
         var id = Assert.Single(h.Store.OpenSessions()).Id;
@@ -141,9 +141,10 @@ public sealed class ChangeLogSessionTests
     {
         var sink = new RecordingLog();
         using var h = new SessionHarness(sink);
+        h.Choose(SessionHarness.Valorant, (SessionCatalog.ParsecDisplay, true));
         var before = h.Fake.Dump();
         using var owner = Assert.IsType<LeaseResult.Acquired>(h.Lease.TryAcquire(
-            new LeaseRequest("app", LeasePurpose.Apply, ["PowerActiveOp"]))).Owner;
+            new LeaseRequest("app", LeasePurpose.Apply, [SessionHarness.ParsecDisplayKey]))).Owner;
         h.Start(SessionHarness.Valorant, 4242);
         var id = h.Coordinator.Status!.Id;
         owner.Dispose();
@@ -173,8 +174,7 @@ public sealed class ChangeLogSessionTests
         using var files = new ChangeLogTestFolder();
         var sink = new RecordingLog(files.Writer(ChangeProcess.Service));
         using var h = new SessionHarness(sink);
-        OnlyActions(h, SessionCatalog.PowerPlan);
-        h.Fake.Power.Active = SessionCatalog.ZeroframePlan;
+        OnlyActions(h, SessionCatalog.ParsecService);
         h.Start(SessionHarness.Valorant, 4242);
         var id = h.Coordinator.Status!.Id;
         sink.Values.Clear();
@@ -201,7 +201,7 @@ public sealed class ChangeLogSessionTests
         using var files = new ChangeLogTestFolder();
         var sink = new RecordingLog(files.Writer(ChangeProcess.Service));
         using var h = new SessionHarness(sink);
-        OnlyActions(h, SessionCatalog.PowerPlan);
+        OnlyActions(h, SessionCatalog.ParsecDisplay);
         h.Start(SessionHarness.Valorant, 4242);
         var id = h.Coordinator.Status!.Id;
         if (addService)
@@ -210,8 +210,8 @@ public sealed class ChangeLogSessionTests
             h.Clock.Advance(TimeSpan.FromSeconds(1));
             h.Start(SessionHarness.Lol, 5151);
         }
-        // The player's choice is no longer the session's target and must be kept, not reported as restored.
-        h.Fake.Power.Active = PowerSchemes.Balanced;
+        // The player turned the display on again: it is no longer the session's change and must be kept, not reported as restored.
+        h.ParsecDisplay.Problem = null;
         if (failService)
             h.Fake.Services.Started = _ => throw new IOException(PrivateDetail, FailureCode);
         h.Session.Processes.Running.Clear();
@@ -221,7 +221,7 @@ public sealed class ChangeLogSessionTests
 
         Assert.Equal(SessionEndReason.Replayed, h.Store.Load(id)!.EndReason);
         Assert.Equal(SessionPhase.Idle, h.Coordinator.Phase);
-        Assert.Equal(PowerSchemes.Balanced, h.ActivePlan);
+        Assert.True(h.ParsecDisplayOn);
         Assert.Equal(addService ? 2 : 1, h.SessionBatches().Count);
         AssertSession(Only(sink, ChangeEventKind.SessionEnded), id, ChangeRunKind.SessionEnd, outcome, message);
         Assert.DoesNotContain(sink.Values, value => value.Event == ChangeEventKind.SessionStarted);
@@ -290,6 +290,8 @@ public sealed class ChangeLogSessionTests
         using var files = new ChangeLogTestFolder();
         var sink = new RecordingLog(files.Writer(ChangeProcess.Service));
         using var h = new SessionHarness(sink);
+        // Two changes: a slow first undo leaves the second for the next start.
+        h.RunParsec();
         var before = h.Fake.Dump();
         h.Start(SessionHarness.Valorant, 4242);
         var id = h.Coordinator.Status!.Id;
@@ -321,11 +323,11 @@ public sealed class ChangeLogSessionTests
         foreach (var id in new[] { "restored", "kept", "failed", "empty" })
             OpenEmpty(h, id);
         ApplySession(h, "restored", SessionCatalog.Tailscale);
-        ApplySession(h, "kept", SessionCatalog.PowerPlan);
+        ApplySession(h, "kept", SessionCatalog.ParsecDisplay);
         h.Fake.Services.State["Parsec"] = new ServiceState(ServiceStart.Automatic, Running: true);
         ApplySession(h, "failed", SessionCatalog.ParsecService);
         h.Engine.Apply([SessionCatalog.Default.PauseTestTweak()], new ApplyOptions { Kind = BatchKind.Probe, CreateRestorePoint = false });
-        h.Fake.Power.Active = PowerSchemes.Balanced;
+        h.ParsecDisplay.Problem = null;
         h.Fake.Services.Started = name =>
         {
             if (name == "Parsec")

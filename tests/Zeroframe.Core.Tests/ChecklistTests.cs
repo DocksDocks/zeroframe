@@ -32,7 +32,6 @@ public class ChecklistTests
     private sealed class TestPc : IDisposable
     {
         public const string Account = "e5d3f550-ae5f-5dc7-a1fa-6e5b477dc420";
-        private static readonly Guid Plan = new("56728049-b47c-47c3-9afb-a2fcb3bffa3a");
         private static readonly Guid PciExpress = new("501a4d13-42af-4429-9fd1-a8218c268e20");
         private static readonly Guid LinkState = new("ee12f906-d277-404b-b6da-e5fa1a576df5");
 
@@ -44,9 +43,9 @@ public class ChecklistTests
         {
             Platform.Registry.Set(RegHive.HKLM, Scanner.SecureBootState, "UEFISecureBootEnabled", RegValue.Dword(1));
             Platform.Registry.Set(RegHive.HKLM, @"SYSTEM\CurrentControlSet\Control\Session Manager", "DisableWpbtExecution", RegValue.Dword(1));
-            Platform.Power.AddScheme(Plan);
-            Platform.Power.Active = Plan;
-            Platform.Power.Write(Plan, PciExpress, LinkState, ac: true, 0);
+            Platform.Power.AddScheme(PowerSchemes.Balanced);
+            Platform.Power.Active = PowerSchemes.Balanced;
+            Platform.Power.Write(PowerSchemes.Balanced, PciExpress, LinkState, ac: true, 0);
             Platform.PciDevices.Devices.Add(new PciDevice(FakeChecklistSources.Gpu, "NVIDIA GeForce RTX 4070", 0x0300, PciInterruptSupport.Msi,
                 "oem5.inf 32.0.16.1088", MsiSupported: 1, MsiKeys.Properties, Messages: 1, Lines: [], Problem: null));
             Platform.NetAdapters.Properties.Add(new("Ethernet", "*SpeedDuplex", "0", ["0", "1", "2", "3", "4", "6"]));
@@ -367,7 +366,7 @@ public class ChecklistTests
         var setup = SelectionResolver.Resolve(Tweaks, new Selection()).Tweaks.Select(t => t.Id).ToHashSet();
         var items = pc.Build().Items;
 
-        Assert.All(new[] { "bios.aspm", "bios.app-center", "valorant.display-mode", "valorant.vsync" },
+        Assert.All(new[] { "bios.app-center", "valorant.display-mode", "valorant.vsync" },
             id => Assert.Contains(items, i => i.Id == id && i.Tweak is not null));
         Assert.All(items.Where(i => i.Tweak is not null), i =>
         {
@@ -383,12 +382,16 @@ public class ChecklistTests
         pc.Platform.Power.Write(pc.Platform.Power.Active, new("501a4d13-42af-4429-9fd1-a8218c268e20"), new("ee12f906-d277-404b-b6da-e5fa1a576df5"), ac: true, 1);
         pc.Valorant.Write(@"WindowsClient\GameUserSettings.ini", "[/Script/ShooterGame.ShooterGameUserSettings]\r\nbUseVSync=True\r\nFullscreenMode=1\r\n");
         var unset = pc.Build().Items.ToDictionary(i => i.Id);
-        Assert.Equal("Run Zeroframe's setup to set it, or apply \"Zeroframe plan always on\" on its own.", unset["bios.aspm"].Note);
         Assert.Equal("Run Zeroframe's setup to set it, or apply \"In-game VSync off\" on its own.", unset["valorant.vsync"].Note);
         Assert.Equal("Run Zeroframe's setup to set it, or apply \"Fullscreen display mode\" on its own.", unset["valorant.display-mode"].Note);
         AssertItem(unset["nvidia.vsync"], ChecklistStatus.Action, "Use 3D app setting, but VALORANT's V-Sync is on");
         Assert.Null(unset["nvidia.vsync"].Tweak);
         Assert.DoesNotContain("setup", string.Join(" ", unset["nvidia.vsync"].Steps), StringComparison.OrdinalIgnoreCase);
+        // Zeroframe leaves the link policy to the user: the row reads the active plan and gives only the steps by hand.
+        AssertItem(unset["bios.aspm"], ChecklistStatus.Action, "Moderate power savings");
+        Assert.Equal("Change it by hand in the active power plan only if you prefer responsiveness to power savings.", unset["bios.aspm"].Note);
+        Assert.Null(unset["bios.aspm"].Tweak);
+        Assert.DoesNotContain("setup", string.Join(" ", unset["bios.aspm"].Steps), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -406,7 +409,7 @@ public class ChecklistTests
         var items = report.Items.ToDictionary(i => i.Id);
 
         AssertItem(items["bios.aspm"], ChecklistStatus.Action, "Maximum power savings");
-        Assert.Equal("Zeroframe's power plan is for desktops: set it by hand in the active power plan.", items["bios.aspm"].Note);
+        Assert.Equal("Change it by hand in the active power plan only if you prefer responsiveness to power savings.", items["bios.aspm"].Note);
         AssertItem(items["valorant.display-mode"], ChecklistStatus.Action, "Windowed fullscreen");
         Assert.Equal("Set it to Fullscreen.", items["valorant.display-mode"].Note);
         Assert.Equal("In VALORANT: Settings > Video > General > Display mode > Fullscreen.", Assert.Single(items["valorant.display-mode"].Steps));
@@ -441,8 +444,7 @@ public class ChecklistTests
         AssertOmitted(report.Items, "nvidia.vsync", "nvidia.low-latency");
         Assert.DoesNotContain(report.Items, i => i.Done);
         // Machine settings apply as usual.
-        Assert.Equal("power.plan-always", items["bios.aspm"].Tweak);
-        Assert.Equal("Run Zeroframe's setup to set it, or apply \"Zeroframe plan always on\" on its own.", items["bios.aspm"].Note);
+        AssertItem(items["bios.aspm"], ChecklistStatus.Action, "Moderate power savings");
         Assert.Equal("ads.firmware-app-installs", items["bios.app-center"].Tweak);
     }
 

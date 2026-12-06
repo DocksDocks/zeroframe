@@ -1742,64 +1742,6 @@ export const tweakPreviews: readonly TweakPreview[] = [
     changes: [change("pending", "Hibernation off", "on", "off")],
   },
   {
-    id: "power.plan",
-    changes: [
-      change(
-        "pending",
-        'Power plan "Zeroframe" (56728049-b47c-47c3-9afb-a2fcb3bffa3a), based on 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c',
-        "missing",
-        "exists"
-      ),
-      change(
-        "pending",
-        "Power setting Core parking minimum cores (%): AC 100",
-        "plan missing",
-        "AC 100"
-      ),
-      change(
-        "pending",
-        "Power setting Processor idle disable (keep 0): AC 0",
-        "plan missing",
-        "AC 0"
-      ),
-      change(
-        "pending",
-        "Power setting PCI Express link state power management: AC 0",
-        "plan missing",
-        "AC 0"
-      ),
-      change(
-        "pending",
-        "Power setting USB selective suspend: AC 0",
-        "plan missing",
-        "AC 0"
-      ),
-      change(
-        "pending",
-        "Power setting Turn off hard disk after (s): AC 0",
-        "plan missing",
-        "AC 0"
-      ),
-      change(
-        "pending",
-        "Power setting Wireless adapter power saving: AC 0",
-        "plan missing",
-        "AC 0"
-      ),
-    ],
-  },
-  {
-    id: "power.plan-always",
-    changes: [
-      change(
-        "pending",
-        "Active power plan: 56728049-b47c-47c3-9afb-a2fcb3bffa3a",
-        "381b4222-f694-41f0-9685-ff5bb260df2e",
-        "56728049-b47c-47c3-9afb-a2fcb3bffa3a"
-      ),
-    ],
-  },
-  {
     id: "security.memory-integrity",
     changes: [
       change(

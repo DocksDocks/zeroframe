@@ -21,15 +21,6 @@ public class SelectionTests
     }
 
     [Fact]
-    public void The_default_creates_the_Zeroframe_plan_and_switches_it_on()
-    {
-        var ids = SelectionResolver.Resolve(Catalog, new Selection()).Tweaks.Select(t => t.Id).ToList();
-
-        Assert.Contains("power.plan", ids);
-        Assert.True(ids.IndexOf("power.plan") < ids.IndexOf("power.plan-always"));
-    }
-
-    [Fact]
     public void A_saved_selection_with_the_removed_Realtek_driver_loads_without_error()
     {
         // Setup installs only the security fix; earlier versions also offered the Realtek driver, and a saved selection may name it.
@@ -118,18 +109,18 @@ public class SelectionTests
     [Fact]
     public void A_default_whose_dependency_is_excluded_is_left_out_with_a_warning()
     {
-        // Saved before power.plan-always became a default, when excluding power.plan was valid.
-        var resolved = SelectionResolver.Resolve(Catalog, new Selection { Exclude = ["power.plan"] });
+        // Excluding a default that another default needs leaves the dependent out too.
+        var resolved = SelectionResolver.Resolve(Catalog, new Selection { Exclude = ["apps.gamebar"] });
         var ids = resolved.Tweaks.Select(t => t.Id).ToList();
 
         Assert.Empty(resolved.Errors);
-        Assert.DoesNotContain("power.plan", ids);
-        Assert.DoesNotContain("power.plan-always", ids);
+        Assert.DoesNotContain("apps.gamebar", ids);
+        Assert.DoesNotContain("gamebar.protocol-popups", ids);
         var left = Assert.Single(resolved.LeftOut);
-        Assert.Equal("power.plan", left.Need.Id);
-        Assert.Equal(["power.plan-always"], left.Tweaks.Select(t => t.Id));
+        Assert.Equal("apps.gamebar", left.Need.Id);
+        Assert.Equal(["gamebar.protocol-popups"], left.Tweaks.Select(t => t.Id));
         // By title: the app shows no tweak ids.
-        Assert.Equal("Leaves out Zeroframe plan always on: it needs Zeroframe power plan, which your selection leaves out.", left.Reason);
+        Assert.Equal("Leaves out No Game Bar popups: it needs Remove Game Bar, which your selection leaves out.", left.Reason);
         Assert.Empty(resolved.Warnings);
         // Through another default too.
         var maps = SelectionResolver.Resolve(Catalog, new Selection { Exclude = ["apps.maps"] });
@@ -158,8 +149,10 @@ public class SelectionTests
     [Fact]
     public void Setup_runs_a_scan_fix_that_changes_more_than_the_selection_does()
     {
-        // A guide turned idle states off on AC and DC in the active Zeroframe plan, where power.plan keeps only AC on.
-        var plan = Catalog.Find("power.plan")!.Operations.OfType<PowerSettingOp>().Single(o => o.Setting == Scanner.IdleDisable);
+        // A guide turned idle states off on AC and DC in the active plan. A selected tweak that keeps only AC on makes
+        // part of that change, so the fix still runs. The catalog has no such tweak now, so the old plan tweak stands in.
+        var catalog = LegacyPowerTweaks.With(Catalog);
+        var plan = LegacyPowerTweaks.Plan.Operations.OfType<PowerSettingOp>().Single(o => o.Setting == Scanner.IdleDisable);
         Assert.Null(plan.Dc);
         var fake = new FakePlatform();
         fake.Power.AddScheme(plan.Scheme);
@@ -169,10 +162,11 @@ public class SelectionTests
         var fixes = new Scanner(fake.Context, new FakeScanSources()).Run().Fixes;
 
         IReadOnlyList<Tweak> SetupFixes(Selection selection) =>
-            SelectionResolver.SetupFixes(Catalog, selection, SelectionResolver.Resolve(Catalog, selection), fixes);
+            SelectionResolver.SetupFixes(catalog, selection, SelectionResolver.Resolve(catalog, selection), fixes);
 
+        Assert.Contains(LegacyPowerTweaks.Plan, SelectionResolver.Resolve(catalog, new Selection()).Tweaks);
         Assert.Contains(SetupFixes(new Selection()), f => f.Id == "scan.idle-disabled");
-        Assert.Contains(SetupFixes(new Selection { Exclude = ["power.plan", "power.plan-always"] }), f => f.Id == "scan.idle-disabled");
+        Assert.Contains(SetupFixes(new Selection { Exclude = [LegacyPowerTweaks.PlanId, LegacyPowerTweaks.AlwaysId] }), f => f.Id == "scan.idle-disabled");
     }
 
     [Fact]

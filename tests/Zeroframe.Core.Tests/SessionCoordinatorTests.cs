@@ -22,18 +22,19 @@ public sealed class SessionCoordinatorTests : IDisposable
     [Fact]
     public void A_game_session_applies_in_order_and_undoes_after_the_grace()
     {
+        _h.Choose(SessionHarness.Valorant, (SessionCatalog.ParsecDisplay, true));
         var pc = _h.Fake.Dump();
 
         _h.Start(SessionHarness.Valorant, 4242);
 
         Assert.Equal(SessionPhase.Active, _h.Coordinator.Phase);
-        Assert.Equal(SessionCatalog.ZeroframePlan, _h.ActivePlan);
         Assert.False(_h.TailscaleRunning);
+        Assert.False(_h.ParsecDisplayOn);
         var batch = Assert.Single(_h.SessionBatches());
-        Assert.Equal(["session.valorant.power-plan", "session.valorant.tailscale"], batch.Entries.Select(e => e.TweakId));
+        Assert.Equal(["session.valorant.tailscale", "session.valorant.parsec-display"], batch.Entries.Select(e => e.TweakId));
         Assert.Empty(_h.Journal.List());
         // Parsec's service is in place already, and still the session's while it runs.
-        Assert.Equal(["PowerActiveOp", "service|PARSEC", "service|TAILSCALE"], _h.Journal.SessionClaims().Order(StringComparer.Ordinal));
+        Assert.Equal([SessionHarness.ParsecDisplayKey, "service|PARSEC", "service|TAILSCALE"], _h.Journal.SessionClaims().Order(StringComparer.Ordinal));
         var status = _h.Coordinator.Status!;
         Assert.Equal([SessionHarness.Valorant], status.Games);
         Assert.Contains(status.Steps, s => s is { ActionId: SessionCatalog.Tailscale, State: SessionStepState.Active });
@@ -42,6 +43,7 @@ public sealed class SessionCoordinatorTests : IDisposable
         Assert.Equal(SessionPhase.Grace, _h.Coordinator.Phase);
         _h.Wait(TimeSpan.FromSeconds(14));
         Assert.False(_h.TailscaleRunning);
+        Assert.False(_h.ParsecDisplayOn);
 
         _h.Wait(TimeSpan.FromSeconds(1));
 
@@ -89,8 +91,8 @@ public sealed class SessionCoordinatorTests : IDisposable
     [Fact]
     public void Two_games_share_a_session_and_nothing_is_undone_until_the_last_closes()
     {
-        _h.Choose(SessionHarness.Valorant, (SessionCatalog.Tailscale, false));
-        _h.Choose(SessionHarness.Lol, (SessionCatalog.Tailscale, true), (SessionCatalog.PowerPlan, true));
+        _h.Choose(SessionHarness.Valorant, (SessionCatalog.Tailscale, false), (SessionCatalog.ParsecDisplay, true));
+        _h.Choose(SessionHarness.Lol, (SessionCatalog.Tailscale, true), (SessionCatalog.ParsecDisplay, true));
 
         _h.Start(SessionHarness.Valorant, 4242);
         _h.Wait(TimeSpan.FromMinutes(1));
@@ -98,20 +100,20 @@ public sealed class SessionCoordinatorTests : IDisposable
 
         var batches = _h.SessionBatches();
         Assert.Equal(2, batches.Count);
-        Assert.Equal(["session.valorant.power-plan"], batches[0].Entries.Select(e => e.TweakId));
-        // LoL's extra action only: the plan is on already.
+        Assert.Equal(["session.valorant.parsec-display"], batches[0].Entries.Select(e => e.TweakId));
+        // LoL's extra action only: the display is off already.
         Assert.Equal(["session.lol.tailscale"], batches[1].Entries.Select(e => e.TweakId));
         Assert.Single(batches.Select(b => b.SessionId).Distinct());
 
         _h.Stop(SessionHarness.Valorant, 4242);
         _h.Wait(TimeSpan.FromSeconds(30));
-        Assert.Equal((SessionPhase.Active, false), (_h.Coordinator.Phase, _h.TailscaleRunning));
+        Assert.Equal((SessionPhase.Active, false, false), (_h.Coordinator.Phase, _h.TailscaleRunning, _h.ParsecDisplayOn));
 
         _h.Stop(SessionHarness.Lol, 77);
         _h.Wait(SessionCoordinator.Grace);
 
         Assert.True(_h.TailscaleRunning);
-        Assert.Equal(PowerSchemes.Balanced, _h.ActivePlan);
+        Assert.True(_h.ParsecDisplayOn);
     }
 
     [Fact]
@@ -123,7 +125,6 @@ public sealed class SessionCoordinatorTests : IDisposable
         _h.Start(SessionHarness.Valorant, 4242);
 
         Assert.False(_h.TailscaleRunning);
-        Assert.Equal(SessionCatalog.ZeroframePlan, _h.ActivePlan);
         Assert.Contains(_h.Tray.Steps, s => s is { ActionId: SessionCatalog.ParsecDisplay, State: SessionStepState.Failed, Note: not null });
     }
 
@@ -170,7 +171,6 @@ public sealed class SessionCoordinatorTests : IDisposable
 
         _h.Start(SessionHarness.Valorant, 4242);
         Assert.False(_h.TailscaleRunning);
-        Assert.Equal(SessionCatalog.ZeroframePlan, _h.ActivePlan);
         _h.Stop(SessionHarness.Valorant, 4242);
         _h.Wait(SessionCoordinator.Grace);
 
@@ -250,25 +250,11 @@ public sealed class SessionCoordinatorTests : IDisposable
         h.Start("ExampleGame.exe", 51);
 
         Assert.Equal(SessionPhase.Active, h.Coordinator.Phase);
-        Assert.Equal(["session.example-game.power-plan", "session.example-game.tailscale"],
+        Assert.Equal(["session.example-game.tailscale", "session.example-game.parsec-display"],
             Assert.Single(h.SessionBatches()).Entries.Select(e => e.TweakId));
-        Assert.Equal(SessionCatalog.ZeroframePlan, h.ActivePlan);
+        Assert.False(h.ParsecDisplayOn);
         Assert.False(h.TailscaleRunning);
         Assert.Equal(["ExampleGame.exe"], h.Coordinator.Status!.Games);
-    }
-
-    [Fact]
-    public void The_power_plan_rests_while_the_plan_always_tweak_is_in_effect()
-    {
-        var planAlways = TweakCatalog.LoadEmbedded().Find(SessionCatalog.PlanAlwaysTweak)!;
-        _h.Fake.Power.Active = PowerSchemes.Balanced;
-        _h.Engine.Apply([planAlways with { Operations = [.. planAlways.Operations.OfType<PowerActiveOp>()] }], new ApplyOptions { CreateRestorePoint = false });
-        Assert.Contains(SessionCatalog.PlanAlwaysTweak, _h.Journal.InEffect().Select(a => a.TweakId));
-
-        _h.Start(SessionHarness.Valorant, 4242);
-
-        Assert.Equal(["session.valorant.tailscale"], Assert.Single(_h.SessionBatches()).Entries.Select(e => e.TweakId));
-        Assert.DoesNotContain("PowerActiveOp", _h.Journal.SessionClaims());
     }
 
     [Fact]
@@ -293,22 +279,23 @@ public sealed class SessionCoordinatorTests : IDisposable
     [Fact]
     public void An_action_a_running_change_holds_waits_and_is_made_once_it_ends()
     {
-        using var held = Assert.IsType<LeaseResult.Acquired>(_h.Lease.TryAcquire(new LeaseRequest("app", LeasePurpose.Apply, ["PowerActiveOp"]))).Owner;
+        _h.Choose(SessionHarness.Valorant, (SessionCatalog.ParsecDisplay, true));
+        using var held = Assert.IsType<LeaseResult.Acquired>(_h.Lease.TryAcquire(new LeaseRequest("app", LeasePurpose.Apply, [SessionHarness.ParsecDisplayKey]))).Owner;
 
         _h.Start(SessionHarness.Valorant, 4242);
-        Assert.Equal((PowerSchemes.Balanced, false), (_h.ActivePlan, _h.TailscaleRunning));
-        Assert.Contains(_h.Coordinator.Status!.Steps, s => s is { ActionId: SessionCatalog.PowerPlan, State: SessionStepState.Deferred });
+        Assert.Equal((true, false), (_h.ParsecDisplayOn, _h.TailscaleRunning));
+        Assert.Contains(_h.Coordinator.Status!.Steps, s => s is { ActionId: SessionCatalog.ParsecDisplay, State: SessionStepState.Deferred });
         _h.Wait(TimeSpan.FromSeconds(10));
-        Assert.Equal(PowerSchemes.Balanced, _h.ActivePlan);
+        Assert.True(_h.ParsecDisplayOn);
 
         held.Dispose();
         _h.Wait(SessionCoordinator.ActivePoll);
 
-        Assert.Equal(SessionCatalog.ZeroframePlan, _h.ActivePlan);
+        Assert.False(_h.ParsecDisplayOn);
         Assert.Equal(2, _h.SessionBatches().Count);
         _h.Stop(SessionHarness.Valorant, 4242);
         _h.Wait(SessionCoordinator.Grace);
-        Assert.Equal((PowerSchemes.Balanced, true), (_h.ActivePlan, _h.TailscaleRunning));
+        Assert.Equal((true, true), (_h.ParsecDisplayOn, _h.TailscaleRunning));
     }
 
     [Fact]

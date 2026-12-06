@@ -76,11 +76,11 @@ public sealed class ChangeLeaseTests : IDisposable
     [Fact]
     public void A_change_to_what_a_session_holds_conflicts_and_another_goes_ahead()
     {
-        TestSessions.Open(_db.Database, "s1", "service|TAILSCALE", "PowerActiveOp");
+        TestSessions.Open(_db.Database, "s1", "service|TAILSCALE", "service|PARSEC");
 
-        var conflict = Assert.IsType<LeaseResult.Conflict>(Lease().TryAcquire(Request(LeasePurpose.Apply, "PowerActiveOp", "service|SYSMAIN")));
+        var conflict = Assert.IsType<LeaseResult.Conflict>(Lease().TryAcquire(Request(LeasePurpose.Apply, "service|PARSEC", "service|SYSMAIN")));
 
-        Assert.Equal(["PowerActiveOp"], conflict.Keys);
+        Assert.Equal(["service|PARSEC"], conflict.Keys);
         using var owner = Assert.IsType<LeaseResult.Acquired>(Lease().TryAcquire(Request(LeasePurpose.Revert, "service|SYSMAIN"))).Owner;
     }
 
@@ -128,7 +128,7 @@ public sealed class SqliteSessionStoreTests : IDisposable
 
     private static Dictionary<string, IReadOnlySet<string>> Actions() => new()
     {
-        ["power-plan"] = new HashSet<string> { "PowerActiveOp" },
+        ["parsec-service"] = new HashSet<string> { "service|PARSEC" },
         ["tailscale"] = new HashSet<string> { "service|TAILSCALE" },
         ["monitor"] = new HashSet<string>(),
     };
@@ -143,26 +143,26 @@ public sealed class SqliteSessionStoreTests : IDisposable
         Assert.True(opening.Opened);
         Assert.Empty(opening.Deferred);
         var row = Assert.Single(Store().OpenSessions());
-        Assert.Equal(["PowerActiveOp", "service|TAILSCALE"], row.Claims.Order(StringComparer.Ordinal));
-        Assert.Equal(["PowerActiveOp", "service|TAILSCALE"], new SqliteJournalStore(_db.Database).SessionClaims().Order(StringComparer.Ordinal));
+        Assert.Equal(["service|PARSEC", "service|TAILSCALE"], row.Claims.Order(StringComparer.Ordinal));
+        Assert.Equal(["service|PARSEC", "service|TAILSCALE"], new SqliteJournalStore(_db.Database).SessionClaims().Order(StringComparer.Ordinal));
     }
 
     [Fact]
     public void A_live_apply_lease_defers_only_the_actions_it_overlaps()
     {
-        using var owner = Assert.IsType<LeaseResult.Acquired>(new ChangeLease(_db.Database, _clock).TryAcquire(new("app", LeasePurpose.Apply, ["PowerActiveOp"]))).Owner;
+        using var owner = Assert.IsType<LeaseResult.Acquired>(new ChangeLease(_db.Database, _clock).TryAcquire(new("app", LeasePurpose.Apply, ["service|PARSEC"]))).Owner;
 
         var opening = Store().Open(Row(), Actions());
 
         Assert.True(opening.Opened);
-        Assert.Equal(["power-plan"], opening.Deferred);
+        Assert.Equal(["parsec-service"], opening.Deferred);
         Assert.Equal(["service|TAILSCALE"], Store().Load("s1")!.Claims);
 
         // Still held: nothing more is claimed. Released: the deferred action is.
-        Assert.Empty(Store().Claim("s1", Only("power-plan")));
+        Assert.Empty(Store().Claim("s1", Only("parsec-service")));
         owner.Dispose();
-        Assert.Equal(["power-plan"], Store().Claim("s1", Only("power-plan")));
-        Assert.Equal(["PowerActiveOp", "service|TAILSCALE"], Store().Load("s1")!.Claims.Order(StringComparer.Ordinal));
+        Assert.Equal(["parsec-service"], Store().Claim("s1", Only("parsec-service")));
+        Assert.Equal(["service|PARSEC", "service|TAILSCALE"], Store().Load("s1")!.Claims.Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -173,7 +173,7 @@ public sealed class SqliteSessionStoreTests : IDisposable
         var opening = Store().Open(Row(), Actions());
 
         Assert.False(opening.Opened);
-        Assert.Equal(["monitor", "power-plan", "tailscale"], opening.Deferred.Order(StringComparer.Ordinal));
+        Assert.Equal(["monitor", "parsec-service", "tailscale"], opening.Deferred.Order(StringComparer.Ordinal));
         Assert.Empty(Store().OpenSessions());
     }
 

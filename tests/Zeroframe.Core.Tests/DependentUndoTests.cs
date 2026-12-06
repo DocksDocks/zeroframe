@@ -27,7 +27,6 @@ public sealed class DependentUndoTests : IDisposable
     [InlineData("apps.maps", "services.maps-broker")]
     [InlineData("apps.gamebar", "gamebar.protocol-popups")]
     [InlineData("apps.onedrive-new-users", "apps.onedrive-app")]
-    [InlineData("power.plan", "power.plan-always")]
     [InlineData("power.fast-startup-off", "power.hibernation-off")]
     public void Targeted_undo_restores_each_real_catalog_pair_dependent_first(string prerequisiteId, string dependentId)
     {
@@ -288,34 +287,34 @@ public sealed class DependentUndoTests : IDisposable
     }
 
     [Fact]
-    public void A_session_held_power_dependent_keeps_the_plan_until_the_game_closes()
+    public void A_session_held_dependent_keeps_its_prerequisite_until_the_game_closes()
     {
         var fake = FakePlatform.FreshInstall(Catalog);
-        fake.Power.Active = PowerSchemes.HighPerformance;
+        var beforeApply = fake.Dump();
         var engine = new TweakEngine(fake.Context, _journal);
-        var plan = Catalog.Find("power.plan")!;
-        var always = Catalog.Find("power.plan-always")!;
-        var batch = Apply(engine, [plan, always]);
-        var scheme = Assert.IsType<PowerActiveOp>(always.Operations[0]).Scheme;
-        TestSessions.Open(_database.Database, "dependent-held", SessionResources.Keys(always.Operations[0]).ToArray());
+        var maps = Catalog.Find("apps.maps")!;
+        var broker = Catalog.Find("services.maps-broker")!;
+        var batch = Apply(engine, [maps, broker]);
+        var applied = fake.Dump();
+        // A game session that stopped the service holds it.
+        var service = Assert.IsType<ServiceOp>(Assert.Single(broker.Operations)).Name;
+        TestSessions.Open(_database.Database, "dependent-held", SessionResources.Keys(new ServiceStopOp { Name = service }).ToArray());
 
-        var result = engine.Revert(batch, Ids(plan.Id));
+        var result = engine.Revert(batch, Ids(maps.Id));
 
-        Assert.Equal([always.Id], result.FailedDependents);
+        Assert.Equal([broker.Id], result.FailedDependents);
         Assert.Empty(result.SucceededDependents);
         Assert.Equal(0, result.Restored);
         Assert.Contains(result.Errors, error => error.Contains("Close the game first", StringComparison.Ordinal));
-        Assert.Equal(scheme, fake.Power.Active);
-        Assert.True(fake.Power.SchemeExists(scheme));
+        Assert.Equal(applied, fake.Dump());
         Assert.All(_journal.Load(batch.Id)!.Entries, entry => Assert.True(entry.NeedsUndo));
         TestSessions.End(_database.Database, "dependent-held");
 
-        var retry = engine.Revert(_journal.Load(batch.Id)!, Ids(plan.Id));
+        var retry = engine.Revert(_journal.Load(batch.Id)!, Ids(maps.Id));
 
         Assert.Empty(retry.Errors);
-        Assert.Equal([always.Id], retry.SucceededDependents);
-        Assert.Equal(PowerSchemes.HighPerformance, fake.Power.Active);
-        Assert.False(fake.Power.SchemeExists(scheme));
+        Assert.Equal([broker.Id], retry.SucceededDependents);
+        Assert.Equal(beforeApply, fake.Dump());
     }
 
     [Fact]

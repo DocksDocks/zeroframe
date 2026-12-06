@@ -149,7 +149,7 @@ public sealed class UpdatePauseProbeTests : IDisposable
         Assert.Equal(UpdatePauseTestResult.Stuck, test.Result);
         Assert.Equal(new PauseStatusReadings(0, 1, 1), test.Quality);
         Assert.DoesNotContain(SessionCatalog.UpdatePause, SessionPlan.Effective(SessionCatalog.Default, SessionCatalog.Default.Game("valorant")!,
-            new SessionSettings(), new SessionContext(test, 26300, new HashSet<string>())));
+            new SessionSettings(), new SessionContext(test, 26300)));
     }
 
     [Fact]

@@ -19,23 +19,36 @@ public sealed class LeaseHoldTests : IDisposable
 
     private static IReadOnlyList<Model.Tweak> Tweaks(params string[] ids) => [.. ids.Select(id => Catalog.Find(id)!)];
 
+    /// <summary>A change to the service the Tailscale session action stops, so the session and the change share its key.</summary>
+    private static readonly Model.ServiceOp TailscaleDisabled = new() { Name = "Tailscale", Start = Model.ServiceStart.Disabled, Stop = true };
+
+    private static readonly Model.Tweak TailscaleOff = Catalog.Find("services.maps-broker")! with
+    {
+        Id = "t.tailscale-off", Title = "Tailscale off for good", DependsOn = [], Operations = [TailscaleDisabled],
+    };
+
+    /// <summary>The key a game session claims when its Tailscale action stops the service.</summary>
+    private static string TailscaleKey => SessionResources.Keys(SessionCatalog.Default.Action(SessionCatalog.Tailscale)!.Ops).Single();
+
     [Fact]
     public void What_a_game_session_holds_is_left_out_of_the_lease_and_named()
     {
-        TestSessions.Open(_db.Database, "s1", "PowerActiveOp");
+        TestSessions.Open(_db.Database, "s1", TailscaleKey);
+        var telemetry = Catalog.Find("telemetry.diagnostic-data")!;
 
-        using (var hold = LeaseHold.Apply(_db.Database, "app", Tweaks("power.plan", "power.plan-always"), _clock))
+        using (var hold = LeaseHold.Apply(_db.Database, "app", [telemetry, TailscaleOff], _clock))
         {
             var lease = Assert.IsType<LeaseInfo>(Lease().Current());
             Assert.Equal(hold.Holder, lease.Holder);
-            Assert.DoesNotContain("PowerActiveOp", lease.Resources);
-            Assert.Contains("powerPlan|56728049-b47c-47c3-9afb-a2fcb3bffa3a", lease.Resources);
+            Assert.DoesNotContain(TailscaleKey, lease.Resources);
+            Assert.Superset(SessionResources.Keys(telemetry.Operations).ToHashSet(), lease.Resources.ToHashSet());
             // Held for the whole run, even once the game closes: the lease never covered it.
             TestSessions.End(_db.Database, "s1");
-            Assert.Equal(["PowerActiveOp"], hold.Journal(new SqliteJournalStore(_db.Database)).SessionClaims());
-            Assert.Equal("Close the game first: a game session is using this (Zeroframe power plan).",
-                hold.Explain("power.plan-always", TweakEngine.SessionHolds));
-            Assert.Equal("Already in place.", hold.Explain("power.plan-always", "Already in place."));
+            Assert.Equal([TailscaleKey], hold.Journal(new SqliteJournalStore(_db.Database)).SessionClaims());
+            Assert.Equal("Close the game first: a game session is using this (Tailscale off).",
+                hold.Explain(TailscaleOff.Id, TweakEngine.SessionHolds));
+            Assert.Equal("Already in place.", hold.Explain(TailscaleOff.Id, "Already in place."));
+            Assert.Equal(TweakEngine.SessionHolds, hold.Explain(telemetry.Id, TweakEngine.SessionHolds));
         }
 
         Assert.Null(Lease().Current());
@@ -98,14 +111,14 @@ public sealed class LeaseHoldTests : IDisposable
     {
         var entry = new JournalEntry
         {
-            Seq = 0, TweakId = "power.plan-always", OpIndex = 0, Description = "Active power plan: 56728049-b47c-47c3-9afb-a2fcb3bffa3a",
-            Operation = Catalog.Find("power.plan-always")!.Operations[0], At = _clock.GetUtcNow(), Status = EntryStatus.Applied,
+            Seq = 0, TweakId = TailscaleOff.Id, OpIndex = 0, Description = "Service Tailscale: start Disabled, stop now",
+            Operation = TailscaleDisabled, At = _clock.GetUtcNow(), Status = EntryStatus.Applied,
         };
-        TestSessions.Open(_db.Database, "s1", "PowerActiveOp");
+        TestSessions.Open(_db.Database, "s1", TailscaleKey);
 
         using var hold = LeaseHold.Revert(_db.Database, "cli", [entry], _clock);
 
-        Assert.Equal($"{entry.Description}: Close the game first: a game session is using this (Zeroframe power plan).",
+        Assert.Equal($"{entry.Description}: Close the game first: a game session is using this (Tailscale off).",
             hold.ExplainUndo($"{entry.Description}: {TweakEngine.SessionHolds}"));
         Assert.Equal("Something else: failed.", hold.ExplainUndo("Something else: failed."));
     }
@@ -139,7 +152,7 @@ public sealed class LeaseHoldTests : IDisposable
         }
 
         TestSessions.Open(_db.Database, "s1");
-        using var waiting = LeaseHold.Apply(_db.Database, "app", Tweaks("drivers.amd-psp", "power.plan"), _clock);
+        using var waiting = LeaseHold.Apply(_db.Database, "app", Tweaks("drivers.amd-psp", "telemetry.diagnostic-data"), _clock);
 
         Assert.Equal(["driverUpdate|AMD-PSP"], waiting.Journal(new SqliteJournalStore(_db.Database)).SessionClaims());
         Assert.Equal(LeaseHold.InstallsWait, waiting.Explain("drivers.amd-psp", TweakEngine.SessionHolds));

@@ -106,7 +106,11 @@ public sealed class UserHiveRegistryTests
 
 public sealed class DriftGuardTests : IDisposable
 {
-    private static readonly TweakCatalog Catalog = TweakCatalog.LoadEmbedded();
+    /// <summary>
+    /// The catalog with the power plan tweaks released versions applied. DriftGuard still checks their journals, and they are the
+    /// only tweaks with powerPlan, powerSetting and powerActive changes.
+    /// </summary>
+    private static readonly TweakCatalog Catalog = LegacyPowerTweaks.With(TweakCatalog.LoadEmbedded());
     private const string Sid = FakeConsoleUser.UserSid;
     private const string DataCollection = @"SOFTWARE\Policies\Microsoft\Windows\DataCollection";
     private const int FailureCode = unchecked((int)0x80070005);
@@ -245,7 +249,7 @@ public sealed class DriftGuardTests : IDisposable
         var others = run.Findings.Where(f => drifted.All(d => d.Seq != f.Seq)).ToList();
         // Only reported: the active plan, which taking the plan away above switched to Balanced, and the Default user's profile.
         Assert.All(others, f => Assert.True(f.Action is DriftAction.Reported or DriftAction.NotChecked, $"{f.TweakId}: {f.Action}"));
-        Assert.Contains(others, f => f is { TweakId: "power.plan-always", Action: DriftAction.Reported });
+        Assert.Contains(others, f => f is { TweakId: LegacyPowerTweaks.AlwaysId, Action: DriftAction.Reported });
 
         var reverted = _engine.Revert(Batch(id));
         Assert.True(reverted.Errors.Count == 0, string.Join(Environment.NewLine, reverted.Errors));
@@ -393,11 +397,11 @@ public sealed class DriftGuardTests : IDisposable
     [Fact]
     public void A_newer_fix_of_one_power_setting_side_leaves_the_older_change_of_the_other_side_kept()
     {
-        var plan = SessionCatalog.ZeroframePlan;
+        var plan = LegacyPowerTweaks.Scheme;
         var sub = PowerSettings.ProcessorSubgroup;
         uint? Read(bool ac) => _fake.Power.Read(plan, sub, PowerSettings.MaxState, ac);
         // The plan sets the maximum state on AC; another tool capped it on DC, and the scan's fix of that sets only DC.
-        Apply("power.plan", "power.plan-always");
+        Apply(LegacyPowerTweaks.PlanId, LegacyPowerTweaks.AlwaysId);
         _fake.Power.Write(plan, sub, PowerSettings.MaxState, ac: false, 50);
         var fix = new Zeroframe.Core.Scan.Scanner(_fake.Context, new FakeScanSources()).Run().Findings.Single(f => f.Id == "max-state-capped").Fix!;
         var op = Assert.IsType<PowerSettingOp>(Assert.Single(fix.Operations));
@@ -410,7 +414,7 @@ public sealed class DriftGuardTests : IDisposable
 
         var finding = Assert.Single(Service().Findings);
 
-        Assert.Equal((DriftAction.Reapplied, "power.plan", "AC 80"), (finding.Action, finding.TweakId, finding.Found));
+        Assert.Equal((DriftAction.Reapplied, LegacyPowerTweaks.PlanId, "AC 80"), (finding.Action, finding.TweakId, finding.Found));
         Assert.Equal((100u, 100u), (Read(ac: true), Read(ac: false)));
     }
 
@@ -425,7 +429,9 @@ public sealed class DriftGuardTests : IDisposable
         };
         Tweak Fix(string id, PowerSettingOp op) => Catalog.Find("telemetry.diagnostic-data")! with { Id = id, Operations = [op] };
         var options = new ApplyOptions { CreateRestorePoint = false, UserSid = Sid };
-        // A fix of an older version set both sides; a newer one sets only DC.
+        // Another tool capped both sides. A fix of an older version set both sides back; a newer one sets only DC.
+        foreach (var ac in new[] { true, false })
+            _fake.Power.Write(balanced, sub, PowerSettings.MaxState, ac, 50);
         _engine.Apply([Fix("scan.older", both)], options);
         _fake.Power.Write(balanced, sub, PowerSettings.MaxState, ac: false, 50);
         _clock.Advance(TimeSpan.FromMinutes(1));

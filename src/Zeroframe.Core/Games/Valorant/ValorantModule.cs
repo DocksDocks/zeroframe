@@ -34,12 +34,12 @@ public sealed class ValorantModule : IGameModule
         new(GameId, ValorantSettings.ConfigRoot, new ValorantChecklist(GameId), new ValorantReport(GameId));
 
     /// <summary>
-    /// The game's own process opens a session; Riot's launcher and Vanguard's processes never do. The power plan, Tailscale
-    /// and Parsec's service are on until the user switches them.
+    /// The game's own process opens a session; Riot's launcher and Vanguard's processes never do. Tailscale and Parsec's
+    /// service are on until the user switches them.
     /// </summary>
     public GameSession Session { get; } = new("VALORANT-Win64-Shipping.exe")
     {
         NeverOpen = ["RiotClientServices.exe", "VALORANT.exe", "vgc.exe", "vgtray.exe"],
-        DefaultActions = [SessionCatalog.PowerPlan, SessionCatalog.Tailscale, SessionCatalog.ParsecService],
+        DefaultActions = [SessionCatalog.Tailscale, SessionCatalog.ParsecService],
     };
 }

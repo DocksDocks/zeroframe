@@ -45,9 +45,12 @@ public class HostTests
 
         /// <param name="otherAccount">The account the app runs as when it isn't the signed-in user's.</param>
         /// <param name="games">Games whose settings the host reads beside VALORANT's (<see cref="Valorant"/>).</param>
+        /// <param name="catalog">The tweaks the host offers; the embedded catalog when null.</param>
         public TestHost(bool elevated = true, OtherAccount? otherAccount = null, TimeProvider? time = null, IChangeLog? changeLog = null,
-            FakePlatform? platform = null, IReadOnlyList<GameSettingsFolder>? games = null, Action<string>? readTiming = null)
+            FakePlatform? platform = null, IReadOnlyList<GameSettingsFolder>? games = null, Action<string>? readTiming = null,
+            TweakCatalog? catalog = null)
         {
+            Catalog = catalog ?? HostTests.Catalog;
             Platform = platform ?? FakePlatform.FreshInstall(Catalog);
             Data = elevated ? new TempDatabase() : null;
             Dispatcher = new RpcDispatcher(new HostServices
@@ -92,6 +95,8 @@ public class HostTests
         public Action? Restarting { get; set; }
 
         public FakePlatform Platform { get; }
+
+        public TweakCatalog Catalog { get; }
 
         /// <summary>How long a test waits for a run to finish. Hosted CI runs the suite several times slower than a desktop.</summary>
         public TimeSpan RunLimit { get; set; } = TimeSpan.FromMinutes(2);
@@ -258,13 +263,17 @@ public class HostTests
         public IReadOnlySet<string> SessionClaims() => store.SessionClaims();
     }
 
+    /// <summary>Applies the tweak that needs apps.maps into <paramref name="batchId"/>, as a run still in progress would.</summary>
     private static void AppendDependent(TestHost host, string batchId)
     {
         var store = new SqliteJournalStore(host.Data!.Database);
-        var result = new TweakEngine(host.Platform.Context, new AppendingJournal(store)).Apply([Catalog.Find("power.plan-always")!],
+        var result = new TweakEngine(host.Platform.Context, new AppendingJournal(store)).Apply([Catalog.Find("services.maps-broker")!],
             new ApplyOptions { CreateRestorePoint = false, BatchId = batchId });
         Assert.True(result.Tweaks.Sum(t => t.Changed) > 0);
     }
+
+    /// <summary>The keys a game session claims to hold every change of <paramref name="tweakId"/>.</summary>
+    private static string[] SessionKeys(string tweakId) => [.. SessionResources.Keys(Catalog.Find(tweakId)!.Operations)];
 
     private sealed class HistoryReadRace(JournalBatch batch, BatchSummary earlier) : IJournalStore
     {
@@ -301,7 +310,7 @@ public class HostTests
         using var host = new TestHost();
         var store = new SqliteJournalStore(host.Data!.Database);
         var engine = new TweakEngine(host.Platform.Context, store);
-        var id = engine.Apply([Catalog.Find("power.plan")!], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
+        var id = engine.Apply([Catalog.Find("apps.maps")!], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
         var earlier = Assert.Single(store.List());
         AppendDependent(host, id);
         var batch = store.Load(id)!;
@@ -324,7 +333,7 @@ public class HostTests
         Assert.Equal(batch.Entries.Count(e => e.NeedsUndo), history.InEffect);
         Assert.Equal(2, history.UndoFailed);
         Assert.Equal(HistoryStatus.Partial, history.Status);
-        Assert.Equal(["power.plan-always"], history.Tweaks.Single(t => t.Id == "power.plan").UndoWith);
+        Assert.Equal(["services.maps-broker"], history.Tweaks.Single(t => t.Id == "apps.maps").UndoWith);
         Assert.Equal((2, 1, 1), (history.Tweaks.Single(t => t.Id == "historical.tweak").Changes,
             history.Tweaks.Single(t => t.Id == "historical.tweak").InEffect,
             history.Tweaks.Single(t => t.Id == "historical.tweak").UndoFailed));
@@ -340,7 +349,7 @@ public class HostTests
         var clock = new UndoClock();
         using var files = new ChangeLogTestFolder();
         using var host = new TestHost(time: clock, changeLog: files.Writer());
-        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "power.plan" }, skipRestorePoint = true }))
+        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "apps.maps" }, skipRestorePoint = true }))
             .GetProperty("batchId").GetString()!;
         await host.WhenFinished(batchId);
         var preview = Assert.Single((await host.Result("history.list")).EnumerateArray());
@@ -359,15 +368,15 @@ public class HostTests
                 AppendDependent(host, batchId);
             };
 
-        var reply = await host.Call("history.revert", new { batchId, lastEntry, tweakIds = targeted ? new[] { "power.plan" } : null });
+        var reply = await host.Call("history.revert", new { batchId, lastEntry, tweakIds = targeted ? new[] { "apps.maps" } : null });
 
         Assert.Equal("historyChanged", reply.GetProperty("error").GetProperty("code").GetString());
         Assert.Contains("Refresh", reply.GetProperty("error").GetProperty("message").GetString());
         var batch = new SqliteJournalStore(host.Data!.Database).Load(batchId)!;
         Assert.True(batch.Entries.Max(e => e.Seq) > lastEntry);
         Assert.All(batch.Entries, e => Assert.Equal(EntryStatus.Applied, e.Status));
-        Assert.Equal(TweakState.Applied, State(host, Catalog.Find("power.plan")!));
-        Assert.Equal(TweakState.Applied, State(host, Catalog.Find("power.plan-always")!));
+        Assert.Equal(TweakState.Applied, State(host, Catalog.Find("apps.maps")!));
+        Assert.Equal(TweakState.Applied, State(host, Catalog.Find("services.maps-broker")!));
         Assert.Null(new ChangeLease(host.Data.Database).Current());
         Assert.Equal(logged, File.ReadAllText(files.Current));
     }
@@ -379,7 +388,7 @@ public class HostTests
     {
         using var files = new ChangeLogTestFolder();
         using var host = new TestHost(changeLog: files.Writer());
-        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "power.plan" }, skipRestorePoint = true }))
+        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "apps.maps" }, skipRestorePoint = true }))
             .GetProperty("batchId").GetString()!;
         await host.WhenFinished(batchId);
         var logged = File.ReadAllText(files.Current);
@@ -389,7 +398,7 @@ public class HostTests
             .TryAcquire(new("cli", LeasePurpose.Revert, []))).Owner;
 
         Assert.Equal("historyChanged", await host.ErrorCode("history.revert",
-            new { batchId, lastEntry, tweakIds = targeted ? new[] { "power.plan" } : null }));
+            new { batchId, lastEntry, tweakIds = targeted ? new[] { "apps.maps" } : null }));
         Assert.All(new SqliteJournalStore(host.Data.Database).Load(batchId)!.Entries, e => Assert.True(e.NeedsUndo));
         Assert.Equal(logged, File.ReadAllText(files.Current));
     }
@@ -400,7 +409,7 @@ public class HostTests
         var clock = new UndoClock();
         using var files = new ChangeLogTestFolder();
         using var host = new TestHost(time: clock, changeLog: files.Writer());
-        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "power.plan-always" }, skipRestorePoint = true }))
+        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "services.maps-broker" }, skipRestorePoint = true }))
             .GetProperty("batchId").GetString()!;
         await host.WhenFinished(batchId);
         var logged = File.ReadAllText(files.Current);
@@ -409,12 +418,12 @@ public class HostTests
         clock.Acquired = () => leased = new ChangeLease(host.Data.Database).Current()!.Resources;
         var expected = SessionResources.Keys(store.Load(batchId)!.Entries.Select(e => e.Operation));
 
-        var summary = await host.Result("history.revert", new { batchId, lastEntry = ConfirmedLastEntry(host, batchId), tweakIds = new[] { "power.plan" } });
+        var summary = await host.Result("history.revert", new { batchId, lastEntry = ConfirmedLastEntry(host, batchId), tweakIds = new[] { "apps.maps" } });
 
         Assert.NotNull(leased);
         Assert.Equal(expected.Order(StringComparer.Ordinal), leased.Order(StringComparer.Ordinal));
         var dependent = Assert.Single(summary.GetProperty("succeededDependents").EnumerateArray());
-        Assert.Equal(("power.plan-always", Catalog.Find("power.plan-always")!.Title),
+        Assert.Equal(("services.maps-broker", Catalog.Find("services.maps-broker")!.Title),
             (dependent.GetProperty("id").GetString(), dependent.GetProperty("title").GetString()));
         Assert.Empty(summary.GetProperty("failedDependents").EnumerateArray());
         Assert.All(store.Load(batchId)!.Entries, e => Assert.False(e.NeedsUndo));
@@ -429,19 +438,19 @@ public class HostTests
     public async Task A_session_held_dependent_is_reported_failed_and_keeps_its_prerequisite_undoable()
     {
         using var host = new TestHost();
-        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "power.plan-always" }, skipRestorePoint = true }))
+        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "services.maps-broker" }, skipRestorePoint = true }))
             .GetProperty("batchId").GetString()!;
         await host.WhenFinished(batchId);
-        TestSessions.Open(host.Data!.Database, "s1", "PowerActiveOp");
+        TestSessions.Open(host.Data!.Database, "s1", SessionKeys("services.maps-broker"));
 
-        var summary = await host.Result("history.revert", new { batchId, lastEntry = ConfirmedLastEntry(host, batchId), tweakIds = new[] { "power.plan" } });
+        var summary = await host.Result("history.revert", new { batchId, lastEntry = ConfirmedLastEntry(host, batchId), tweakIds = new[] { "apps.maps" } });
 
         Assert.Empty(summary.GetProperty("succeededDependents").EnumerateArray());
-        Assert.Equal("power.plan-always", Assert.Single(summary.GetProperty("failedDependents").EnumerateArray()).GetProperty("id").GetString());
+        Assert.Equal("services.maps-broker", Assert.Single(summary.GetProperty("failedDependents").EnumerateArray()).GetProperty("id").GetString());
         Assert.Contains(summary.GetProperty("errors").EnumerateArray(), e => e.GetString()!.Contains("Close the game first", StringComparison.Ordinal));
         Assert.All(new SqliteJournalStore(host.Data.Database).Load(batchId)!.Entries, e => Assert.True(e.NeedsUndo));
         TestSessions.End(host.Data.Database, "s1");
-        var retry = await host.Result("history.revert", new { batchId, lastEntry = ConfirmedLastEntry(host, batchId), tweakIds = new[] { "power.plan" } });
+        var retry = await host.Result("history.revert", new { batchId, lastEntry = ConfirmedLastEntry(host, batchId), tweakIds = new[] { "apps.maps" } });
         Assert.Single(retry.GetProperty("succeededDependents").EnumerateArray());
         Assert.Empty(retry.GetProperty("failedDependents").EnumerateArray());
     }
@@ -550,7 +559,7 @@ public class HostTests
     {
         using var files = new ChangeLogTestFolder();
         using var host = new TestHost(changeLog: files.Writer());
-        var first = ApplyDirect(host, Catalog.Find("power.plan")!);
+        var first = ApplyDirect(host, Catalog.Find("apps.maps")!);
         var second = ApplyDirect(host, FreshModerateTweak(host));
         var confirmed = await ConfirmAll(host);
         AppendDependent(host, first);
@@ -607,7 +616,7 @@ public class HostTests
     public async Task Undo_everything_allows_only_confirmed_batches_now_undone_or_absent_to_shrink(bool absent)
     {
         using var host = new TestHost();
-        var first = ApplyDirect(host, Catalog.Find("power.plan")!);
+        var first = ApplyDirect(host, Catalog.Find("apps.maps")!);
         var second = ApplyDirect(host, FreshModerateTweak(host));
         var confirmed = await ConfirmAll(host);
         var store = new SqliteJournalStore(host.Data!.Database);
@@ -690,7 +699,7 @@ public class HostTests
         var clock = new UndoClock();
         using var files = new ChangeLogTestFolder();
         using var host = new TestHost(time: clock, changeLog: files.Writer());
-        var batchId = ApplyDirect(host, Catalog.Find("power.plan")!);
+        var batchId = ApplyDirect(host, Catalog.Find("apps.maps")!);
         var confirmed = await ConfirmAll(host);
         clock.Acquired = () => throw new OperationCanceledException("Cancelled before undo.");
 
@@ -743,11 +752,11 @@ public class HostTests
     {
         var clock = new UndoClock();
         using var host = new TestHost(time: clock);
-        var batchId = ApplyDirect(host, Catalog.Find("power.plan")!);
+        var batchId = ApplyDirect(host, Catalog.Find("apps.maps")!);
         AppendDependent(host, batchId);
         var store = new SqliteJournalStore(host.Data!.Database);
         // An older version could leave a dependent behind after undoing just the prerequisite.
-        foreach (var entry in store.Load(batchId)!.Entries.Where(e => e.TweakId == "power.plan"))
+        foreach (var entry in store.Load(batchId)!.Entries.Where(e => e.TweakId == "apps.maps"))
         {
             entry.Status = EntryStatus.Reverted;
             store.SaveEntry(batchId, entry);
@@ -756,11 +765,11 @@ public class HostTests
         clock.Acquired = () => leased = new ChangeLease(host.Data.Database).Current()!.Resources;
         var expected = SessionResources.Keys(store.Load(batchId)!.Entries.Where(e => e.NeedsUndo).Select(e => e.Operation));
 
-        var summary = await host.Result("history.revert", new { batchId, lastEntry = ConfirmedLastEntry(host, batchId), tweakIds = new[] { "power.plan" } });
+        var summary = await host.Result("history.revert", new { batchId, lastEntry = ConfirmedLastEntry(host, batchId), tweakIds = new[] { "apps.maps" } });
 
         Assert.NotNull(leased);
         Assert.Equal(expected.Order(StringComparer.Ordinal), leased.Order(StringComparer.Ordinal));
-        Assert.Equal("power.plan-always", Assert.Single(summary.GetProperty("succeededDependents").EnumerateArray()).GetProperty("id").GetString());
+        Assert.Equal("services.maps-broker", Assert.Single(summary.GetProperty("succeededDependents").EnumerateArray()).GetProperty("id").GetString());
         Assert.Empty(summary.GetProperty("failedDependents").EnumerateArray());
         Assert.All(store.Load(batchId)!.Entries, e => Assert.False(e.NeedsUndo));
     }
@@ -1305,7 +1314,7 @@ public class HostTests
         // The answers live in the saved selection, which needs admin to read or save.
         Assert.Empty(setup.GetProperty("choices").EnumerateArray());
         Assert.Equal("needsAdmin", await host.ErrorCode("setup.answer", new { remove = new[] { "apps.paint" }, keep = Array.Empty<string>() }));
-        Assert.Equal("needsAdmin", await host.ErrorCode("tweaks.select", new { id = "power.plan" }));
+        Assert.Equal("needsAdmin", await host.ErrorCode("tweaks.select", new { id = "power.fast-startup-off" }));
         // The default selection leaves nothing out.
         Assert.All((await host.Result("tweaks.list", new { profile = "competitive" })).EnumerateArray(), t => Assert.False(t.GetProperty("leftOut").GetBoolean()));
         Assert.Equal("needsAdmin", await host.ErrorCode("system.restart"));
@@ -1483,22 +1492,22 @@ public class HostTests
         var setup = (await host.Result("setup.apply")).GetProperty("batchId").GetString()!;
         await host.WhenFinished(setup);
 
-        var undo = await host.Result("history.revert", new { batchId = setup, lastEntry = ConfirmedLastEntry(host, setup), tweakIds = new[] { "power.plan" } });
+        var undo = await host.Result("history.revert", new { batchId = setup, lastEntry = ConfirmedLastEntry(host, setup), tweakIds = new[] { "apps.maps" } });
 
-        // The plan always on comes back with the plan, as a tweak that needs an app comes back with the app.
-        Assert.Equal([("power.plan", null), ("power.plan-always", "power.plan")],
+        // The tweak that needs the app is left out with it, and comes back with it.
+        Assert.Equal([("apps.maps", null), ("services.maps-broker", "apps.maps")],
             undo.GetProperty("leftOut").EnumerateArray().Select(t => (t.GetProperty("id").GetString(), t.GetProperty("backWith").GetString())));
-        Assert.Equal(["power.plan", "power.plan-always"], host.SavedSelection!.Exclude.Order(StringComparer.Ordinal));
+        Assert.Equal(["apps.maps", "services.maps-broker"], host.SavedSelection!.Exclude.Order(StringComparer.Ordinal));
 
         var other = FreshModerateTweak(host);
-        var again = (await host.Result("plan.apply", new { tweakIds = new[] { "power.plan", other.Id } })).GetProperty("batchId").GetString()!;
+        var again = (await host.Result("plan.apply", new { tweakIds = new[] { "apps.maps", other.Id } })).GetProperty("batchId").GetString()!;
         await host.WhenFinished(again);
 
         Assert.Empty(host.SavedSelection!.Exclude);
-        Assert.Contains("power.plan-always", SelectionResolver.Resolve(Catalog, host.SavedSelection).Tweaks.Select(t => t.Id));
+        Assert.Contains("services.maps-broker", SelectionResolver.Resolve(Catalog, host.SavedSelection).Tweaks.Select(t => t.Id));
         // The run keeps what came back with it, so undoing the whole run leaves both out again.
         await host.Result("history.revert", new { batchId = again, lastEntry = ConfirmedLastEntry(host, again) });
-        Assert.Equal(["power.plan", "power.plan-always"], host.SavedSelection!.Exclude.Order(StringComparer.Ordinal));
+        Assert.Equal(["apps.maps", "services.maps-broker"], host.SavedSelection!.Exclude.Order(StringComparer.Ordinal));
         Assert.Empty(host.SavedSelection.Include);
     }
 
@@ -1669,7 +1678,7 @@ public class HostTests
         Assert.Equal("busy", await host.ErrorCode("apps.setSelected", new { tweakId = "apps.gamebar", selected = false }));
         Assert.Equal("busy", await host.ErrorCode("checklist.setDone", new { id = "bios.ftpm", done = false }));
         Assert.Equal("busy", await host.ErrorCode("setup.answer", new { remove = new[] { "apps.paint" }, keep = Array.Empty<string>() }));
-        Assert.Equal("busy", await host.ErrorCode("tweaks.select", new { id = "power.plan" }));
+        Assert.Equal("busy", await host.ErrorCode("tweaks.select", new { id = "power.fast-startup-off" }));
         // Ending the session now would cut the run off between journal writes.
         Assert.Equal("busy", await host.ErrorCode("system.restart"));
         Assert.Equal(0, host.Restarts);
@@ -2051,21 +2060,22 @@ public class HostTests
     }
 
     [Fact]
-    public async Task A_change_a_game_session_holds_waits_and_says_which_action_holds_it()
+    public async Task A_change_a_game_session_holds_waits_and_says_to_close_the_game()
     {
         using var host = new TestHost();
-        TestSessions.Open(host.Data!.Database, "s1", "PowerActiveOp");
+        TestSessions.Open(host.Data!.Database, "s1", SessionKeys("services.maps-broker"));
 
-        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "power.plan-always" }, skipRestorePoint = true })).GetProperty("batchId").GetString()!;
+        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "services.maps-broker" }, skipRestorePoint = true })).GetProperty("batchId").GetString()!;
         await host.WhenFinished(batchId);
 
         var steps = host.Events(RpcContract.ApplyProgressEvent).Where(e => e.GetProperty("batchId").GetString() == batchId).ToList();
-        var held = Assert.Single(steps, e => e.GetProperty("tweakId").GetString() == "power.plan-always");
-        Assert.Equal(("skipped", "Close the game first: a game session is using this (Zeroframe power plan)."),
+        var held = Assert.Single(steps, e => e.GetProperty("tweakId").GetString() == "services.maps-broker");
+        // No session action changes this service, so the message names none.
+        Assert.Equal(("skipped", "Close the game first: a game session is using this."),
             (held.GetProperty("status").GetString(), held.GetProperty("message").GetString()));
-        // The plan itself is the user's to make; only switching to it is the session's.
-        Assert.Contains(steps, e => e.GetProperty("tweakId").GetString() == "power.plan" && e.GetProperty("status").GetString() == "done");
-        Assert.Equal(TweakState.NotApplied, State(host, Catalog.Find("power.plan-always")!));
+        // Only what the session holds waits: the app removal it needs goes ahead.
+        Assert.Contains(steps, e => e.GetProperty("tweakId").GetString() == "apps.maps" && e.GetProperty("status").GetString() == "done");
+        Assert.Equal(TweakState.NotApplied, State(host, Catalog.Find("services.maps-broker")!));
     }
 
     [Fact]
@@ -2182,18 +2192,18 @@ public class HostTests
     }
 
     [Fact]
-    public async Task An_undo_a_game_session_holds_waits_and_says_which_action_holds_it()
+    public async Task An_undo_a_game_session_holds_waits_and_says_to_close_the_game()
     {
         using var host = new TestHost();
-        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "power.plan-always" }, skipRestorePoint = true })).GetProperty("batchId").GetString()!;
+        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "services.maps-broker" }, skipRestorePoint = true })).GetProperty("batchId").GetString()!;
         await host.WhenFinished(batchId);
-        TestSessions.Open(host.Data!.Database, "s1", "PowerActiveOp");
+        TestSessions.Open(host.Data!.Database, "s1", SessionKeys("services.maps-broker"));
 
-        var undo = await host.Result("history.revert", new { batchId, lastEntry = ConfirmedLastEntry(host, batchId), tweakIds = new[] { "power.plan-always" } });
+        var undo = await host.Result("history.revert", new { batchId, lastEntry = ConfirmedLastEntry(host, batchId), tweakIds = new[] { "services.maps-broker" } });
 
         var error = Assert.Single(undo.GetProperty("errors").EnumerateArray()).GetString();
-        Assert.EndsWith(": Close the game first: a game session is using this (Zeroframe power plan).", error);
-        Assert.Equal(TweakState.Applied, State(host, Catalog.Find("power.plan-always")!));
+        Assert.EndsWith(": Close the game first: a game session is using this.", error);
+        Assert.Equal(TweakState.Applied, State(host, Catalog.Find("services.maps-broker")!));
     }
 
     [Fact]
@@ -2341,7 +2351,7 @@ public class HostTests
         var blocker = Assert.Single(preview.GetProperty("memoryIntegrityBlockers").EnumerateArray());
         Assert.Equal(("WinRing0x64.sys", "knownHole"), (blocker.GetProperty("file").GetString(), blocker.GetProperty("kind").GetString()));
         Assert.Empty(preview.GetProperty("warnings").EnumerateArray());
-        Assert.Empty((await host.Result("plan.preview", new { tweakIds = new[] { "power.plan" } })).GetProperty("memoryIntegrityBlockers").EnumerateArray());
+        Assert.Empty((await host.Result("plan.preview", new { tweakIds = new[] { "power.fast-startup-off" } })).GetProperty("memoryIntegrityBlockers").EnumerateArray());
 
         // Drivers it can't read are said, not taken for none.
         host.Scan = _ => throw new UnauthorizedAccessException("Access is denied.");
@@ -2358,9 +2368,11 @@ public class HostTests
     [Fact]
     public async Task Setup_names_the_defaults_a_selection_leaves_out_and_where_to_bring_them_back()
     {
-        using var host = new TestHost();
+        // Every default of the catalog that needs another tweak needs an app, so the old power plan pair stands in for one
+        // that Optimize brings back.
+        using var host = new TestHost(catalog: LegacyPowerTweaks.With(Catalog));
         // Saved by an older version, or by zeroframe select --exclude, which leaves the tweaks that need these to setup.
-        new SettingsStore(host.Data!.Database).Set(SettingsStore.SelectionKey, new Selection { Exclude = ["power.plan", "apps.maps"] });
+        new SettingsStore(host.Data!.Database).Set(SettingsStore.SelectionKey, new Selection { Exclude = [LegacyPowerTweaks.PlanId, "apps.maps"] });
 
         var warnings = (await host.Result("setup.preview")).GetProperty("warnings").EnumerateArray().Select(w => w.GetString()!).ToList();
 
@@ -2372,31 +2384,32 @@ public class HostTests
 
         // Doing what they say brings both back.
         await host.Result("apps.setSelected", new { tweakId = "apps.maps", selected = true });
-        await host.WhenFinished((await host.Result("plan.apply", new { tweakIds = new[] { "power.plan" } })).GetProperty("batchId").GetString()!);
+        await host.WhenFinished((await host.Result("plan.apply", new { tweakIds = new[] { LegacyPowerTweaks.PlanId } })).GetProperty("batchId").GetString()!);
         Assert.Empty((await host.Result("setup.preview")).GetProperty("warnings").EnumerateArray());
-        var chosen = SelectionResolver.Resolve(Catalog, host.SavedSelection!).Tweaks.Select(t => t.Id).ToList();
+        var chosen = SelectionResolver.Resolve(host.Catalog, host.SavedSelection!).Tweaks.Select(t => t.Id).ToList();
         Assert.Contains("services.maps-broker", chosen);
-        Assert.Contains("power.plan-always", chosen);
+        Assert.Contains(LegacyPowerTweaks.AlwaysId, chosen);
     }
 
     [Fact]
     public async Task Setup_sends_a_left_out_default_to_Optimize_when_what_it_needs_is_applied()
     {
-        using var host = new TestHost();
+        // No default of the catalog needs a tweak other than an app, so the old power plan pair stands in for one.
+        using var host = new TestHost(catalog: LegacyPowerTweaks.With(Catalog));
         var settings = new SettingsStore(host.Data!.Database);
-        await host.WhenFinished((await host.Result("plan.apply", new { tweakIds = new[] { "power.plan" } })).GetProperty("batchId").GetString()!);
-        settings.Set(SettingsStore.SelectionKey, new Selection { Exclude = ["power.plan"] });
+        await host.WhenFinished((await host.Result("plan.apply", new { tweakIds = new[] { LegacyPowerTweaks.PlanId } })).GetProperty("batchId").GetString()!);
+        settings.Set(SettingsStore.SelectionKey, new Selection { Exclude = [LegacyPowerTweaks.PlanId] });
 
         // Optimize locks Zeroframe power plan, which is applied, and offers to add it to setup instead.
         Assert.Equal(
             "Leaves out Zeroframe plan always on: it needs Zeroframe power plan, which your selection leaves out. To have setup apply both, add Zeroframe power plan to setup from Optimize.",
             Assert.Single((await host.Result("setup.preview")).GetProperty("warnings").EnumerateArray()).GetString());
         var rows = (await host.Result("tweaks.list", new { profile = "competitive" })).EnumerateArray().ToDictionary(t => t.GetProperty("id").GetString()!);
-        Assert.True(rows["power.plan"].GetProperty("leftOut").GetBoolean());
-        Assert.True(rows["power.plan-always"].GetProperty("leftOut").GetBoolean());
+        Assert.True(rows[LegacyPowerTweaks.PlanId].GetProperty("leftOut").GetBoolean());
+        Assert.True(rows[LegacyPowerTweaks.AlwaysId].GetProperty("leftOut").GetBoolean());
         Assert.False(rows["power.fast-startup-off"].GetProperty("leftOut").GetBoolean());
 
-        var change = await host.Result("tweaks.select", new { id = "power.plan" });
+        var change = await host.Result("tweaks.select", new { id = LegacyPowerTweaks.PlanId });
 
         // The default that needs it is back with it, and nothing on the PC changes.
         Assert.Equal(["Zeroframe plan always on"], change.GetProperty("alsoBack").EnumerateArray().Select(t => t.GetString()));
@@ -2409,16 +2422,17 @@ public class HostTests
     [Fact]
     public async Task Adding_a_left_out_tweak_to_setup_brings_what_it_needs()
     {
-        using var host = new TestHost();
-        new SettingsStore(host.Data!.Database).Set(SettingsStore.SelectionKey, new Selection { Exclude = ["power.plan", "power.plan-always"] });
+        // No default of the catalog needs a tweak other than an app, so the old power plan pair stands in for one.
+        using var host = new TestHost(catalog: LegacyPowerTweaks.With(Catalog));
+        new SettingsStore(host.Data!.Database).Set(SettingsStore.SelectionKey, new Selection { Exclude = [LegacyPowerTweaks.PlanId, LegacyPowerTweaks.AlwaysId] });
 
-        var change = await host.Result("tweaks.select", new { id = "power.plan-always" });
+        var change = await host.Result("tweaks.select", new { id = LegacyPowerTweaks.AlwaysId });
 
         Assert.Equal(["Zeroframe power plan"], change.GetProperty("alsoBack").EnumerateArray().Select(t => t.GetString()));
         Assert.Empty(host.SavedSelection!.Exclude);
-        var chosen = SelectionResolver.Resolve(Catalog, host.SavedSelection).Tweaks.Select(t => t.Id).ToList();
-        Assert.Contains("power.plan", chosen);
-        Assert.Contains("power.plan-always", chosen);
+        var chosen = SelectionResolver.Resolve(host.Catalog, host.SavedSelection).Tweaks.Select(t => t.Id).ToList();
+        Assert.Contains(LegacyPowerTweaks.PlanId, chosen);
+        Assert.Contains(LegacyPowerTweaks.AlwaysId, chosen);
 
         // A tweak setup applies already is left as it is, and apps are picked on the Apps screen.
         var saved = host.SavedSelection;
@@ -2745,17 +2759,17 @@ public class HostTests
         var setup = (await host.Result("setup.apply")).GetProperty("batchId").GetString()!;
         await host.WhenFinished(setup);
         // One at a time, so neither undo leaves the other out.
-        await host.Result("history.revert", new { batchId = setup, lastEntry = ConfirmedLastEntry(host, setup), tweakIds = new[] { "power.plan-always" } });
-        var undo = await host.Result("history.revert", new { batchId = setup, lastEntry = ConfirmedLastEntry(host, setup), tweakIds = new[] { "power.plan", "power.fast-startup-off" } });
+        await host.Result("history.revert", new { batchId = setup, lastEntry = ConfirmedLastEntry(host, setup), tweakIds = new[] { "services.maps-broker" } });
+        var undo = await host.Result("history.revert", new { batchId = setup, lastEntry = ConfirmedLastEntry(host, setup), tweakIds = new[] { "apps.maps", "power.fast-startup-off" } });
         Assert.All(undo.GetProperty("leftOut").EnumerateArray(), t => Assert.Equal(JsonValueKind.Null, t.GetProperty("backWith").ValueKind));
 
-        var again = (await host.Result("plan.apply", new { tweakIds = new[] { "power.plan", "power.fast-startup-off" } })).GetProperty("batchId").GetString()!;
+        var again = (await host.Result("plan.apply", new { tweakIds = new[] { "apps.maps", "power.fast-startup-off" } })).GetProperty("batchId").GetString()!;
         await host.WhenFinished(again);
 
-        Assert.Equal(["power.hibernation-off", "power.plan-always"], host.SavedSelection!.Exclude.Order(StringComparer.Ordinal));
+        Assert.Equal(["power.hibernation-off", "services.maps-broker"], host.SavedSelection!.Exclude.Order(StringComparer.Ordinal));
         var chosen = SelectionResolver.Resolve(Catalog, host.SavedSelection).Tweaks.Select(t => t.Id).ToList();
-        Assert.Contains("power.plan", chosen);
-        Assert.DoesNotContain("power.plan-always", chosen);
+        Assert.Contains("apps.maps", chosen);
+        Assert.DoesNotContain("services.maps-broker", chosen);
         Assert.DoesNotContain("power.hibernation-off", chosen);
     }
 
@@ -2765,21 +2779,21 @@ public class HostTests
         using var host = new TestHost();
         var setup = (await host.Result("setup.apply")).GetProperty("batchId").GetString()!;
         await host.WhenFinished(setup);
-        // Undoing the plan leaves out the tweak that needs it, until the plan is applied again.
-        var plan = await host.Result("history.revert", new { batchId = setup, lastEntry = ConfirmedLastEntry(host, setup), tweakIds = new[] { "power.plan" } });
-        Assert.Contains(plan.GetProperty("leftOut").EnumerateArray(),
-            t => t.GetProperty("id").GetString() == "power.plan-always" && t.GetProperty("backWith").GetString() == "power.plan");
-        // Undone by name too, it stays out whatever brings the plan back. It was out already, so it needs no notice.
-        var always = await host.Result("history.revert", new { batchId = setup, lastEntry = ConfirmedLastEntry(host, setup), tweakIds = new[] { "power.plan-always" } });
-        Assert.Empty(always.GetProperty("leftOut").EnumerateArray());
+        // Undoing the app's removal leaves out the tweak that needs it, until the app is removed again.
+        var app = await host.Result("history.revert", new { batchId = setup, lastEntry = ConfirmedLastEntry(host, setup), tweakIds = new[] { "apps.maps" } });
+        Assert.Contains(app.GetProperty("leftOut").EnumerateArray(),
+            t => t.GetProperty("id").GetString() == "services.maps-broker" && t.GetProperty("backWith").GetString() == "apps.maps");
+        // Undone by name too, it stays out whatever brings the app back. It was out already, so it needs no notice.
+        var service = await host.Result("history.revert", new { batchId = setup, lastEntry = ConfirmedLastEntry(host, setup), tweakIds = new[] { "services.maps-broker" } });
+        Assert.Empty(service.GetProperty("leftOut").EnumerateArray());
 
-        var again = (await host.Result("plan.apply", new { tweakIds = new[] { "power.plan" } })).GetProperty("batchId").GetString()!;
+        var again = (await host.Result("plan.apply", new { tweakIds = new[] { "apps.maps" } })).GetProperty("batchId").GetString()!;
         await host.WhenFinished(again);
 
-        Assert.Equal(["power.plan-always"], host.SavedSelection!.Exclude);
+        Assert.Equal(["services.maps-broker"], host.SavedSelection!.Exclude);
         var chosen = SelectionResolver.Resolve(Catalog, host.SavedSelection).Tweaks.Select(t => t.Id).ToList();
-        Assert.Contains("power.plan", chosen);
-        Assert.DoesNotContain("power.plan-always", chosen);
+        Assert.Contains("apps.maps", chosen);
+        Assert.DoesNotContain("services.maps-broker", chosen);
     }
 
     [Fact]

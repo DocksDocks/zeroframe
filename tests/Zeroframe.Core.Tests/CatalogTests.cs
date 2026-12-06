@@ -195,7 +195,7 @@ public class CatalogTests
     public void A_power_setting_names_the_subgroup_powercfg_lists_it_in()
     {
         // Windows reads a setting under another subgroup as missing (error 2), so a typo would read as not applicable.
-        var plan = Catalog.Find("power.plan")!;
+        var plan = LegacyPowerTweaks.Plan;
         var epp = plan.Operations.OfType<PowerSettingOp>().Single(o => o.Setting == PowerSettings.EnergyPreference);
         var usb = plan.Operations.OfType<PowerSettingOp>().Single(o => o.Label == "USB selective suspend");
         Tweak With(PowerSettingOp op) => plan with { Operations = [.. plan.Operations, op] };
@@ -210,7 +210,7 @@ public class CatalogTests
     public void A_power_setting_sets_ac_dc_or_both()
     {
         // A side left out isn't written, so an operation with neither would change nothing and always read as applied.
-        var plan = Catalog.Find("power.plan")!;
+        var plan = LegacyPowerTweaks.Plan;
         var epp = plan.Operations.OfType<PowerSettingOp>().Single(o => o.Setting == PowerSettings.EnergyPreference);
         Tweak With(PowerSettingOp op) => plan with { Operations = [.. plan.Operations.Select(o => o == epp ? op : o)] };
 

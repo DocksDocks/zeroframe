@@ -74,8 +74,7 @@ public sealed record UpdatePauseTest(DateTimeOffset At, int CurrentBuild, int Ub
 /// <summary>What decides whether an action is available, read when a session starts and when the user changes a switch.</summary>
 /// <param name="Test">The update pause test's last outcome on this PC; null when never run.</param>
 /// <param name="CurrentBuild">Windows' CurrentBuild now.</param>
-/// <param name="InEffect">The ids of the catalog tweaks in effect.</param>
-public sealed record SessionContext(UpdatePauseTest? Test, int CurrentBuild, IReadOnlySet<string> InEffect);
+public sealed record SessionContext(UpdatePauseTest? Test, int CurrentBuild);
 
 /// <param name="Enabled">The user's switch, or its default.</param>
 /// <param name="Available">It can run on this PC now; when not, <paramref name="Note"/> says why.</param>
@@ -89,7 +88,6 @@ public sealed record ActionState(string Id, bool Enabled, bool Available, string
 /// <summary>What a game's session does on this PC now.</summary>
 public static class SessionPlan
 {
-    public const string AlwaysOn = "Always on";
     public const string NoMonitor = "No second monitor";
     public const string TryFirst = "Try it in one session first";
     public const string TestFirst = "Test it on this PC first";
@@ -120,8 +118,6 @@ public static class SessionPlan
     /// <summary>Why the action can't run on this PC now; null when it can.</summary>
     internal static string? Unavailable(SessionActionDefinition action, SessionSettings settings, SessionContext context) => action.Id switch
     {
-        // The plan is on all the time already (the user's choice): the session has nothing to switch, nor to switch back.
-        SessionCatalog.PowerPlan when context.InEffect.Contains(SessionCatalog.PlanAlwaysTweak) => AlwaysOn,
         SessionCatalog.Monitor when settings.Monitor is null => NoMonitor,
         SessionCatalog.UpdatePause => context.Test switch
         {
