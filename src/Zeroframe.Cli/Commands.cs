@@ -795,7 +795,10 @@ internal static class Commands
             lines.Add("");
             lines.Add($"Game: {game.Game.Name} ({game.Game.Program})");
             AddGameProfile(lines, game);
-            lines.Add("  Settings that matter in a competitive game:");
+            // A value that the chain of a candidate profile gives is the game's only when the driver applies that profile.
+            lines.Add(game.Profile is { Candidate: true }
+                ? "  Settings that matter in a competitive game, if the driver applies the candidate profile:"
+                : "  Settings that matter in a competitive game:");
             foreach (var key in game.KeySettings)
             {
                 lines.Add($"    {key.Setting}: {EffectiveText(key.Effective, game)}");

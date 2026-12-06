@@ -280,6 +280,21 @@ public sealed class CliChangeTests : IDisposable
         Assert.False(File.Exists(file));
     }
 
+    [Fact]
+    public void The_Nvidia_report_marks_the_values_of_a_candidate_profile()
+    {
+        // The only program entry of VALORANT has a condition, so the database does not establish its profile.
+        _platform.Nvidia.Profiles.Single(p => p.Apps.Contains(ValorantExe)).Qualified = true;
+
+        var lines = Lines(Run("nvidia").Out);
+
+        // A value from the global profile is the game's only when the driver applies the candidate profile.
+        var heading = lines.IndexOf("  Settings that matter in a competitive game, if the driver applies the candidate profile:");
+        Assert.True(heading > lines.IndexOf("Game: VALORANT (VALORANT-Win64-Shipping.exe)"), "No mark on the settings of VALORANT.");
+        Assert.Equal("    Vertical Sync: On (a user value in the global profile \"Base Profile\")", lines[heading + 1]);
+        Assert.Equal(2, lines.Count(l => l == "  Settings that matter in a competitive game:"));
+    }
+
     /// <summary>VALORANT's profile on the fresh install, which only the game uses, with Shader Cache Off.</summary>
     private FakeNvidia.FakeProfile ValorantCacheOff()
     {
