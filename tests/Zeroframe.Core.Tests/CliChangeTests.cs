@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
 using Zeroframe.Cli;
@@ -15,15 +16,15 @@ using Zeroframe.Core.Tests.Fakes;
 namespace Zeroframe.Core.Tests;
 
 /// <summary>
-/// A theory that makes a hard link in the temporary folder (<see cref="TempFolder"/>), so it runs only where the drive of that
-/// folder has hard links (NTFS or ReFS), and is skipped elsewhere, such as on exFAT.
+/// A theory that makes a hard link or sets an access control list in the temporary folder (<see cref="TempFolder"/>), so it
+/// runs only where the drive of that folder has them (NTFS or ReFS), and is skipped elsewhere, such as on exFAT.
 /// </summary>
 internal sealed class NtfsOrRefsTheoryAttribute : TheoryAttribute
 {
     public NtfsOrRefsTheoryAttribute()
     {
         if (new DriveInfo(Path.GetTempPath()).DriveFormat is not ("NTFS" or "ReFS"))
-            Skip = "Makes a hard link: runs only where the temporary folder is on NTFS or ReFS.";
+            Skip = "Needs hard links or access control lists: runs only where the temporary folder is on NTFS or ReFS.";
     }
 }
 
@@ -304,8 +305,8 @@ public sealed class CliChangeTests : IDisposable
     }
 
     /// <summary>
-    /// A command that replaces a file moves a new file onto the path: another name of the old file keeps the old data, as the
-    /// file that a symbolic link points to does.
+    /// A command that replaces a file puts a new file at the path: another name of the old file keeps the old data, as the file
+    /// that a symbolic link points to does.
     /// </summary>
     [NtfsOrRefsTheory]
     [InlineData("nvidia")]
@@ -317,20 +318,47 @@ public sealed class CliChangeTests : IDisposable
         var file = _folder.Track("saved.txt");
         if (!CreateHardLink(file, other, 0))
             throw new Win32Exception(Marshal.GetLastWin32Error());
-        string[] args = verb switch
-        {
-            "nvidia" => ["nvidia", "--nip", file, "--yes"],
-            "export-profile" => ["export-profile", file, "--yes"],
-            _ => ["checklist", "--html", file],
-        };
 
-        var (code, _, _) = Run(args);
+        var (code, _, _) = Run(Replacing(verb, file));
 
         Assert.Equal(0, code);
         Assert.Equal("kept", File.ReadAllText(other));
         Assert.NotEqual("kept", File.ReadAllText(file));
         Assert.Equal(new[] { file, other }.Order(), Directory.GetFiles(_folder.Root).Order());
     }
+
+    /// <summary>
+    /// A command that replaces a file keeps the access control list of the old file, such as one that lets only its owner in:
+    /// the new file does not get the list that the folder gives a new file.
+    /// </summary>
+    [NtfsOrRefsTheory]
+    [InlineData("nvidia")]
+    [InlineData("export-profile")]
+    [InlineData("checklist")]
+    public void A_replaced_file_keeps_the_access_control_list_of_the_old_file(string verb)
+    {
+        var file = _folder.Write("saved.txt", "kept");
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.FullControl, AccessControlType.Allow));
+        new FileInfo(file).SetAccessControl(security);
+        var before = new FileInfo(file).GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+
+        var (code, _, _) = Run(Replacing(verb, file));
+
+        Assert.Equal(0, code);
+        Assert.NotEqual("kept", File.ReadAllText(file));
+        Assert.Equal(before, new FileInfo(file).GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+        Assert.Equal(new[] { file }, Directory.GetFiles(_folder.Root));
+    }
+
+    /// <summary>The arguments of a run of <paramref name="verb"/> that may replace <paramref name="file"/>.</summary>
+    private static string[] Replacing(string verb, string file) => verb switch
+    {
+        "nvidia" => ["nvidia", "--nip", file, "--yes"],
+        "export-profile" => ["export-profile", file, "--yes"],
+        _ => ["checklist", "--html", file],
+    };
 
     [Fact]
     public void The_Nvidia_report_refuses_a_file_without_nip()

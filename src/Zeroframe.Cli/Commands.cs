@@ -1489,8 +1489,9 @@ internal static class Commands
 
     /// <summary>
     /// Saves <paramref name="content"/> as <paramref name="path"/>. It writes a new file with a random name in the same folder,
-    /// then moves that file onto the path: a write that fails leaves an existing file as it was, and the move replaces a link
-    /// at the path, not the file that the link points to. When the write or the move fails, it deletes the new file.
+    /// then puts that file at the path, so a write that fails leaves an existing file as it was. A file at the path is replaced
+    /// with File.Replace, which gives the new file the old file's access control list and attributes; a link at the path is
+    /// replaced as a name, not the file that it points to. When the write or the replacement fails, it deletes the new file.
     /// </summary>
     /// <param name="overwrite">
     /// The command may replace an existing file. Without it, a file that came after the check of <see cref="NewFile"/> stays,
@@ -1505,7 +1506,14 @@ internal static class Commands
         {
             using (file)
                 file.Write(content);
-            File.Move(temporary, path, overwrite);
+            var existing = new FileInfo(path);
+            if (!overwrite || !existing.Exists)
+                File.Move(temporary, path, overwrite: false);
+            else if (existing.LinkTarget is null)
+                // When the new file cannot get the old file's list or attributes, the save fails.
+                File.Replace(temporary, path, destinationBackupFileName: null);
+            else
+                File.Move(temporary, path, overwrite: true);
         }
         catch (IOException) when (!overwrite && File.Exists(path))
         {

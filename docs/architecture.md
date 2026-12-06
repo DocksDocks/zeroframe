@@ -170,8 +170,8 @@ apply completion releases an external apply's lock, never an undo completion.
 - Some tests read this PC (devices, displays, NVIDIA profiles, sessions) without changing anything. CI's runners are
   elevated and local runs aren't: a test that depends on file owners or admin rights sets them up itself. A test that
   reads the NVIDIA driver (`[NvidiaGpuFact]`) is skipped on a PC without an NVIDIA GPU, so a run can tell that it did
-  not run. A test that makes a hard link in the temporary folder (`[NtfsOrRefsTheory]`) is skipped where that folder is
-  not on NTFS or ReFS.
+  not run. A test that makes a hard link or sets an access control list in the temporary folder (`[NtfsOrRefsTheory]`)
+  is skipped where that folder is not on NTFS or ReFS.
 - Tests that change Windows itself, on throwaway objects (`[MachineFact]`, `WindowsPowerTests` say), run only in CI: they
   are skipped unless `GITHUB_ACTIONS` is `true` and `ZEROFRAME_MACHINE_TESTS` is `1`, which `ci.yml` sets.
 
