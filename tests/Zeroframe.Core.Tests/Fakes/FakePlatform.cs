@@ -1070,10 +1070,13 @@ internal sealed class FakeNvidia : INvidiaProfiles
             .. Programs,
         ];
 
+        /// <summary>How many settings the driver counts for the profile (<see cref="NvidiaProfile.Settings"/>), without their values.</summary>
+        public int SettingCount() => SettingIds().Count();
+
         /// <summary>The settings as the driver lists them, in ID order.</summary>
         public IReadOnlyList<NvidiaStoredSetting> Stored() =>
         [
-            .. Shipped.Keys.Concat(User.Keys).Concat(ShippedTyped.Keys).Concat(UserTyped.Keys).Distinct().Order().Select(id =>
+            .. SettingIds().Order().Select(id =>
             {
                 var user = Value(User, UserTyped, id);
                 var shipped = Value(Shipped, ShippedTyped, id);
@@ -1081,6 +1084,9 @@ internal sealed class FakeNvidia : INvidiaProfiles
                     UserValue: user is not null, shipped);
             }),
         ];
+
+        /// <summary>The ID of each setting that the profile stores, NVIDIA's or the user's, once.</summary>
+        private IEnumerable<uint> SettingIds() => Shipped.Keys.Concat(User.Keys).Concat(ShippedTyped.Keys).Concat(UserTyped.Keys).Distinct();
 
         // UpdateApp writes and removes DWORD values in User, so a DWORD value goes in Shipped or User, and the typed
         // dictionaries hold the other types.
@@ -1196,7 +1202,7 @@ internal sealed class FakeNvidia : INvidiaProfiles
             || Profiles.Count(x => x.Name.Equals(p.Name, StringComparison.OrdinalIgnoreCase)) != 1)
             throw NvidiaAppSafety.Refuse(app, "the executable binding is not an unqualified, dedicated program");
 
-        var profile = new NvidiaProfile(p.Name, p.Predefined, p.Stored().Count, listed.Count);
+        var profile = new NvidiaProfile(p.Name, p.Predefined, p.SettingCount(), listed.Count);
         var bindings = listed.Select(entry => new NvidiaAppSafety.Binding(entry.Name,
             entry.Simple && entry.Name.Equals(Path.GetFileName(entry.Name), StringComparison.Ordinal), entry.Predefined)).ToArray();
         var others = Profiles.Where(x => x != p).SelectMany(x => x.Listed())
