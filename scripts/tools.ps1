@@ -1,4 +1,4 @@
-# Shared by gates.ps1, land.ps1 and the verify skill's scripts (.agents/skills/verify/scripts, through JobLauncher.ps1):
+# Shared by gates.ps1, land.ps1, publish.ps1 and the verify skill's scripts (.agents/skills/verify/scripts, through JobLauncher.ps1):
 # finds dotnet and bun, and runs a native command as one named step.
 
 function Find-Dotnet {
@@ -11,7 +11,19 @@ function Find-Dotnet {
 function Find-Bun {
     $path = Get-Command bun -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path
     if (-not $path) { $path = Join-Path $env:USERPROFILE '.bun\bin\bun.exe' }
-    if (-not (Test-Path $path)) { throw 'Install Bun 1.4.4 (the version in ui/.bun-version): https://bun.com/docs/installation' }
+    if (-not (Test-Path $path)) {
+        $version = $null
+        if ($PSScriptRoot) {
+            $versionFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'ui\.bun-version'
+            if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
+                $version = ([IO.File]::ReadAllText($versionFile)).Trim()
+            }
+        }
+        if ($version) {
+            throw "Install Bun $version (the version in ui/.bun-version): https://bun.com/docs/installation"
+        }
+        throw 'Install Bun (the version in ui/.bun-version): https://bun.com/docs/installation'
+    }
     $path
 }
 

@@ -43,7 +43,7 @@ jobs:
           bash --version
           bash scripts/agent-first-check.sh
 
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.x"
 
@@ -78,8 +78,8 @@ jobs:
         shell: powershell
         run: ./scripts/test-undo-check.ps1
 
-      # Keep publish independent of the local gates, including its own UI build and output safety checks.
-      # CI already installed ui/node_modules, so publish skips its package install.
+      # Publish still runs its own output safety checks and runtime verification.
+      # CI already built ui/dist in UI checks above, so publish reuses it via -SkipUiBuild.
       - name: Self-contained publish
         shell: pwsh
         run: |
@@ -89,7 +89,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "Publish safety tests failed (exit code $LASTEXITCODE)."
             }
-            powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -Output (Join-Path $env:RUNNER_TEMP 'Zeroframe') -VerifyBundledRuntime
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -Output (Join-Path $env:RUNNER_TEMP 'Zeroframe') -VerifyBundledRuntime -SkipUiBuild
             if ($LASTEXITCODE -ne 0) {
               throw "Self-contained publish failed (exit code $LASTEXITCODE)."
             }
@@ -285,14 +285,3 @@ jobs:
               Remove-HostedGuiTrace -Scratch $scratch
             }
           }
-
-      # The disposable runner's verified Release payload only, never PR output or test logs.
-      - name: Upload private Windows smoke package
-        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.private == true }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: zeroframe-win-x64-${{ github.sha }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/Zeroframe/
-          if-no-files-found: error
-          include-hidden-files: false
-          retention-days: 1

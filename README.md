@@ -188,7 +188,7 @@ the SQLite journal and History, not these diagnostics, are the authoritative und
 
 - Windows 11 x64
 - [.NET 10 SDK](https://dotnet.microsoft.com/download). `global.json` selects the latest installed stable 10.0 SDK, not .NET 11 or a preview.
-- [Bun](https://bun.com/docs/installation) 1.4.4 (the version in `ui/.bun-version`), for the UI: it installs the
+- [Bun](https://bun.com/docs/installation) 1.5.0 (the version in `ui/.bun-version`), for the UI: it installs the
   packages, runs the checks and the build, and serves the dev server
 - The WebView2 Runtime, for the window (it comes with Windows 11)
 
@@ -251,7 +251,7 @@ The scripts in `ui/package.json` run Vite, oxlint and Vitest on Bun, not Node (`
 The app, tooling and test TypeScript projects share the strict flags in `ui/tsconfig.base.json`, including
 `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` and `noImplicitOverride`, with library types checked too.
 
-`src/Zeroframe.Host/TypeScriptContract.cs` generates Effect 4.1.0 schemas in `ui/src/bridge/contract.ts` from the C#
+`src/Zeroframe.Host/TypeScriptContract.cs` generates Effect 4.2.1 schemas in `ui/src/bridge/contract.ts` from the C#
 contract. TypeScript types derive from those schemas (`typeof X.Type`), including the RPC and event maps; there is no
 separate type emitter. The WebView bridge imports runtime schemas; other production consumers import only types.
 
@@ -363,10 +363,10 @@ Before the gates, CI checks the repository out with real symlinks (`core.symlink
 `.agents/skills`, the verify skill and the pull-request template. A `FAIL` or `ERROR` line fails the job. On a checkout
 without symlinks, such as Git for Windows without Developer Mode, the links are plain files and the check fails there.
 
-After the gates, CI runs `scripts\publish.ps1 -Output "$env:RUNNER_TEMP\Zeroframe" -VerifyBundledRuntime` in Windows
+After the gates, CI runs `scripts\publish.ps1 -Output "$env:RUNNER_TEMP\Zeroframe" -VerifyBundledRuntime -SkipUiBuild` in Windows
 PowerShell. A publish failure fails the job, including missing exes, `WebView2Loader.dll` or `ui\index.html`, loose
-`Zeroframe*.dll` files, or a failed read-only `zeroframe.exe status`. The script keeps its own UI build; packages are
-already installed by the gates. It also verifies that the published CLI uses its bundled CoreCLR. Its elapsed time
+`Zeroframe*.dll` files, or a failed read-only `zeroframe.exe status`. With `-SkipUiBuild`, it reuses the `ui\dist`
+folder the UI checks built above. It also verifies that the published CLI uses its bundled CoreCLR. Its elapsed time
 is recorded in the log and job summary. CI never runs `setup` or `apply` through the packaged app or CLI.
 
 CI then attempts the Debug app's `--smoke --dist` only when it detects an installed Evergreen WebView2 Runtime and an
