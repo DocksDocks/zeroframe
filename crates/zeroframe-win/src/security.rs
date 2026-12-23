@@ -2655,7 +2655,11 @@ pub mod driver_folders {
             .expect("hold_chain always opens at least root");
         let resolved = final_path_from_handle(last.as_raw())?;
         let full_clean = full_str.trim_end_matches('\\');
-        if !resolved.to_string_lossy().eq_ignore_ascii_case(full_clean) {
+        let full_long = long_path_name(Path::new(full_clean));
+        if !resolved
+            .to_string_lossy()
+            .eq_ignore_ascii_case(full_long.to_string_lossy().trim_end_matches('\\'))
+        {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
