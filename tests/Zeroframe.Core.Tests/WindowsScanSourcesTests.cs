@@ -232,20 +232,75 @@ public sealed class WindowsScanSourcesInputFilterTests
 public sealed class WindowsScanSourcesServiceTests
 {
     [Fact]
+    public void Services_read_start_types_from_registry_and_skip_unreadable_keys()
+    {
+        var registry = new FakeRegistry();
+        void Seed(string name, RegValue? start, RegValue? delayed = null)
+        {
+            var key = ServiceRegistry.Key(name);
+            registry.CreateKey(RegHive.HKLM, key);
+            if (start is not null)
+                registry.Set(RegHive.HKLM, key, ServiceRegistry.StartValue, start);
+            if (delayed is not null)
+                registry.Set(RegHive.HKLM, key, ServiceRegistry.DelayedValue, delayed);
+        }
+
+        Seed("AutoNoDelay", RegValue.Dword(2));
+        Seed("AutoDelayZero", RegValue.Dword(2), RegValue.Dword(0));
+        Seed("AutoDelayed", RegValue.Dword(2), RegValue.Dword(1));
+        Seed("ManualSvc", RegValue.Dword(3));
+        Seed("DisabledSvc", RegValue.Dword(4));
+        Seed("BootDriver", RegValue.Dword(0));
+        Seed("SystemDriver", RegValue.Dword(1));
+        Seed("MissingStart", start: null);
+        Seed("StringStart", RegValue.String("2"));
+        Seed("LockedSvc", RegValue.Dword(2));
+        registry.Unreadable.Add(ServiceRegistry.Key("LockedSvc"));
+
+        var services = WindowsScanSources.Services(
+        [
+            ("AutoNoDelay", "Automatic without delayed flag"),
+            ("AutoDelayZero", "Automatic with DelayedAutostart 0"),
+            ("AutoDelayed", "Automatic delayed"),
+            ("ManualSvc", "Manual service"),
+            ("DisabledSvc", "Disabled service"),
+            ("BootDriver", "Boot driver"),
+            ("SystemDriver", "System driver"),
+            ("MissingStart", "Missing Start value"),
+            ("StringStart", "Non-DWORD Start value"),
+            ("LockedSvc", "Unreadable registry key"),
+        ], registry);
+
+        Assert.Equal(new[]
+        {
+            new ServiceInfo("AutoNoDelay", "Automatic without delayed flag", ServiceStart.Automatic),
+            new ServiceInfo("AutoDelayZero", "Automatic with DelayedAutostart 0", ServiceStart.Automatic),
+            new ServiceInfo("AutoDelayed", "Automatic delayed", ServiceStart.AutomaticDelayed),
+            new ServiceInfo("ManualSvc", "Manual service", ServiceStart.Manual),
+            new ServiceInfo("DisabledSvc", "Disabled service", ServiceStart.Disabled),
+            new ServiceInfo("BootDriver", "Boot driver", null),
+            new ServiceInfo("SystemDriver", "System driver", null),
+            new ServiceInfo("MissingStart", "Missing Start value", null),
+            new ServiceInfo("StringStart", "Non-DWORD Start value", null),
+            new ServiceInfo("LockedSvc", "Unreadable registry key", null),
+        }, services);
+    }
+
+    [Fact]
     public void Installed_services_carry_their_display_names()
     {
-        // Reads only. Windows always has the Windows Event Log service, which starts automatically, and services with a
-        // delayed automatic start, such as the Security Center (wscsvc).
+        // Reads only: assert machine-independent invariants without assuming any service's start type.
         var services = new WindowsScanSources().Services();
 
+        Assert.NotEmpty(services);
         Assert.All(services, s => Assert.False(string.IsNullOrWhiteSpace(s.Name) || string.IsNullOrWhiteSpace(s.DisplayName), s.Name));
         Assert.Equal(services.Count, services.Select(s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count());
         Assert.DoesNotContain(services, s => s.Name.Equals("ACPI", StringComparison.OrdinalIgnoreCase)); // a driver
-        var eventLog = Assert.Single(services, s => s.Name.Equals("EventLog", StringComparison.OrdinalIgnoreCase));
-        using (var controller = new ServiceController("EventLog"))
+        if (services.FirstOrDefault(s => s.Name.Equals("EventLog", StringComparison.OrdinalIgnoreCase)) is { } eventLog)
+        {
+            using var controller = new ServiceController("EventLog");
             Assert.Equal(controller.DisplayName, eventLog.DisplayName);
-        Assert.Equal(ServiceStart.Automatic, eventLog.Start);
-        Assert.Contains(services, s => s.Start == ServiceStart.AutomaticDelayed);
+        }
     }
 }
 

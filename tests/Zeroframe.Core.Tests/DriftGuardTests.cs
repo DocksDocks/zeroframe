@@ -395,6 +395,47 @@ public sealed class DriftGuardTests : IDisposable
     }
 
     [Fact]
+    public void An_applied_nvidia_replaces_fix_reports_drift_when_swapped_or_reverted()
+    {
+        const string game = "Game-Win64-Shipping.exe";
+        const uint shaderCache = 0x00198FFF;
+        var original = new FakeNvidia.FakeProfile("Game") { Apps = { game }, User = { [shaderCache] = 0 } };
+        _fake.Nvidia.Profiles.Add(original);
+        var op = new NvidiaSettingOp
+        {
+            App = game, Setting = "PS_SHADERDISKCACHE", Value = "ON",
+            Replaces = new NvidiaReplacedValue(_fake.Nvidia.ReadApp(game, shaderCache).Target, "OFF"),
+        };
+        var fix = new Tweak
+        {
+            Id = "scan.nvidia-shader-cache-game", Category = "scan", Title = "Shader Cache back to On", Description = "Sets the NVIDIA default",
+            Evidence = Evidence.Recommended, Tier = Tier.Safe, Profiles = [], EvidenceNote = "A test fix.", UndoNote = "Puts back the old value.",
+            Operations = [op],
+        };
+        var applied = _engine.Apply([fix], new ApplyOptions { CreateRestorePoint = false, UserSid = Sid });
+        Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
+        Assert.Equal(1u, original.User[shaderCache]);
+
+        // Same certified profile still holding On: no drift.
+        Assert.Empty(Service().Findings);
+
+        // Swapped to a different profile that also holds On: reported drift.
+        original.Apps.Clear();
+        var other = new FakeNvidia.FakeProfile("Different profile") { Apps = { game }, User = { [shaderCache] = 1 } };
+        _fake.Nvidia.Profiles.Add(other);
+        var swapped = Assert.Single(Service().Findings);
+        Assert.Equal((DriftAction.Reported, fix.Id), (swapped.Action, swapped.TweakId));
+        Assert.Contains("not the profile that the scan certified", swapped.Detail);
+
+        // Back on the certified profile, but reverted to Off: reported drift.
+        _fake.Nvidia.Profiles.Remove(other);
+        original.Apps.Add(game);
+        original.User[shaderCache] = 0;
+        var reverted = Assert.Single(Service().Findings);
+        Assert.Equal((DriftAction.Reported, fix.Id, "Off", DriftGuard.OnlyShown), (reverted.Action, reverted.TweakId, reverted.Found, reverted.Detail));
+    }
+
+    [Fact]
     public void A_newer_fix_of_one_power_setting_side_leaves_the_older_change_of_the_other_side_kept()
     {
         var plan = LegacyPowerTweaks.Scheme;

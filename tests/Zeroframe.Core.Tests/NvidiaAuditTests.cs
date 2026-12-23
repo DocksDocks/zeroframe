@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Globalization;
+using System.Text;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Checklist;
 using Zeroframe.Core.Engine.Handlers;
@@ -508,18 +510,46 @@ public class NvidiaAuditTests
             // The line and paragraph separators, and a format character that turns the text around.
             ("line\u2028para\u2029", "line\\u2028para\\u2029"),
             ("exe.\u202Etxt", "exe.\\u202Etxt"),
+            // Plane-14 / supplementary Cf surrogate pairs (invisible tag and shorthand format characters).
+            ("tag\U000E0020end", "tag\\U000E0020end"),
+            ("shorthand\U0001BCA0end", "shorthand\\U0001BCA0end"),
+            // Unpaired high and low surrogates become \uXXXX rather than collapsing to U+FFFD.
+            ("high\uD800end", "high\\uD800end"),
+            ("tail\uD800", "tail\\uD800"),
+            ("low\uDC00end", "low\\uDC00end"),
+            ("reversed\uDC00\uD800end", "reversed\\uDC00\\uD800end"),
         ];
 
-        Assert.All(texts, t => Assert.Equal(t.Printable, NvidiaAudit.Printable(t.Text)));
+        Assert.All(texts, t =>
+        {
+            Assert.Equal(t.Printable, NvidiaAudit.Printable(t.Text));
+            Assert.Equal(t.Text == t.Printable, NvidiaAudit.IsPrintable(t.Text));
+            Assert.True(NvidiaAudit.IsPrintable(t.Printable));
+            AssertOneLine(t.Printable);
+        });
+        Assert.True(NvidiaAudit.Escaped(new Rune(0x000E0020)));
+        Assert.True(NvidiaAudit.Escaped(new Rune(0x0001BCA0)));
+        Assert.False(NvidiaAudit.Escaped(new Rune(0x0001F3AE)));
     }
 
     /// <summary>
-    /// The text can be one line of a report: it holds no control character, line or paragraph separator, or format character,
-    /// which could end the line, add one, or send the terminal a command.
+    /// The text can be one line of a report: it holds no control character, line or paragraph separator, format character
+    /// (including supplementary Cf runes), or unpaired surrogate, which could end the line, add one, or send the terminal a
+    /// command.
     /// </summary>
-    internal static void AssertOneLine(string? text) =>
-        Assert.DoesNotContain(text ?? "", c => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
-            or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator);
+    internal static void AssertOneLine(string? text)
+    {
+        var remaining = (text ?? "").AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            var status = Rune.DecodeFromUtf16(remaining, out var rune, out var consumed);
+            Assert.True(status == OperationStatus.Done, $"Unpaired surrogate U+{(int)remaining[0]:X4} in \"{text}\"");
+            Assert.False(Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
+                or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator,
+                $"Unescaped character U+{rune.Value:X4} in \"{text}\"");
+            remaining = remaining[consumed..];
+        }
+    }
 
     /// <summary>VALORANT's profile as driver 610.88 ships it: NVIDIA's profile lists the game and its stub.</summary>
     private static FakeNvidia.FakeProfile AddValorant(FakePlatform fake)
