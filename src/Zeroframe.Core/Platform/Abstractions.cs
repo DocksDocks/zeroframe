@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using Zeroframe.Core.Model;
-using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Core.Platform;
 
@@ -851,7 +850,7 @@ internal static class NvidiaAppSafety
     internal static bool NeedsWrite(string app, NvidiaAppSetting current, NvidiaAppTarget target, uint? expected, uint? value, bool restoring)
     {
         if (current.Target != target)
-            throw Refuse(app, $"the binding no longer matches the recorded profile \"{NvidiaAudit.Printable(target.Profile)}\"");
+            throw Refuse(app, $"the binding no longer matches the recorded profile \"{target.Profile}\"");
         if (restoring && current.UserValue == value)
             return false;
         if (current.UserValue != expected)

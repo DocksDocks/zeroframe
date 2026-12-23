@@ -22,11 +22,13 @@ import userEvent from "@testing-library/user-event"
 import type {
   AppEntry,
   HistoryBatch,
+  PackagePreview,
   PlanItem,
   PlanPreview,
   ScanFinding,
   TweakSummary,
 } from "@/bridge/types"
+import { InstallList } from "@/components/install-list"
 import { LoadingState } from "@/components/page"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { installDomHost } from "./dom-harness"
@@ -96,6 +98,109 @@ describe("LoadingState", () => {
     const spinner = status.querySelector('[data-slot="spinner"]')
     expect(spinner).not.toBeNull()
     expect(spinner?.getAttribute("aria-hidden")).toBe("true")
+  })
+})
+
+describe("InstallList", () => {
+  const basePackage: PackagePreview = {
+    name: "Intel Wi-Fi 6E",
+    publisher: "Intel",
+    source: "Windows Update",
+    current: "22.100.0",
+    target: "23.40.0",
+    expected: "23.40.0",
+    download: "12 MB",
+    licence: "Installing accepts the vendor licence.",
+    restart: false,
+    mayRestart: true,
+    staysOnUndo: true,
+    undoNote: "Undo keeps the newer driver.",
+    disruption: "Wi-Fi drops briefly",
+    closeFirst: ["VALORANT"],
+    recheck: ["Power management"],
+  }
+
+  it("renders a single package with its publisher, shared source, and notices", () => {
+    const { container } = render(<InstallList packages={[basePackage]} />)
+
+    expect(container.textContent).toContain(
+      "Applying installs this driver from Windows Update. Installing accepts the vendor licence."
+    )
+    expect(container.textContent).toContain(
+      "Intel Wi-Fi 6E (Intel) · 22.100.0→23.40.0, expected 23.40.0, 12 MB"
+    )
+    expect(container.textContent).not.toContain("from Windows Update from")
+    expect(container.textContent).toContain(
+      "May need a restart. Wi-Fi drops briefly. Undo keeps the newer driver."
+    )
+    expect(container.textContent).toContain(
+      "Close VALORANT before applying: installing a driver restarts the device."
+    )
+    expect(container.textContent).toContain(
+      "Then checks “Power management” again: a new driver can reset it."
+    )
+  })
+
+  it("renders multiple packages with per-row sources and omits empty publisher parentheses", () => {
+    const packages: readonly PackagePreview[] = [
+      basePackage,
+      {
+        ...basePackage,
+        name: "Realtek PCIe GbE",
+        publisher: "",
+        source: "Microsoft Update Catalog",
+        current: "10.56",
+        target: "10.68",
+        expected: "10.68",
+        download: "4 MB",
+        restart: true,
+        mayRestart: false,
+        disruption: null,
+        closeFirst: ["VALORANT", "Discord"],
+        recheck: ["Power management", "Interrupt moderation"],
+      },
+      {
+        ...basePackage,
+        name: "Chipset INF",
+        publisher: "   ",
+        source: "Windows Update",
+        current: "10.1",
+        target: "10.2",
+        expected: "10.2",
+        download: "2 MB",
+        restart: false,
+        mayRestart: false,
+        disruption: null,
+        closeFirst: [],
+        recheck: [],
+      },
+    ]
+
+    const { container } = render(<InstallList packages={packages} />)
+
+    expect(container.textContent).toContain(
+      "Applying installs these drivers. Installing accepts the vendor licence."
+    )
+    expect(container.textContent).toContain(
+      "Intel Wi-Fi 6E (Intel) · 22.100.0→23.40.0, expected 23.40.0, 12 MB from Windows Update"
+    )
+    expect(container.textContent).toContain(
+      "Realtek PCIe GbE · 10.56→10.68, expected 10.68, 4 MB from Microsoft Update Catalog"
+    )
+    expect(container.textContent).toContain(
+      "Chipset INF · 10.1→10.2, expected 10.2, 2 MB from Windows Update"
+    )
+    expect(container.textContent).not.toContain("()")
+    expect(container.textContent).not.toContain("(   )")
+    expect(container.textContent).toContain(
+      "Needs a restart. Undo keeps the newer driver."
+    )
+    expect(container.textContent).toContain(
+      "Close VALORANT and Discord before applying: installing a driver restarts the device."
+    )
+    expect(container.textContent).toContain(
+      "Then checks “Power management” and “Interrupt moderation” again: a new driver can reset them."
+    )
   })
 })
 

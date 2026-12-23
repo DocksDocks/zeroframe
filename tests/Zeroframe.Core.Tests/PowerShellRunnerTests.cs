@@ -17,24 +17,40 @@ public sealed class PowerShellRunnerTests
     }
 
     [Fact]
+    public void CreateStartInfo_removes_a_seeded_PSModulePath()
+    {
+        var seeded = false;
+
+        var start = PowerShellRunner.CreateStartInfo("Write-Output 'ok'", env =>
+        {
+            seeded = true;
+            env["PSModulePath"] = @"C:\Program Files\PowerShell\7\Modules";
+            env["ZEROFRAME_TEST_ENV"] = "kept";
+        });
+
+        Assert.True(seeded);
+        Assert.False(start.Environment.ContainsKey("PSModulePath"));
+        Assert.Equal("kept", start.Environment["ZEROFRAME_TEST_ENV"]);
+    }
+
+    [Fact]
     public void A_PowerShell_7_module_path_inherited_from_the_parent_is_left_out()
     {
         // As a PowerShell 7 window passes it on: its own copy of a module Windows PowerShell has too, listed first.
         using var folder = new TempFolder();
         folder.Write(@"Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1",
             "@{ ModuleVersion = '7.0.0.0'; GUID = 'a94c8c7e-9810-47c0-b8af-65089c13a35a'; PowerShellVersion = '7.0'; CompatiblePSEditions = @('Core'); CmdletsToExport = @('Get-AuthenticodeSignature') }");
-        var inherited = Environment.GetEnvironmentVariable("PSModulePath");
-        Environment.SetEnvironmentVariable("PSModulePath", $"{folder.Root};{inherited}");
-        try
-        {
-            var acpi = PowerShellRunner.Quote(Path.Combine(Environment.SystemDirectory, @"drivers\acpi.sys"));
+        var acpi = PowerShellRunner.Quote(Path.Combine(Environment.SystemDirectory, @"drivers\acpi.sys"));
 
-            Assert.Equal("Valid", PowerShellRunner.Run($"[Console]::Out.Write((Get-AuthenticodeSignature {acpi}).Status.ToString())"));
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("PSModulePath", inherited);
-        }
+        var status = PowerShellRunner.Run(
+            $"[Console]::Out.Write((Get-AuthenticodeSignature {acpi}).Status.ToString())",
+            seedEnvironment: env =>
+            {
+                var inherited = env.TryGetValue("PSModulePath", out var existing) ? existing : null;
+                env["PSModulePath"] = string.IsNullOrEmpty(inherited) ? folder.Root : $"{folder.Root};{inherited}";
+            });
+
+        Assert.Equal("Valid", status);
     }
 }
 

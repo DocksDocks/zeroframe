@@ -18,18 +18,18 @@ internal static partial class Commands
         var batches = new SqliteJournalStore(s.Database).List();
         if (batches.Count == 0)
         {
-            Console.WriteLine("No changes yet.");
+            CliOutput.Out.WriteLine("No changes yet.");
             return 0;
         }
         foreach (var b in batches)
         {
-            Console.WriteLine($"  {b.Id}  {b.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}  {b.Entries,4} changes, {b.Active,4} in effect"
+            CliOutput.Out.WriteLine($"  {b.Id}  {b.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}  {b.Entries,4} changes, {b.Active,4} in effect"
                 + (b.Failed > 0 ? $", {b.Failed} failed" : "")
                 + (b.RestorePoint is null ? "" : "  [restore point]"));
             // What the batch's registry changes replaced, as a .reg file, while the batch is in effect, and after a full undo
             // when it holds what undo couldn't put back exactly; undo never reads it.
             if (s.Backups.Find(b.Id, RegistryBackup.FileName) is { } backup)
-                Console.WriteLine($"      Registry backup: {backup}");
+                CliOutput.Out.WriteLine($"      Registry backup: {backup}");
         }
         return 0;
     }
@@ -73,7 +73,7 @@ internal static partial class Commands
             // A game session's batch or the pause test's, named by hand: they undo themselves.
             if (TweakEngine.RevertRefusal(batch) is { } refusal)
             {
-                Console.Error.WriteLine(refusal);
+                CliOutput.Error.WriteLine(refusal);
                 return 1;
             }
             var lastEntry = LastEntry(batch);
@@ -88,23 +88,23 @@ internal static partial class Commands
             IReadOnlyList<string> dependents = only is null ? [] : TweakEngine.DependentUndoIds(s.Catalog, batch, only);
             targeted.AddRange(UndoTargets(batch, only, dependents));
             foreach (var id in dependents)
-                Console.WriteLine($"  Also undo: {UndoTitle(batch, id, s.Catalog)}");
+                CliOutput.Out.WriteLine($"  Also undo: {UndoTitle(batch, id, s.Catalog)}");
         }
         PrintUnreadable(unreadable);
         if (targeted.Count == 0)
         {
-            Console.WriteLine("Nothing to undo.");
+            CliOutput.Out.WriteLine("Nothing to undo.");
             return unreadable.Count == 0 ? 0 : 3;
         }
         var explorer = targeted.Any(e => ExplorerRestart.ReadAtStart(e.Operation));
         // A security driver the install checked stays: the one before it has the flaw.
         var stays = targeted.Where(DriverUpdateHandler.StaysOnUndo).Select(e => DriverUpdates.Find(((DriverUpdateOp)e.Operation).Driver)!.Name)
             .Distinct(StringComparer.Ordinal);
-        Console.WriteLine($"Undo {targeted.Count} changes?" + string.Concat(stays.Select(name => $" The {name} stays installed."))
+        CliOutput.Out.WriteLine($"Undo {targeted.Count} changes?" + string.Concat(stays.Select(name => $" The {name} stays installed."))
             + (explorer ? " Explorer restarts after." : ""));
         if (!Confirm("Continue?", line))
         {
-            Console.WriteLine("Nothing changed.");
+            CliOutput.Out.WriteLine("Nothing changed.");
             return 0;
         }
 
@@ -139,7 +139,7 @@ internal static partial class Commands
                 return ChangedUndoScope();
             if (TweakEngine.RevertRefusal(batch) is { } refusal)
             {
-                Console.Error.WriteLine(refusal);
+                CliOutput.Error.WriteLine(refusal);
                 return 1;
             }
             batches.Add(batch);
@@ -147,7 +147,7 @@ internal static partial class Commands
         if (!batches.Any(b => UndoTargets(b, only, engine.DependentUndoIds(b, only)).Any()))
         {
             PrintUnreadable(unreadable);
-            Console.WriteLine("Nothing left to undo: it was undone meanwhile.");
+            CliOutput.Out.WriteLine("Nothing left to undo: it was undone meanwhile.");
             return unreadable.Count == 0 ? 0 : 3;
         }
         var revertOptions = new RevertOptions { TweakIds = only, RunId = all ? Guid.NewGuid().ToString("N") : null };
@@ -157,12 +157,52 @@ internal static partial class Commands
         var otherAccounts = new List<string>();
         var succeededDependents = new List<string>();
         var failedDependents = new List<string>();
+        var leftOut = new List<LeftOutTweakInfo>();
+        var leftOutIds = new HashSet<string>(AppPackages.IdComparer);
         var restartExplorer = false;
         var restartWindows = false;
+        var allElsewhere = new HashSet<string>(AppPackages.IdComparer);
+        var targetedInBatches = new List<string>();
+        var targetedInBatchesSet = new HashSet<string>(AppPackages.IdComparer);
+        var combinedEntries = new List<JournalEntry>();
         foreach (var batch in batches)
         {
-            Console.WriteLine($"Batch {batch.Id}");
+            CliOutput.Out.WriteLine($"Batch {batch.Id}");
+            var undoneBefore = RevertSelection.Undone(batch);
             var result = engine.Revert(batch, revertOptions, PrintEngineLine);
+            var elsewhere = RevertSelection.Elsewhere(result);
+            var batchTweaks = RevertSelection.BatchTweaks(batch);
+            if (only is not null)
+            {
+                allElsewhere.UnionWith(elsewhere);
+                var matchedAny = false;
+                foreach (var id in only)
+                {
+                    if (!batchTweaks.Contains(id))
+                        continue;
+                    matchedAny = true;
+                    if (targetedInBatchesSet.Add(id))
+                        targetedInBatches.Add(id);
+                }
+                if (matchedAny)
+                    combinedEntries.AddRange(batch.Entries);
+            }
+            else
+            {
+                if (!all && batchTweaks.Count == 1)
+                {
+                    var toLeaveOut = batchTweaks.Where(id => !elsewhere.Contains(id)).ToList();
+                    if (toLeaveOut.Count > 0)
+                    {
+                        foreach (var item in RevertSelection.LeaveOut(s.Catalog, s.Settings, toLeaveOut, batch))
+                        {
+                            if (leftOutIds.Add(item.Id))
+                                leftOut.Add(item);
+                        }
+                    }
+                }
+                RevertSelection.TakeBack(s.Catalog, store, s.Settings, batch, undoneBefore, elsewhere);
+            }
             restored += result.Restored;
             errors.AddRange(result.Errors.Select(hold.ExplainUndo));
             kept.AddRange(result.Kept);
@@ -172,24 +212,55 @@ internal static partial class Commands
             restartExplorer |= result.RestartExplorer;
             restartWindows |= result.RebootNeeded;
         }
-        Console.WriteLine();
-        Console.WriteLine($"Restored {restored} changes.");
+        if (only is not null && batches.Count > 0)
+        {
+            var toLeaveOut = targetedInBatches.Where(id => !allElsewhere.Contains(id)).ToList();
+            if (toLeaveOut.Count > 0)
+            {
+                var combinedBatch = new JournalBatch
+                {
+                    Id = batches[0].Id,
+                    CreatedAt = batches[0].CreatedAt,
+                    Machine = batches[0].Machine,
+                    User = batches[0].User,
+                    UserSid = batches[0].UserSid,
+                    Kind = batches[0].Kind,
+                    SessionId = batches[0].SessionId,
+                    RestorePoint = batches[0].RestorePoint,
+                    Selection = batches[0].Selection,
+                    Entries = combinedEntries,
+                };
+                foreach (var item in RevertSelection.LeaveOut(s.Catalog, s.Settings, toLeaveOut, combinedBatch))
+                {
+                    if (leftOutIds.Add(item.Id))
+                        leftOut.Add(item);
+                }
+            }
+        }
+        CliOutput.Out.WriteLine();
+        CliOutput.Out.WriteLine($"Restored {restored} changes.");
         foreach (var title in succeededDependents)
-            Console.WriteLine($"  Dependent undo completed: {title}");
+            CliOutput.Out.WriteLine($"  Dependent undo completed: {title}");
         foreach (var title in failedDependents)
-            Console.WriteLine($"  Dependent still needs undo: {title}");
+            CliOutput.Out.WriteLine($"  Dependent still needs undo: {title}");
+        foreach (var item in leftOut)
+        {
+            CliOutput.Out.WriteLine(item.BackWith is { } backWith
+                ? $"  Left out of setup: {item.Title} (comes back with zeroframe select --include {backWith})"
+                : $"  Left out of setup: {item.Title} (re-add with zeroframe select --include {item.Id})");
+        }
         foreach (var k in kept)
-            Console.WriteLine($"  Kept: {k}");
+            CliOutput.Out.WriteLine($"  Kept: {k}");
         // Still in effect, for another account to undo: running this again won't help.
         foreach (var change in otherAccounts)
-            Console.WriteLine($"  Left: {change}");
+            CliOutput.Out.WriteLine($"  Left: {change}");
         foreach (var error in errors)
-            Console.WriteLine($"  Failed: {NvidiaAudit.Printable(error)}");
+            CliOutput.Out.WriteLine($"  Failed: {NvidiaAudit.Printable(error)}");
         PrintUnreadable(unreadable);
         if (errors.Count > 0)
-            Console.WriteLine("Run the same command again to retry the failed ones.");
+            CliOutput.Out.WriteLine("Run the same command again to retry the failed ones.");
         if (restartWindows)
-            Console.WriteLine("Restart Windows to finish.");
+            CliOutput.Out.WriteLine("Restart Windows to finish.");
         RestartExplorer(s, restartExplorer);
         return errors.Count == 0 && otherAccounts.Count == 0 && unreadable.Count == 0 ? 0 : 3;
     }
@@ -201,12 +272,12 @@ internal static partial class Commands
 
     private static string UndoTitle(JournalBatch batch, string id, TweakCatalog catalog) =>
         catalog.Find(id) is { } tweak
-            ? AppPackages.Named(tweak, batch.Entries.Where(e => e.TweakId == id).Select(AppPackages.RemovedName).FirstOrDefault(n => n is not null)).Title
+            ? RevertSelection.Title(catalog, tweak, batch.Entries)
             : batch.Entries.First(e => e.TweakId == id).Description;
 
     private static int ChangedUndoScope()
     {
-        Console.Error.WriteLine("The undo history changed while confirmation waited. Refresh with \"zeroframe history\" and run the command again.");
+        CliOutput.Error.WriteLine("The undo history changed while confirmation waited. Refresh with \"zeroframe history\" and run the command again.");
         return 1;
     }
 }

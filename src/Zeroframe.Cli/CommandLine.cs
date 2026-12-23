@@ -1,7 +1,10 @@
 namespace Zeroframe.Cli;
 
 /// <summary>Bad command-line input; reported with exit code 2.</summary>
-internal sealed class UsageException(string message) : Exception(message);
+internal sealed class UsageException(string message, IReadOnlyList<string>? lines = null) : Exception(message)
+{
+    public IReadOnlyList<string>? Lines { get; } = lines;
+}
 
 /// <summary>The command needs an elevated terminal; reported with exit code 1.</summary>
 internal sealed class NeedsAdminException() : Exception("This command needs admin rights.");

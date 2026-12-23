@@ -192,11 +192,12 @@ public class NvidiaSettingTests
     }
 
     [Fact]
-    public void A_refusal_names_the_recorded_profile_on_one_line()
+    public void A_refusal_keeps_the_raw_recorded_profile_name()
     {
         var fake = new FakePlatform();
-        // The driver gives the name, here with a terminal command (ESC) and a line feed.
-        var original = AddGame(fake, "Game\u001B[2J\nInjected");
+        // Display escaping lives at the CLI/UI boundary (tested in CliChangeTests), not in NvidiaAppSafety's domain exception.
+        const string profileName = "Game\u001B[2J\nInjected";
+        var original = AddGame(fake, profileName);
         IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
         var snapshot = Roundtrip(handler.Capture(MaxPower));
         Apply(handler, MaxPower, snapshot);
@@ -206,8 +207,7 @@ public class NvidiaSettingTests
 
         var refusal = Assert.Throws<NvidiaProfileRefusedException>(() => handler.Restore(MaxPower, snapshot)).Message;
 
-        Assert.Contains("the recorded profile \"Game\\u001B[2J\\u000AInjected\"", refusal);
-        NvidiaAuditTests.AssertOneLine(refusal);
+        Assert.Contains($"the recorded profile \"{profileName}\"", refusal);
     }
 
     [Fact]
@@ -520,6 +520,55 @@ public class NvidiaSettingTests
         Assert.Equal(before, fake.Dump());
     }
 
+    [Fact]
+    public void Replaces_checks_the_certified_profile_even_when_the_target_value_is_in_place()
+    {
+        var fake = new FakePlatform();
+        var original = AddGame(fake);
+        original.User[ShaderCache] = CacheOff;
+        var op = new NvidiaSettingOp
+        {
+            App = Game, Setting = "PS_SHADERDISKCACHE", Value = "ON",
+            Replaces = new NvidiaReplacedValue(fake.Nvidia.ReadApp(Game, ShaderCache).Target, "OFF"),
+        };
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+
+        // On the same certified profile, On is already satisfied; Capture still refuses because the user value is no longer Off.
+        original.User[ShaderCache] = CacheOn;
+        Assert.Equal(OpStatus.Satisfied, handler.Evaluate(op).Status);
+        Assert.Contains("does not hold the user value that the scan saw",
+            Assert.Throws<NvidiaProfileRefusedException>(() => handler.Capture(op)).Message);
+
+        // Swapping to a different profile that also has On is not applicable, and Capture refuses it too.
+        original.Apps.Clear();
+        var other = AddGame(fake, "Different profile");
+        other.User[ShaderCache] = CacheOn;
+        var swapped = handler.Evaluate(op);
+        Assert.Equal(OpStatus.NotApplicable, swapped.Status);
+        Assert.Contains("not the profile that the scan certified", swapped.Note);
+        Assert.Contains("not the profile that the scan certified",
+            Assert.Throws<NvidiaProfileRefusedException>(() => handler.Capture(op)).Message);
+    }
+
+    [Fact]
+    public void Replaces_with_an_unparseable_value_refuses_even_when_profile_has_no_user_value()
+    {
+        var fake = new FakePlatform();
+        var profile = AddGame(fake);
+        // The profile holds no user value (UserValue == null); the global override keeps the setting unsatisfied.
+        fake.Nvidia.Global.User[ShaderCache] = CacheOff;
+        var op = new NvidiaSettingOp
+        {
+            App = Game, Setting = "PS_SHADERDISKCACHE", Value = "ON",
+            Replaces = new NvidiaReplacedValue(fake.Nvidia.ReadApp(Game, ShaderCache).Target, "NOT_A_VALID_VALUE"),
+        };
+        IOperationHandler handler = new NvidiaSettingHandler(fake.Context);
+
+        Assert.Contains("NOT_A_VALID_VALUE", Assert.Throws<InvalidOperationException>(() => handler.Evaluate(op)).Message);
+        Assert.Contains("NOT_A_VALID_VALUE", Assert.Throws<InvalidOperationException>(() => handler.Capture(op)).Message);
+        Assert.Empty(profile.User);
+    }
+
     /// <summary>
     /// The fix of a scan whose journal entry cannot be saved in the writing session: nothing is written, and the run keeps no
     /// entry, so its rollback cannot take a later change of another tool for the fix and undo it.
@@ -810,6 +859,276 @@ public class NvidiaSettingTests
     [InlineData(1, 2, 32u, 32u)] // The driver listed more than the count: whole batches until the end.
     public void Enumeration_calls_ask_for_the_counted_records_and_one_more(int counted, int read, uint batch, uint asked) =>
         Assert.Equal(asked, NvApi.ProfileReader.Batch(counted, read, batch));
+
+    [Theory]
+    [InlineData(4, 4, 2u, 2u)] // exact multiple
+    [InlineData(3, 3, 2u, 2u)] // partial final batch
+    [InlineData(1, 4, 2u, 2u)] // counted < actual
+    [InlineData(6, 2, 2u, 2u)] // counted > actual
+    [InlineData(4, 4, 3u, 1u)] // short batches (0 < count < asked) continue until EndEnumeration
+    public void ProfileReader_programs_paginates_across_batches_and_short_batches(int listed, int total, uint batch, uint maxPerCall)
+    {
+        var all = Enumerable.Range(0, total).Select(i => $"app{i}.exe").ToArray();
+        using var reader = new NvApi.ProfileReader(
+            NvApi.Ansi,
+            enumApplications: (nint _, uint start, ref uint count, Span<NvApi.DrsApplication> buffer) =>
+            {
+                Assert.Equal((int)count, buffer.Length);
+                for (var i = 0; i < buffer.Length; i++)
+                    Assert.Equal(NvApi.DrsApplication.Version4, buffer[i].Version);
+                if (start >= (uint)all.Length)
+                    return NvApi.EndEnumeration;
+                var take = (uint)Math.Min(Math.Min(count, maxPerCall), (uint)all.Length - start);
+                for (uint i = 0; i < take; i++)
+                    buffer[(int)i] = RawApplication(all[start + i]);
+                count = take;
+                return NvApi.Ok;
+            },
+            enumSettings: null,
+            ThrowOnError,
+            programBatch: batch,
+            maxEntries: 10);
+
+        var programs = reader.Programs(profile: 1, listed);
+
+        Assert.Equal(all, programs.Select(p => p.Name));
+    }
+
+    [Theory]
+    [InlineData(4, 4, 2u, 2u)] // exact multiple
+    [InlineData(3, 3, 2u, 2u)] // partial final batch
+    [InlineData(1, 4, 2u, 2u)] // counted < actual
+    [InlineData(6, 2, 2u, 2u)] // counted > actual
+    [InlineData(4, 4, 3u, 1u)] // short batches (0 < count < asked) continue until EndEnumeration
+    public void ProfileReader_settings_paginates_across_batches_and_short_batches(int stored, int total, uint batch, uint maxPerCall)
+    {
+        var all = Enumerable.Range(0, total).Select(i => 0x1000u + (uint)i).ToArray();
+        using var reader = new NvApi.ProfileReader(
+            NvApi.Ansi,
+            enumApplications: null,
+            enumSettings: (nint _, uint start, ref uint count, Span<NvApi.DrsSetting> buffer) =>
+            {
+                Assert.Equal((int)count, buffer.Length);
+                for (var i = 0; i < buffer.Length; i++)
+                {
+                    Assert.Equal(NvApi.DrsSetting.Version1, buffer[i].Version);
+                    Assert.Equal(4096u, buffer[i].PredefinedValue);
+                    Assert.Equal(4096u, buffer[i].CurrentValue);
+                }
+                if (start >= (uint)all.Length)
+                    return NvApi.EndEnumeration;
+                var take = (uint)Math.Min(Math.Min(count, maxPerCall), (uint)all.Length - start);
+                for (uint i = 0; i < take; i++)
+                    buffer[(int)i] = RawSetting(all[start + i], "", 0, BitConverter.GetBytes(i), userValue: true, shipped: null);
+                count = take;
+                return NvApi.Ok;
+            },
+            ThrowOnError,
+            settingBatch: batch,
+            maxEntries: 10);
+
+        var settings = reader.Settings(profile: 1, stored);
+
+        Assert.Equal(all, settings.Select(s => s.Id));
+    }
+
+    [Fact]
+    public void ProfileReader_settings_filters_inherited_locations_while_advancing_start_by_count()
+    {
+        (uint Id, uint Location)[] raw =
+        [
+            (0x1001u, 0u), // current profile
+            (0x1002u, 1u), // global profile (filtered out)
+            (0x1003u, 2u), // base profile (filtered out)
+            (0x1004u, 0u), // current profile
+            (0x1005u, 0u), // current profile
+        ];
+        var starts = new List<uint>();
+        using var reader = new NvApi.ProfileReader(
+            NvApi.Ansi,
+            enumApplications: null,
+            enumSettings: (nint _, uint start, ref uint count, Span<NvApi.DrsSetting> buffer) =>
+            {
+                starts.Add(start);
+                if (start >= (uint)raw.Length)
+                    return NvApi.EndEnumeration;
+                var take = (uint)Math.Min(count, (uint)raw.Length - start);
+                for (uint i = 0; i < take; i++)
+                {
+                    var item = RawSetting(raw[start + i].Id, "", 0, BitConverter.GetBytes(1u), userValue: true, shipped: null);
+                    item.SettingLocation = raw[start + i].Location;
+                    buffer[(int)i] = item;
+                }
+                count = take;
+                return NvApi.Ok;
+            },
+            ThrowOnError,
+            settingBatch: 2,
+            maxEntries: 10);
+
+        var settings = reader.Settings(profile: 1, stored: raw.Length);
+
+        Assert.Equal(new[] { 0u, 2u, 4u, 5u }, starts);
+        Assert.Equal(new[] { 0x1001u, 0x1004u, 0x1005u }, settings.Select(s => s.Id));
+    }
+
+    [Theory]
+    [InlineData(5, false)] // exact cap succeeds after 1-entry EndEnumeration probe
+    [InlineData(6, true)]  // 1 past cap throws overflow on the 1-entry probe
+    public void ProfileReader_enforces_cap_with_a_single_entry_probe(int total, bool overflows)
+    {
+        const uint maxEntries = 5;
+        const uint batch = 3;
+        var appCalls = new List<(uint Start, uint Asked)>();
+        var settingCalls = new List<(uint Start, uint Asked)>();
+        using var reader = new NvApi.ProfileReader(
+            NvApi.Ansi,
+            enumApplications: (nint _, uint start, ref uint count, Span<NvApi.DrsApplication> buffer) =>
+            {
+                appCalls.Add((start, count));
+                if (start >= (uint)total)
+                    return NvApi.EndEnumeration;
+                // First batch returns 3, second returns 2 (reaching exact cap 5), third probes 1 past the cap.
+                var limit = start == 3 ? 2u : count;
+                var take = (uint)Math.Min(limit, (uint)total - start);
+                for (uint i = 0; i < take; i++)
+                    buffer[(int)i] = RawApplication($"app{start + i}.exe");
+                count = take;
+                return NvApi.Ok;
+            },
+            enumSettings: (nint _, uint start, ref uint count, Span<NvApi.DrsSetting> buffer) =>
+            {
+                settingCalls.Add((start, count));
+                if (start >= (uint)total)
+                    return NvApi.EndEnumeration;
+                var limit = start == 3 ? 2u : count;
+                var take = (uint)Math.Min(limit, (uint)total - start);
+                for (uint i = 0; i < take; i++)
+                    buffer[(int)i] = RawSetting(0x2000u + start + i, "", 0, BitConverter.GetBytes(1u), userValue: true, shipped: null);
+                count = take;
+                return NvApi.Ok;
+            },
+            ThrowOnError,
+            programBatch: batch,
+            settingBatch: batch,
+            maxEntries: maxEntries);
+
+        if (overflows)
+        {
+            Assert.Contains("more programs", Assert.Throws<InvalidOperationException>(() => reader.Programs(profile: 1, listed: 10)).Message);
+            Assert.Contains("more settings", Assert.Throws<InvalidOperationException>(() => reader.Settings(profile: 1, stored: 10)).Message);
+        }
+        else
+        {
+            Assert.Equal(5, reader.Programs(profile: 1, listed: 10).Count);
+            Assert.Equal(5, reader.Settings(profile: 1, stored: 10).Count);
+        }
+
+        Assert.Equal(new (uint, uint)[] { (0u, 3u), (3u, 3u), (5u, 1u) }, appCalls);
+        Assert.Equal(new (uint, uint)[] { (0u, 3u), (3u, 3u), (5u, 1u) }, settingCalls);
+    }
+
+    [Fact]
+    public void ProfileReader_rejects_bad_counts_null_delegates_and_non_ok_status()
+    {
+        // Null delegates throw.
+        using (var missing = new NvApi.ProfileReader(NvApi.Ansi, enumApplications: null, enumSettings: null, ThrowOnError))
+        {
+            Assert.Throws<InvalidOperationException>(() => missing.Programs(profile: 1, listed: 1));
+            Assert.Throws<InvalidOperationException>(() => missing.Settings(profile: 1, stored: 1));
+        }
+
+        // count == 0 on Ok throws for Programs, while Settings ends cleanly both at start 0 and after a short batch.
+        var settingsAfterShortCalls = new List<(uint Start, uint Asked)>();
+        using (var zero = new NvApi.ProfileReader(
+            NvApi.Ansi,
+            enumApplications: (nint _, uint _, ref uint count, Span<NvApi.DrsApplication> _) => { count = 0; return NvApi.Ok; },
+            enumSettings: (nint _, uint _, ref uint count, Span<NvApi.DrsSetting> _) => { count = 0; return NvApi.Ok; },
+            ThrowOnError,
+            programBatch: 2,
+            settingBatch: 2))
+        {
+            Assert.Throws<InvalidOperationException>(() => zero.Programs(profile: 1, listed: 1));
+            Assert.Empty(zero.Settings(profile: 1, stored: 1));
+        }
+        using (var shortThenZero = new NvApi.ProfileReader(
+            NvApi.Ansi,
+            enumApplications: null,
+            enumSettings: (nint _, uint start, ref uint count, Span<NvApi.DrsSetting> buffer) =>
+            {
+                settingsAfterShortCalls.Add((start, count));
+                if (start == 0)
+                {
+                    buffer[0] = RawSetting(0x10, "SettingA", 0, [1, 0, 0, 0], userValue: true, shipped: null);
+                    count = 1;
+                    return NvApi.Ok;
+                }
+                count = 0;
+                return NvApi.Ok;
+            },
+            ThrowOnError,
+            settingBatch: 3))
+        {
+            var settings = shortThenZero.Settings(profile: 1, stored: 3);
+            Assert.Single(settings);
+            Assert.Equal(0x10u, settings[0].Id);
+            Assert.Equal(new[] { (0u, 3u), (1u, 3u) }, settingsAfterShortCalls);
+        }
+
+        // count > asked on Ok throws.
+        using (var tooMany = new NvApi.ProfileReader(
+            NvApi.Ansi,
+            enumApplications: (nint _, uint _, ref uint count, Span<NvApi.DrsApplication> _) => { count++; return NvApi.Ok; },
+            enumSettings: (nint _, uint _, ref uint count, Span<NvApi.DrsSetting> _) => { count++; return NvApi.Ok; },
+            ThrowOnError,
+            programBatch: 2,
+            settingBatch: 2))
+        {
+            Assert.Throws<InvalidOperationException>(() => tooMany.Programs(profile: 1, listed: 1));
+            Assert.Throws<InvalidOperationException>(() => tooMany.Settings(profile: 1, stored: 1));
+        }
+
+        // Non-OK status invokes StatusCheck.
+        var checkedCalls = new List<(int Status, string What)>();
+        using (var failing = new NvApi.ProfileReader(
+            NvApi.Ansi,
+            enumApplications: (nint p, uint s, ref uint c, Span<NvApi.DrsApplication> b) => -42,
+            enumSettings: (nint p, uint s, ref uint c, Span<NvApi.DrsSetting> b) => -43,
+            check: (status, what) =>
+            {
+                checkedCalls.Add((status, what));
+                ThrowOnError(status, what);
+            },
+            programBatch: 2,
+            settingBatch: 2))
+        {
+            Assert.Throws<InvalidOperationException>(() => failing.Programs(profile: 1, listed: 1));
+            Assert.Throws<InvalidOperationException>(() => failing.Settings(profile: 1, stored: 1));
+        }
+        Assert.Equal(2, checkedCalls.Count);
+        Assert.Equal(-42, checkedCalls[0].Status);
+        Assert.Equal(-43, checkedCalls[1].Status);
+        Assert.All(checkedCalls, c => Assert.False(string.IsNullOrWhiteSpace(c.What)));
+    }
+
+    private static void ThrowOnError(int status, string what)
+    {
+        if (status != NvApi.Ok)
+            throw new InvalidOperationException($"{what}: status {status}");
+    }
+
+    // NVDRS_APPLICATION_V4 offsets: version 0, isPredefined 4, appName 8.
+    private static NvApi.DrsApplication RawApplication(string appName, bool predefined = false)
+    {
+        var app = new NvApi.DrsApplication
+        {
+            Version = NvApi.DrsApplication.Version4,
+            IsPredefined = predefined ? 1u : 0u,
+        };
+        var bytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref app, 1));
+        Encoding.Unicode.GetBytes(appName).CopyTo(bytes[8..]);
+        return app;
+    }
 
     // NVDRS_SETTING_V1 at the offsets of nvapi.h (#pragma pack(4)): settingName 4, settingId 4100, settingType 4104,
     // isCurrentPredefined 4112, isPredefinedValid 4116, the predefined value 4120 and the current value 8220.

@@ -73,6 +73,527 @@ function Copy-PublishNotices([string]$Repository, [string]$Staging) {
     }
 }
 
+function ConvertFrom-ExactNuGetVersion([string]$Spec) {
+    if (-not $Spec) { throw 'Empty NuGet version specification.' }
+    $trimmed = $Spec.Trim()
+    if ($trimmed -match '^\[([^\],]+),\s*([^\],]+)\]$') {
+        $low = $Matches[1].Trim()
+        $high = $Matches[2].Trim()
+        if (-not $low -or $low -cne $high) {
+            throw "Expected an exact NuGet version range, got '$Spec'."
+        }
+        return $low
+    }
+    if ($trimmed -match '^\[([^\],]+)\]$') {
+        $exact = $Matches[1].Trim()
+        if (-not $exact) { throw "Empty NuGet version specification: '$Spec'." }
+        return $exact
+    }
+    if ($trimmed -notmatch '[\[\]\(\),]') {
+        return $trimmed
+    }
+    throw "Unsupported NuGet version specification: '$Spec'."
+}
+
+function Test-HasShippedNuGetAssetMap($AssetMap, [switch]$CheckRuntimeTargetType, [switch]$RequireCopyToOutput) {
+    if ($null -eq $AssetMap) { return $false }
+    foreach ($prop in $AssetMap.PSObject.Properties) {
+        $name = $prop.Name
+        if (-not $name -or $name -eq '_._' -or $name -like '*/_._') { continue }
+        if ($CheckRuntimeTargetType -and $prop.Value -and $prop.Value.PSObject.Properties['assetType']) {
+            if ($prop.Value.assetType -ieq 'none') { continue }
+        }
+        if ($RequireCopyToOutput) {
+            if (-not $prop.Value -or -not $prop.Value.PSObject.Properties['copyToOutput'] -or
+                -not ($prop.Value.copyToOutput -is [bool] -and $prop.Value.copyToOutput)) {
+                continue
+            }
+        }
+        return $true
+    }
+    return $false
+}
+
+function Resolve-NuGetPackageDirectory([string[]]$PackageFolders, [string]$Id, [string]$Version, [string]$LibraryPath) {
+    $candidates = [Collections.Generic.List[string]]::new()
+    if ($LibraryPath) {
+        $candidates.Add((Get-PublishRelativePath $LibraryPath))
+    }
+    $idLower = $Id.ToLowerInvariant()
+    $verLower = $Version.ToLowerInvariant()
+    $candidates.Add((Get-PublishRelativePath (Join-Path $idLower $verLower)))
+    if ($verLower -cne $Version) {
+        $candidates.Add((Get-PublishRelativePath (Join-Path $idLower $Version)))
+    }
+    if ($idLower -cne $Id) {
+        $candidates.Add((Get-PublishRelativePath (Join-Path $Id $Version)))
+    }
+    foreach ($folder in $PackageFolders) {
+        $folderNorm = [IO.Path]::GetFullPath($folder).TrimEnd('\', '/')
+        foreach ($rel in $candidates) {
+            $full = Join-Path $folder $rel
+            # Check intermediate components inside the package folder before inspecting $full so reparse points fail closed.
+            $parent = [IO.Path]::GetDirectoryName($full)
+            while ($parent -and [IO.Path]::GetFullPath($parent).TrimEnd('\', '/').Length -gt $folderNorm.Length) {
+                $null = Get-PublishItem $parent
+                $parent = [IO.Path]::GetDirectoryName($parent)
+            }
+            $item = Get-PublishItem $full
+            if ($item -and $item.PSIsContainer) {
+                return $item.FullName
+            }
+        }
+    }
+    throw "NuGet package folder not found for $Id $Version in packageFolders: $($PackageFolders -join '; ')."
+}
+
+function Read-NuspecMetadata([string]$PackageDir) {
+    $result = [ordered]@{
+        LicenseType = ''
+        LicenseValue = ''
+        Copyright = ''
+        Authors = ''
+    }
+    $nuspec = Get-ChildItem -LiteralPath $PackageDir -Filter '*.nuspec' -File | Sort-Object Name | Select-Object -First 1
+    if (-not $nuspec) { return $result }
+    $null = Get-PublishItem $nuspec.FullName
+    [xml]$doc = [IO.File]::ReadAllText($nuspec.FullName, [Text.UTF8Encoding]::new($false))
+    $licNode = $doc.SelectSingleNode('/*[local-name()="package"]/*[local-name()="metadata"]/*[local-name()="license"]')
+    if ($licNode) {
+        $result.LicenseType = $licNode.GetAttribute('type')
+        $result.LicenseValue = $licNode.InnerText.Trim()
+    }
+    $copyNode = $doc.SelectSingleNode('/*[local-name()="package"]/*[local-name()="metadata"]/*[local-name()="copyright"]')
+    if ($copyNode) {
+        $result.Copyright = $copyNode.InnerText.Trim()
+    }
+    $authNode = $doc.SelectSingleNode('/*[local-name()="package"]/*[local-name()="metadata"]/*[local-name()="authors"]')
+    if ($authNode) {
+        $result.Authors = $authNode.InnerText.Trim()
+    }
+    return $result
+}
+
+function Copy-StagedNoticeFile([string]$SourcePath, [string]$Staging, [string]$RelativeTarget, [switch]$AllowSymlink) {
+    if ($AllowSymlink) {
+        if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
+            throw "Missing notice source file: $SourcePath."
+        }
+        $sourceInfo = Get-Item -LiteralPath $SourcePath -Force
+        $stream = [IO.File]::OpenRead($sourceInfo.FullName)
+        try { $sourceLength = $stream.Length }
+        finally { $stream.Dispose() }
+    }
+    else {
+        $sourceInfo = Get-PublishItem $SourcePath
+        if (-not $sourceInfo -or $sourceInfo.PSIsContainer) {
+            throw "Missing notice source file: $SourcePath."
+        }
+        $sourceLength = $sourceInfo.Length
+    }
+    if ($sourceLength -eq 0) {
+        throw "Empty notice source file: $SourcePath."
+    }
+    $canonical = Get-PublishRelativePath $RelativeTarget
+    $targetPath = Join-Path $Staging $canonical
+    $created = [Collections.Generic.List[string]]::new()
+    New-PublishDirectories ([IO.Path]::GetDirectoryName($targetPath)) $created
+    if (Get-PublishFile $Staging $canonical) {
+        throw "Duplicate staged notice target: '$canonical'."
+    }
+    [IO.File]::Copy($sourceInfo.FullName, $targetPath, $false)
+    return ($canonical -replace '\\', '/')
+}
+
+function Copy-PublishDependencyNotices {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][string]$Staging,
+        [string[]]$AssetsFiles,
+        [string]$UiNodeModules,
+        [string]$LicenseAssets,
+        [string]$SdkVersion,
+        [string]$GitSha
+    )
+
+    if (-not $AssetsFiles -or $AssetsFiles.Count -eq 0) {
+        $AssetsFiles = @(
+            (Join-Path $Root 'src\Zeroframe.App\obj\project.assets.json'),
+            (Join-Path $Root 'src\Zeroframe.Cli\obj\project.assets.json')
+        )
+    }
+    if (-not $UiNodeModules) {
+        $UiNodeModules = Join-Path $Root 'ui\node_modules'
+    }
+    if (-not $LicenseAssets) {
+        $LicenseAssets = Join-Path $Root 'assets\licenses'
+    }
+
+    $frameworkPackMap = @{
+        'Microsoft.NETCore.App'            = 'Microsoft.NETCore.App.Runtime.win-x64'
+        'Microsoft.WindowsDesktop.App.WPF' = 'Microsoft.WindowsDesktop.App.Runtime.win-x64'
+        'Microsoft.WindowsDesktop.App'     = 'Microsoft.WindowsDesktop.App.Runtime.win-x64'
+    }
+
+    $packageFolders = [Collections.Generic.List[string]]::new()
+    $seenFolders = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $runtimePacks = @{}
+    $nugetPackages = @{}
+
+    foreach ($assetsPath in $AssetsFiles) {
+        if (-not (Test-Path -LiteralPath $assetsPath -PathType Leaf)) {
+            throw "Missing project.assets.json: $assetsPath."
+        }
+        $assets = [IO.File]::ReadAllText($assetsPath, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
+
+        if ($assets.packageFolders) {
+            foreach ($pf in $assets.packageFolders.PSObject.Properties) {
+                if ($pf.Name -and $seenFolders.Add($pf.Name)) {
+                    $packageFolders.Add($pf.Name)
+                }
+            }
+        }
+
+        if ($assets.project -and $assets.project.frameworks) {
+            foreach ($fwProp in $assets.project.frameworks.PSObject.Properties) {
+                $fw = $fwProp.Value
+                $downloadMap = @{}
+                if ($fw.downloadDependencies) {
+                    foreach ($dep in $fw.downloadDependencies) {
+                        if ($dep.name) {
+                            $downloadMap[$dep.name.ToLowerInvariant()] = $dep
+                        }
+                    }
+                }
+                if ($fw.frameworkReferences) {
+                    foreach ($refProp in $fw.frameworkReferences.PSObject.Properties) {
+                        $refName = $refProp.Name
+                        if (-not $frameworkPackMap.ContainsKey($refName)) {
+                            throw "Unmapped frameworkReference '$refName' in $assetsPath."
+                        }
+                        $packName = $frameworkPackMap[$refName]
+                        $packKeyLookup = $packName.ToLowerInvariant()
+                        if (-not $downloadMap.ContainsKey($packKeyLookup)) {
+                            throw "Missing downloadDependency '$packName' for frameworkReference '$refName' in $assetsPath."
+                        }
+                        $depEntry = $downloadMap[$packKeyLookup]
+                        $packVer = ConvertFrom-ExactNuGetVersion $depEntry.version
+                        $packKey = "$packName/$packVer".ToLowerInvariant()
+                        if (-not $runtimePacks.ContainsKey($packKey)) {
+                            $runtimePacks[$packKey] = [ordered]@{
+                                Id = $packName
+                                Version = $packVer
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        $librariesByKey = @{}
+        if ($assets.libraries) {
+            foreach ($libProp in $assets.libraries.PSObject.Properties) {
+                $librariesByKey[$libProp.Name.ToLowerInvariant()] = $libProp.Value
+            }
+        }
+
+        $foundWinX64Target = $false
+        if ($assets.targets) {
+            foreach ($targetProp in $assets.targets.PSObject.Properties) {
+                if ($targetProp.Name -notlike '*/win-x64') { continue }
+                $foundWinX64Target = $true
+                foreach ($pkgProp in $targetProp.Value.PSObject.Properties) {
+                    $pkgKeyRaw = $pkgProp.Name
+                    $pkgTarget = $pkgProp.Value
+                    $pkgKeyLower = $pkgKeyRaw.ToLowerInvariant()
+                    $lib = $librariesByKey[$pkgKeyLower]
+                    if (($lib -and $lib.type -ieq 'project') -or ($pkgTarget.type -ieq 'project')) {
+                        continue
+                    }
+                    $hasPayload = (Test-HasShippedNuGetAssetMap $pkgTarget.runtime) -or
+                        (Test-HasShippedNuGetAssetMap $pkgTarget.native) -or
+                        (Test-HasShippedNuGetAssetMap $pkgTarget.runtimeTargets -CheckRuntimeTargetType) -or
+                        (Test-HasShippedNuGetAssetMap $pkgTarget.resource) -or
+                        (Test-HasShippedNuGetAssetMap $pkgTarget.contentFiles -RequireCopyToOutput)
+                    if (-not $hasPayload) { continue }
+
+                    $slash = $pkgKeyRaw.IndexOf('/')
+                    if ($slash -le 0 -or $slash -ge ($pkgKeyRaw.Length - 1)) {
+                        throw "Unexpected package key '$pkgKeyRaw' in $assetsPath."
+                    }
+                    $pkgId = $pkgKeyRaw.Substring(0, $slash)
+                    $pkgVer = $pkgKeyRaw.Substring($slash + 1)
+                    if (-not $nugetPackages.ContainsKey($pkgKeyLower)) {
+                        $libPath = if ($lib -and $lib.PSObject.Properties['path']) { $lib.path } else { '' }
+                        $nugetPackages[$pkgKeyLower] = [ordered]@{
+                            Id = $pkgId
+                            Version = $pkgVer
+                            LibraryPath = $libPath
+                        }
+                    }
+                }
+            }
+        }
+        if (-not $foundWinX64Target) {
+            throw "No win-x64 target found in $assetsPath."
+        }
+    }
+
+    if ($packageFolders.Count -eq 0) {
+        throw 'No NuGet packageFolders found in project.assets.json.'
+    }
+
+    $termsRel = Copy-StagedNoticeFile (Join-Path $LicenseAssets 'DOTNET_WINDOWS_DISTRIBUTION_TERMS.txt') $Staging 'licenses\dotnet\DOTNET_WINDOWS_DISTRIBUTION_TERMS.txt'
+
+    # Stage runtime pack notices.
+    $runtimeInventory = [Collections.Generic.List[object]]::new()
+    foreach ($pack in ($runtimePacks.Values | Sort-Object { $_.Id }, { $_.Version })) {
+        $packDir = Resolve-NuGetPackageDirectory $packageFolders.ToArray() $pack.Id $pack.Version ''
+        $noticeFiles = @(Get-ChildItem -LiteralPath $packDir -File | Where-Object {
+            $_.Name -match '^(LICENSE|NOTICE|THIRD-PARTY-NOTICES)'
+        } | Sort-Object Name)
+        if ($noticeFiles.Count -eq 0) {
+            throw "Runtime pack $($pack.Id) $($pack.Version) has no LICENSE, NOTICE, or THIRD-PARTY-NOTICES files in $packDir."
+        }
+        $stagedFiles = [Collections.Generic.List[string]]::new()
+        $seenStaged = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($file in $noticeFiles) {
+            $destRel = "licenses\dotnet\$($pack.Id)-$($pack.Version)-$($file.Name)"
+            $copiedRel = Copy-StagedNoticeFile $file.FullName $Staging $destRel
+            if ($seenStaged.Add($copiedRel)) { $stagedFiles.Add($copiedRel) }
+        }
+        if ($seenStaged.Add($termsRel)) { $stagedFiles.Add($termsRel) }
+        $runtimeInventory.Add([ordered]@{
+            Id = $pack.Id
+            Version = $pack.Version
+            Files = @($stagedFiles)
+        })
+    }
+
+    # First pass over shipped NuGet packages: inspect folders, nuspec metadata, and THIRD-PARTY-NOTICES hashes.
+    # Count each hash at most once per package so duplicate notice files inside one package don't duplicate entries.
+    $pkgEntries = [Collections.Generic.List[object]]::new()
+    $tpnHashCounts = @{}
+    foreach ($pkg in ($nugetPackages.Values | Sort-Object { $_.Id }, { $_.Version })) {
+        $pkgDir = Resolve-NuGetPackageDirectory $packageFolders.ToArray() $pkg.Id $pkg.Version $pkg.LibraryPath
+        $meta = Read-NuspecMetadata $pkgDir
+        $topFiles = @(Get-ChildItem -LiteralPath $pkgDir -File | Sort-Object Name)
+        $licenseFiles = @($topFiles | Where-Object { $_.Name -match '^LICENSE' })
+        $noticeFiles = @($topFiles | Where-Object { $_.Name -match '^NOTICE' })
+        $tpnFiles = @()
+        $pkgTpnHashes = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($tpn in ($topFiles | Where-Object { $_.Name -match '^THIRD-PARTY-NOTICES' })) {
+            $null = Get-PublishItem $tpn.FullName
+            $hash = (Get-FileHash -LiteralPath $tpn.FullName -Algorithm SHA256).Hash
+            if (-not $pkgTpnHashes.Add($hash)) { continue }
+            if (-not $tpnHashCounts.ContainsKey($hash)) { $tpnHashCounts[$hash] = 0 }
+            $tpnHashCounts[$hash]++
+            $tpnFiles += [ordered]@{
+                File = $tpn
+                Hash = $hash
+            }
+        }
+        $pkgEntries.Add([ordered]@{
+            Id = $pkg.Id
+            Version = $pkg.Version
+            Dir = $pkgDir
+            Meta = $meta
+            LicenseFiles = $licenseFiles
+            NoticeFiles = $noticeFiles
+            TpnFiles = $tpnFiles
+        })
+    }
+
+    # Stage NuGet package licenses and notices, deduplicating identical THIRD-PARTY-NOTICES files by SHA-256.
+    $sharedStaged = @{}
+    $dedupTpnByHash = @{}
+    $dedupTpnCount = 0
+    $nugetInventory = [Collections.Generic.List[object]]::new()
+
+    foreach ($entry in $pkgEntries) {
+        $stagedFiles = [Collections.Generic.List[string]]::new()
+        $seenStaged = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $licenseLabel = ''
+
+        if ($entry.LicenseFiles.Count -gt 0) {
+            foreach ($lf in $entry.LicenseFiles) {
+                $destRel = "licenses\dotnet\$($entry.Id)-$($entry.Version)-$($lf.Name)"
+                $copiedRel = Copy-StagedNoticeFile $lf.FullName $Staging $destRel
+                if ($seenStaged.Add($copiedRel)) { $stagedFiles.Add($copiedRel) }
+            }
+            if ($entry.Meta.LicenseType -ieq 'file' -and $entry.Meta.LicenseValue) {
+                $licenseLabel = "file:$($entry.Meta.LicenseValue)"
+            }
+            elseif ($entry.Meta.LicenseType -ieq 'expression' -and $entry.Meta.LicenseValue) {
+                $licenseLabel = $entry.Meta.LicenseValue
+            }
+            else {
+                $licenseLabel = 'package-license-file'
+            }
+        }
+        else {
+            $licType = $entry.Meta.LicenseType
+            $licVal = $entry.Meta.LicenseValue
+            if ($licType -ieq 'expression' -and $licVal -ceq 'MIT') {
+                $isMicrosoft = $entry.Meta.Copyright -match 'Microsoft'
+                if (-not $isMicrosoft) {
+                    throw "Shipped NuGet package $($entry.Id) $($entry.Version) declares MIT expression without an on-disk LICENSE file and is not copyrighted by Microsoft."
+                }
+                if (-not $sharedStaged.ContainsKey('MIT-Microsoft.txt')) {
+                    $sharedStaged['MIT-Microsoft.txt'] = Copy-StagedNoticeFile (Join-Path $LicenseAssets 'MIT-Microsoft.txt') $Staging 'licenses\dotnet\MIT-Microsoft.txt'
+                }
+                if ($seenStaged.Add($sharedStaged['MIT-Microsoft.txt'])) { $stagedFiles.Add($sharedStaged['MIT-Microsoft.txt']) }
+                $licenseLabel = 'MIT'
+            }
+            elseif ($licType -ieq 'expression' -and $licVal -ceq 'Apache-2.0') {
+                if (-not $sharedStaged.ContainsKey('Apache-2.0.txt')) {
+                    $sharedStaged['Apache-2.0.txt'] = Copy-StagedNoticeFile (Join-Path $LicenseAssets 'Apache-2.0.txt') $Staging 'licenses\dotnet\Apache-2.0.txt'
+                }
+                if ($seenStaged.Add($sharedStaged['Apache-2.0.txt'])) { $stagedFiles.Add($sharedStaged['Apache-2.0.txt']) }
+                $licenseLabel = 'Apache-2.0'
+            }
+            else {
+                throw "Shipped NuGet package $($entry.Id) $($entry.Version) has no on-disk LICENSE file and no supported SPDX license expression (found type='$licType', value='$licVal')."
+            }
+        }
+
+        foreach ($nf in $entry.NoticeFiles) {
+            $destRel = "licenses\dotnet\$($entry.Id)-$($entry.Version)-$($nf.Name)"
+            $copiedRel = Copy-StagedNoticeFile $nf.FullName $Staging $destRel
+            if ($seenStaged.Add($copiedRel)) { $stagedFiles.Add($copiedRel) }
+        }
+
+        foreach ($tpn in $entry.TpnFiles) {
+            if ($tpnHashCounts[$tpn.Hash] -gt 1) {
+                if (-not $dedupTpnByHash.ContainsKey($tpn.Hash)) {
+                    $dedupName = if ($dedupTpnCount -eq 0) {
+                        'dotnet-packages-THIRD-PARTY-NOTICES.TXT'
+                    }
+                    else {
+                        "dotnet-packages-THIRD-PARTY-NOTICES-$($tpn.Hash.Substring(0, 8).ToLowerInvariant()).TXT"
+                    }
+                    $dedupTpnCount++
+                    $dedupTpnByHash[$tpn.Hash] = Copy-StagedNoticeFile $tpn.File.FullName $Staging "licenses\dotnet\$dedupName"
+                }
+                if ($seenStaged.Add($dedupTpnByHash[$tpn.Hash])) { $stagedFiles.Add($dedupTpnByHash[$tpn.Hash]) }
+            }
+            else {
+                $destRel = "licenses\dotnet\$($entry.Id)-$($entry.Version)-$($tpn.File.Name)"
+                $copiedRel = Copy-StagedNoticeFile $tpn.File.FullName $Staging $destRel
+                if ($seenStaged.Add($copiedRel)) { $stagedFiles.Add($copiedRel) }
+            }
+        }
+
+        $nugetInventory.Add([ordered]@{
+            Id = $entry.Id
+            Version = $entry.Version
+            License = $licenseLabel
+            Copyright = if ($entry.Meta.Copyright) { $entry.Meta.Copyright } else { 'unknown' }
+            Files = @($stagedFiles)
+        })
+    }
+
+    # Stage supplemental UI notices (fonts, CSS frameworks, multi-notice packages not captured in Vite's JS report).
+    $uiSpecs = @(
+        @{ Package = '@fontsource-variable/geist';          RelDir = '@fontsource-variable\geist';          Source = 'LICENSE';                DestPattern = '@fontsource-variable-geist-{0}-OFL-1.1.txt' },
+        @{ Package = '@fontsource-variable/source-serif-4'; RelDir = '@fontsource-variable\source-serif-4'; Source = 'LICENSE';                DestPattern = '@fontsource-variable-source-serif-4-{0}-OFL-1.1.txt' },
+        @{ Package = 'effect';                              RelDir = 'effect';                              Source = 'THIRD_PARTY_NOTICES.md'; DestPattern = 'effect-{0}-THIRD_PARTY_NOTICES.md' },
+        @{ Package = 'tailwindcss';                         RelDir = 'tailwindcss';                         Source = 'LICENSE';                DestPattern = 'tailwindcss-{0}-LICENSE.txt' },
+        @{ Package = 'tw-animate-css';                      RelDir = 'tw-animate-css';                      Source = 'LICENSE';                DestPattern = 'tw-animate-css-{0}-LICENSE.txt' },
+        @{ Package = 'shadcn';                              RelDir = 'shadcn';                              Source = 'LICENSE.md';             DestPattern = 'shadcn-{0}-LICENSE.md' }
+    )
+
+    $stagedFontPackages = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $uiInventory = [Collections.Generic.List[object]]::new()
+
+    foreach ($spec in $uiSpecs) {
+        $pkgDir = Join-Path $UiNodeModules $spec.RelDir
+        $pkgJsonPath = Join-Path $pkgDir 'package.json'
+        if (-not (Test-Path -LiteralPath $pkgJsonPath -PathType Leaf)) {
+            throw "Missing UI package.json for $($spec.Package) at $pkgJsonPath."
+        }
+        $pkgJson = [IO.File]::ReadAllText($pkgJsonPath, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
+        $pkgVersion = if ($pkgJson.version) { $pkgJson.version.Trim() } else { '' }
+        if (-not $pkgVersion) {
+            throw "Missing version in $pkgJsonPath."
+        }
+        $sourceNotice = Join-Path $pkgDir $spec.Source
+        $destFile = $spec.DestPattern -f $pkgVersion
+        $stagedRel = Copy-StagedNoticeFile $sourceNotice $Staging "licenses\ui\$destFile" -AllowSymlink
+        $null = $stagedFontPackages.Add($spec.Package)
+        $uiInventory.Add([ordered]@{
+            Package = $spec.Package
+            Version = $pkgVersion
+            File = $stagedRel
+        })
+    }
+
+    # Verify every bundled font asset under ui\ maps to a staged OFL notice.
+    $uiDir = Join-Path $Staging 'ui'
+    Assert-PublishDirectory $uiDir
+    if (Get-PublishItem $uiDir) {
+        $fontPrefixMap = @(
+            @{ Prefix = 'geist-';          Package = '@fontsource-variable/geist' },
+            @{ Prefix = 'source-serif-4-'; Package = '@fontsource-variable/source-serif-4' }
+        )
+        $fontExtensions = @('.woff2', '.woff', '.ttf', '.otf')
+        foreach ($relFile in @(Get-StagedPublishFiles $uiDir | Sort-Object)) {
+            $ext = [IO.Path]::GetExtension($relFile).ToLowerInvariant()
+            if ($fontExtensions -notcontains $ext) { continue }
+            $fileName = [IO.Path]::GetFileName($relFile)
+            $matched = $false
+            foreach ($entry in $fontPrefixMap) {
+                if ($fileName.StartsWith($entry.Prefix, [StringComparison]::OrdinalIgnoreCase) -and
+                    $stagedFontPackages.Contains($entry.Package)) {
+                    $matched = $true
+                    break
+                }
+            }
+            if (-not $matched) {
+                $displayPath = ($relFile -replace '\\', '/')
+                throw "Unrecognized bundled font asset 'ui/$displayPath' without a staged OFL license."
+            }
+        }
+    }
+
+    # Write licenses/INVENTORY.txt (UTF-8 no-BOM, LF line endings).
+    $resolvedGitSha = if ($GitSha -and $GitSha.Trim()) { $GitSha.Trim() } else { 'unknown' }
+    $resolvedSdk = if ($SdkVersion -and $SdkVersion.Trim()) { $SdkVersion.Trim() } else { 'unknown' }
+
+    $lines = [Collections.Generic.List[string]]::new()
+    $lines.Add('Zeroframe Release Dependency Notice Inventory')
+    $lines.Add("Git SHA: $resolvedGitSha")
+    $lines.Add(".NET SDK: $resolvedSdk")
+    $lines.Add('UI JavaScript License Report: ui/THIRD_PARTY_LICENSES.md')
+    $lines.Add("Windows .NET Distribution Terms: $termsRel")
+    $lines.Add('')
+    $lines.Add('[Runtime Packs]')
+    foreach ($rp in $runtimeInventory) {
+        $lines.Add("- $($rp.Id) $($rp.Version) | files: $($rp.Files -join ', ')")
+    }
+    $lines.Add('')
+    $lines.Add('[NuGet Packages]')
+    foreach ($np in $nugetInventory) {
+        $lines.Add("- $($np.Id) $($np.Version) | license: $($np.License) | copyright: $($np.Copyright) | files: $($np.Files -join ', ')")
+    }
+    $lines.Add('')
+    $lines.Add('[UI Supplemental Notices]')
+    foreach ($up in $uiInventory) {
+        $lines.Add("- $($up.Package) $($up.Version) | file: $($up.File)")
+    }
+
+    $inventoryRel = Get-PublishRelativePath 'licenses\INVENTORY.txt'
+    $inventoryPath = Join-Path $Staging $inventoryRel
+    $createdInv = [Collections.Generic.List[string]]::new()
+    New-PublishDirectories ([IO.Path]::GetDirectoryName($inventoryPath)) $createdInv
+    if (Get-PublishFile $Staging $inventoryRel) {
+        throw "Duplicate staged notice target: '$inventoryRel'."
+    }
+    $inventoryText = ($lines -join "`n") + "`n"
+    [IO.File]::WriteAllText($inventoryPath, $inventoryText, [Text.UTF8Encoding]::new($false))
+}
+
 function Get-PreviousPublish([string]$Output) {
     Assert-PublishDirectory $Output
     $manifest = Get-PublishFile $Output $PublishManifest

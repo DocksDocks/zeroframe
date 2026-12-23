@@ -1,6 +1,6 @@
 # Third-party notices
 
-The MIT license at the repository root applies to original ZeroFrame material. Third-party content
+The MIT license at the repository root applies to original Zeroframe material. Third-party content
 and dependencies retain their own licenses.
 
 - [Win11Debloat](https://github.com/Raphire/Win11Debloat): MIT. The copyright and permission notice for

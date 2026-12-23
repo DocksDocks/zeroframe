@@ -203,7 +203,7 @@ the SQLite journal and History, not these diagnostics, are the authoritative und
 | `ui` | The React UI (Vite, Tailwind, shadcn/ui on Base UI) |
 | `tests/Zeroframe.Core.Tests` | xUnit tests for all of the above |
 | `ui/test` | Vitest tests of the UI's labels, checklist counts and WebView2 bridge |
-| `scripts` | `gates.ps1` (the checks CI runs), `land.ps1` (merge a checked branch), `publish.ps1`, `undo-check.ps1`, `agent-first-check.sh` (the agent-first check CI runs in Git Bash), and `tools.ps1`, which the others share |
+| `scripts` | `gates.ps1` (the checks CI runs), `land.ps1` (merge a checked branch), `publish.ps1`, `bench-publish.ps1` (read-only publish size and startup benchmark), `undo-check.ps1`, `agent-first-check.sh` (the agent-first check CI runs in Git Bash), and `tools.ps1`, which the others share |
 | `docs` | [architecture.md](docs/architecture.md), a map of the code and how a change flows through it; [design/](docs/design/README.md), why the bigger pieces are built the way they are |
 
 Before changing a tweak, a handler or the guards, read
@@ -310,19 +310,44 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 ```
 
 It builds the UI and publishes both exes, self-contained for win-x64, into `publish\Zeroframe`: a folder that runs on
-a PC without .NET. It builds and runs the read-only `zeroframe.exe status` in a staging folder before replacing the
-previous publish. `-Output <folder>` selects a new or empty folder, or an earlier publish. A republish only replaces
-files listed in the previous `.zeroframe-publish` manifest; it refuses a collision with an unlisted file. Close the
-app before republishing. If an install move fails the script tries to restore the previous files and reports the
-backup location if restoration also fails. After a forced termination, check for the sibling staging and lock
-files before retrying. `-ExecutionPolicy Bypass` lasts only for that PowerShell process.
+a PC without .NET. It passes `-p:EnableCompressionInSingleFile=true` by default to compress embedded assemblies inside
+the single-file executables (`-NoCompress` disables it). It also stages third-party dependency notices automatically
+under `licenses\` (`INVENTORY.txt`, `dotnet\`, and `ui\`) from the restored `obj\project.assets.json` files and
+`ui\node_modules`, failing closed on unmapped licenses or unrecognized bundled fonts. It builds and runs the read-only
+`zeroframe.exe status` in a staging folder before replacing the previous publish. `-Output <folder>` selects a new or
+empty folder, or an earlier publish. A republish only replaces files listed in the previous `.zeroframe-publish`
+manifest; it refuses a collision with an unlisted file. Close the app before republishing. If an install move fails the
+script tries to restore the previous files and reports the backup location if restoration also fails. After a forced
+termination, check for the sibling staging and lock files before retrying. `-ExecutionPolicy Bypass` lasts only for that
+PowerShell process.
+
+Single-file compression is enabled by default based on `scripts\bench-publish.ps1` measurements (halving extracted disk
+footprint for ~50–70 ms of median CLI startup):
+
+| Variant | Publish (s) | App (MB) | CLI (MB) | Folder (MB) | ZIP (MB) | `status` cold / med / p95 (ms) | `plan` first / med / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline (`-NoCompress`) | 13.4 | 129.45 | 74.29 | 213.30 | 90.11 | 489.8 / 421.8 / 426.1 | 5,486.8 / 4,708.5 / 4,745.3 |
+| Compressed (default) | 10.0 | 59.83 | 37.26 | 106.66 (-50.0%) | 90.64 (+0.53 MB) | 510.8 / 473.0 / 478.8 (+51.2 ms med) | 4,932.0 / 4,779.2 / 4,787.4 (+70.7 ms med) |
+
+To re-run that comparison locally (reusing an existing `ui\dist\index.html`, making no system changes; `dotnet publish`
+still writes `src\*\obj` and `bin`):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-publish.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-publish.ps1 -IncludeReadyToRun
+```
+
+`bench-publish.ps1` publishes into a fresh temporary folder that it cleans up on exit, verifies the bundled CoreCLR host
+trace and notices for each variant, and prints a markdown summary table. `-IncludeReadyToRun` adds non-composite
+ReadyToRun (`PublishReadyToRun=true`, `PublishReadyToRunComposite=false`) variants.
 
 ### Prepare a public Windows ZIP
 
-Build from the exact public revision you intend to tag, using a new output folder. The publisher includes ZeroFrame's
-`LICENSE` and `THIRD_PARTY_NOTICES.md`, and the UI build emits `ui/THIRD_PARTY_LICENSES.md`. These files do not replace
-the [release dependency inventory and notice checks](docs/release-dependency-notices.md). Keep the applicable license
-and notice texts for the versions actually shipped with the release payload.
+Build from the exact public revision you intend to tag, using a new output folder. The publisher stages Zeroframe's
+`LICENSE`, `THIRD_PARTY_NOTICES.md`, and `licenses\` (`INVENTORY.txt`, `dotnet\`, and `ui\`), and the UI build emits
+`ui/THIRD_PARTY_LICENSES.md` (verified to retain Lucide/Feather attribution). Automated staging does not replace final
+[release dependency inventory and notice checks](docs/release-dependency-notices.md): review `licenses/INVENTORY.txt`
+and keep the applicable license and notice texts for the versions actually shipped with the release payload.
 
 Extract the final ZIP to a new folder on a disposable Windows 11 x64 machine without a separate .NET installation.
 Check the license and notice files in the extracted copy, run `zeroframe.exe status`, and open `Zeroframe.App.exe` with

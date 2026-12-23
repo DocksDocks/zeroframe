@@ -155,6 +155,14 @@ describe("generated contract validation", () => {
     expect(() =>
       strict(SystemInfo)(Struct.omit(fixtures.systemInfo, ["otherAccount"]))
     ).toThrow()
+    const firstItem = fixtures.checklistItems[0]
+    expect(firstItem).toBeDefined()
+    if (firstItem) {
+      expect(strict(ChecklistItem)(firstItem).tweak).toBeNull()
+      expect(() =>
+        strict(ChecklistItem)(Struct.omit(firstItem, ["tweak"]))
+      ).toThrow()
+    }
   })
 
   it("preserves readable, empty and unreadable history extents", () => {

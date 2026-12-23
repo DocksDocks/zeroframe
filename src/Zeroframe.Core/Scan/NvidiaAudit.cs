@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -398,27 +399,66 @@ public static class NvidiaAudit
     /// <summary>
     /// Text from the driver or from Windows, such as a profile, program or service name or a text value, as one line of a
     /// report can hold it: each control character, line or paragraph separator and format character (such as a direction
-    /// mark) becomes \u and its four hexadecimal digits. So the text cannot end the line, add a line, or send the terminal a
-    /// command.
+    /// mark or a supplementary tag character) becomes \uXXXX or \UXXXXXXXX, and each unpaired surrogate becomes \uXXXX. So
+    /// the text cannot end the line, add a line, or send the terminal a command.
     /// </summary>
     public static string Printable(string text)
     {
-        if (!text.Any(Escaped))
+        if (IsPrintable(text))
             return text;
         var printable = new StringBuilder(text.Length + 16);
-        foreach (var c in text)
+        var remaining = text.AsSpan();
+        while (!remaining.IsEmpty)
         {
-            if (Escaped(c))
-                printable.Append(CultureInfo.InvariantCulture, $"\\u{(int)c:X4}");
+            if (Rune.DecodeFromUtf16(remaining, out var rune, out var consumed) == OperationStatus.Done)
+            {
+                if (Escaped(rune))
+                {
+                    if (rune.Value <= 0xFFFF)
+                        printable.Append(CultureInfo.InvariantCulture, $"\\u{rune.Value:X4}");
+                    else
+                        printable.Append(CultureInfo.InvariantCulture, $"\\U{rune.Value:X8}");
+                }
+                else
+                    printable.Append(remaining[..consumed]);
+                remaining = remaining[consumed..];
+            }
             else
-                printable.Append(c);
+            {
+                printable.Append(CultureInfo.InvariantCulture, $"\\u{(int)remaining[0]:X4}");
+                remaining = remaining[1..];
+            }
         }
         return printable.ToString();
     }
 
     /// <summary>
-    /// A character that <see cref="Printable"/> writes as its code: a control character, a line or paragraph separator, or a
-    /// format character. The CLI writes its whole output with the same rule, but keeps line feeds, carriage returns and tabs.
+    /// Whether <paramref name="text"/> is already one line of printable text: no escaped scalar value
+    /// (<see cref="Escaped(Rune)"/>) and no unpaired surrogate.
+    /// </summary>
+    public static bool IsPrintable(string text)
+    {
+        var remaining = text.AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            if (Rune.DecodeFromUtf16(remaining, out var rune, out var consumed) != OperationStatus.Done || Escaped(rune))
+                return false;
+            remaining = remaining[consumed..];
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// A scalar value that <see cref="Printable"/> writes as its code: a control character, a line or paragraph separator,
+    /// or a format character.
+    /// </summary>
+    public static bool Escaped(Rune rune) => Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
+        or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
+
+    /// <summary>
+    /// A BMP character that <see cref="Printable"/> writes as its code: a control character, a line or paragraph separator,
+    /// or a format character. The CLI's <c>PrintableWriter</c> escapes control characters (including CR, LF, and TAB) via
+    /// <see cref="Escaped(Rune)"/> and emits line breaks only through its <c>WriteLine</c> methods.
     /// </summary>
     public static bool Escaped(char c) => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
         or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;

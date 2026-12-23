@@ -5,7 +5,6 @@ using Zeroframe.Core.Tests.Fakes;
 
 namespace Zeroframe.Core.Tests;
 
-[Collection(CliConsole.Collection)]
 public sealed class CliStatusTests
 {
     [Theory]
@@ -31,16 +30,8 @@ public sealed class CliStatusTests
         };
 
         using var output = new StringWriter();
-        var previousOut = Console.Out;
-        Console.SetOut(output);
-        try
-        {
-            Assert.Equal(0, Commands.Run(CommandLine.Parse(["status"]), session));
-        }
-        finally
-        {
-            Console.SetOut(previousOut);
-        }
+        using var error = new StringWriter();
+        Assert.Equal(0, Commands.Run(CommandLine.Parse(["status"]), session, output, error));
 
         var report = output.ToString();
         Assert.Contains("  Admin:      no", report);
@@ -70,6 +61,8 @@ public sealed class CliStatusTests
             GameSettingsFolders = [],
         };
 
-        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => Commands.Run(CommandLine.Parse(["status"]), session)));
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(() => Commands.Run(CommandLine.Parse(["status"]), session, output, error)));
     }
 }

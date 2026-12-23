@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Checklist;
 using Zeroframe.Core.Engine;
@@ -19,7 +20,7 @@ internal sealed class Session
     /// <summary>The name the CLI's runs take the change lease under.</summary>
     public const string LeaseHolder = "cli";
 
-    private readonly Lazy<TweakCatalog> _catalog = new(TweakCatalog.LoadEmbedded);
+    private readonly Lazy<TweakCatalog> _catalog;
     private readonly Lazy<PlatformContext> _platform;
     private readonly Lazy<ZeroframeDatabase> _database;
     private readonly Func<IScanSources> _scanSources;
@@ -45,8 +46,9 @@ internal sealed class Session
     /// <param name="nvidia">The NVIDIA driver profiles; the platform's when null.</param>
     internal Session(Func<PlatformContext> platform, bool elevated, Func<ZeroframeDatabase> database, Func<IScanSources> scanSources, IBootInfo boot,
         Func<OtherAccount?> otherAccount, Func<Action<ChangeWriteStatus>, IChangeLog>? changeLogFactory = null, IRegistryBackups? backups = null,
-        INvidiaProfiles? nvidia = null)
+        INvidiaProfiles? nvidia = null, TweakCatalog? catalog = null)
     {
+        _catalog = new(() => catalog ?? TweakCatalog.LoadEmbedded());
         _platform = new(platform);
         IsElevated = elevated;
         _database = new(() => Opened(database()));
@@ -125,9 +127,13 @@ internal sealed class Session
             throw new NeedsAdminException();
     }
 
-    /// <summary>An engine that can only read state when <paramref name="journaled"/> is false, so it works without admin.</summary>
-    public TweakEngine Engine(bool journaled) =>
-        new(Platform, journaled ? new SqliteJournalStore(Database) : ReadOnlyJournal.Instance, catalog: Catalog);
+    /// <summary>
+    /// An engine that only reads state. When elevated and <paramref name="readJournal"/> is true, it reads the undo journal
+    /// through <see cref="ReadOnlyJournal"/> so checks like <see cref="TweakEngine.MadeElsewhere"/> match the app without
+    /// risking writes; otherwise it uses <see cref="ReadOnlyJournal.Empty"/>.
+    /// </summary>
+    public TweakEngine ReadEngine(bool readJournal = true) =>
+        new(Platform, readJournal && IsElevated ? OpenReadJournal() : ReadOnlyJournal.Empty, catalog: Catalog);
 
     /// <summary>
     /// An engine whose journal leaves alone what a game session holds of <paramref name="hold"/>'s run, and which leaves out
@@ -135,8 +141,20 @@ internal sealed class Session
     /// </summary>
     public TweakEngine Engine(LeaseHold hold) =>
         new(Platform, hold.Journal(new SqliteJournalStore(Database)), catalog: Catalog,
-            changeLog: _changeLog ??= _changeLogFactory?.Invoke(static _ => Console.Error.WriteLine("Change log unavailable; undo history is separate.")))
+            changeLog: _changeLog ??= _changeLogFactory?.Invoke(static _ => CliOutput.Error.WriteLine("Change log unavailable; undo history is separate.")))
         { OtherAccount = OtherAccount };
+
+    private ReadOnlyJournal OpenReadJournal()
+    {
+        try
+        {
+            return new ReadOnlyJournal(new SqliteJournalStore(Database));
+        }
+        catch (Exception e) when (e is SqliteException or IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return ReadOnlyJournal.Empty;
+        }
+    }
 
     /// <summary>The saved selection, or the default one when nothing is saved or the database needs admin.</summary>
     public (Selection Selection, string Source) LoadSelection()
@@ -166,29 +184,14 @@ internal sealed class Session
     private ZeroframeDatabase Opened(ZeroframeDatabase database)
     {
         if (OtherAccount is { } other)
-            Console.Error.WriteLine(other.Notice);
+            CliOutput.Error.WriteLine(other.Notice);
         var journal = new SqliteJournalStore(database);
         journal.AdoptCurrentUser();
         var leftovers = SessionLeftovers.Find(journal, new SqliteSessionStore(database), new ChangeLease(database), _boot);
         // The platform only then: reading the service takes the WMI queries every other admin command may not need.
         if (leftovers.Any && Platform.Services.Get(SessionLeftovers.ServiceName)?.Running != true)
-            Console.Error.WriteLine($"Game session changes are still on, and Zeroframe's service isn't running to undo them. Undo them with "
+            CliOutput.Error.WriteLine($"Game session changes are still on, and Zeroframe's service isn't running to undo them. Undo them with "
                 + $"sc start {SessionLeftovers.ServiceName} (the service undoes them as it starts), the app's \"Undo session changes\", or zeroframe uninstall.");
         return database;
-    }
-
-    private sealed class ReadOnlyJournal : IJournalStore
-    {
-        public static readonly ReadOnlyJournal Instance = new();
-
-        public void CreateBatch(JournalBatch batch) => throw new InvalidOperationException("This session only reads state.");
-
-        public void SaveEntry(string batchId, JournalEntry entry) => throw new InvalidOperationException("This session only reads state.");
-
-        public JournalBatch? Load(string id) => null;
-
-        public IReadOnlyList<BatchSummary> List() => [];
-
-        public bool CanRead => false;
     }
 }

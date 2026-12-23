@@ -1,4 +1,6 @@
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Engine;
 using Zeroframe.Core.Games;
@@ -86,28 +88,18 @@ internal static partial class Commands
     private static readonly HashSet<string> VerbKeys = Verbs.Keys.ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
-    /// Runs the command of <paramref name="line"/>. Each command writes through <see cref="PrintableWriter"/>, the output rule
-    /// of the CLI, around the console's output and error output; both are as they were when the command ends.
+    /// Runs the command of <paramref name="line"/>. Each command writes through <see cref="CliOutput"/> wrapped in
+    /// <see cref="PrintableWriter"/>, the output rule of the CLI, without mutating process-global console streams.
     /// </summary>
     /// <param name="session">
     /// For the commands that change the undo journal or the saved selection, plan, history, export-profile and the games':
     /// tests pass one on a fake PC, with games of their own.
     /// </param>
     /// <exception cref="InvalidDataException">A game's id is one of <see cref="Verbs"/>: no command runs.</exception>
-    public static int Run(CommandLine line, Session? session = null)
+    public static int Run(CommandLine line, Session? session = null, TextWriter? output = null, TextWriter? error = null)
     {
-        var (output, error) = (Console.Out, Console.Error);
-        Console.SetOut(new PrintableWriter(output));
-        Console.SetError(new PrintableWriter(error));
-        try
-        {
-            return RunCommand(line, session);
-        }
-        finally
-        {
-            Console.SetOut(output);
-            Console.SetError(error);
-        }
+        using var _ = CliOutput.Scope(output ?? Console.Out, error ?? Console.Error);
+        return RunCommand(line, session);
     }
 
     private static int RunCommand(CommandLine line, Session? session)
@@ -116,7 +108,7 @@ internal static partial class Commands
             ? [.. session.GameSettingsFolders.Select(g => g.Game)]
             : GameModules.All;
         if (GameModules.Refusals(modules, VerbKeys) is { Count: > 0 } refusals)
-            throw new InvalidDataException("A game's commands clash with Zeroframe's:\n" + string.Join("\n", refusals));
+            throw new InvalidDataException("A game's commands clash with Zeroframe's: " + string.Join("; ", refusals));
         if (Verbs.TryGetValue(line.Verb, out var command))
             return command(line, session);
         if (Games(session).FirstOrDefault(g => g.Game.Id == line.Verb) is { Game.Settings: { } settings } game)
@@ -131,11 +123,13 @@ internal static partial class Commands
 
     private static int Help(Session? session)
     {
-        var lines = new List<string> { HelpBeforeGames };
+        foreach (var text in HelpBeforeGames.Split('\n'))
+            CliOutput.Out.WriteLine(text.TrimEnd('\r'));
         foreach (var game in Games(session))
-            lines.AddRange(GameHelp(game.Game));
-        lines.Add(HelpAfterGames);
-        Console.WriteLine(string.Join("\n", lines));
+            foreach (var text in GameHelp(game.Game))
+                CliOutput.Out.WriteLine(text);
+        foreach (var text in HelpAfterGames.Split('\n'))
+            CliOutput.Out.WriteLine(text.TrimEnd('\r'));
         return 0;
     }
 
@@ -156,15 +150,15 @@ internal static partial class Commands
     {
         if (!needed)
             return;
-        Console.WriteLine("Restarting Explorer...");
-        Console.WriteLine(ExplorerRestart.Run(session.Platform).Message);
+        CliOutput.Out.WriteLine("Restarting Explorer...");
+        CliOutput.Out.WriteLine(ExplorerRestart.Run(session.Platform).Message);
     }
 
     /// <summary>
     /// Prints a line of the engine's log. A line can hold an error that names a profile or a program of the PC, which stays on
     /// its line (<see cref="NvidiaAudit.Printable"/>).
     /// </summary>
-    private static void PrintEngineLine(string line) => Console.WriteLine(NvidiaAudit.Printable(line));
+    private static void PrintEngineLine(string line) => CliOutput.Out.WriteLine(NvidiaAudit.Printable(line));
 
     /// <summary>The full path of a file that a command saves. An existing file is refused, unless --yes lets the command replace it.</summary>
     private static string NewFile(string file, CommandLine line)
@@ -179,67 +173,188 @@ internal static partial class Commands
 
     /// <summary>
     /// Saves <paramref name="content"/> as <paramref name="path"/>. It writes a new file with a short random name of its own in
-    /// the same folder, .zeroframe-&lt;8 hexadecimal digits&gt;.tmp: a name made from the path's name could pass the 255
-    /// characters that a name can have. Then it puts that file at the path, so a write that fails leaves an existing file as
-    /// it was. A file at the path is replaced with File.Replace, which gives the new file the old file's access control list
-    /// and attributes; a link at the path is replaced as a name, not the file that it points to. When the write or the
-    /// replacement fails, it deletes the new file. A process that ends before that leaves the new file: the verify scripts
-    /// remove it by its name (Remove-VerifyFolder in .agents/skills/verify/scripts/JobLauncher.ps1).
+    /// the same folder, .zeroframe-&lt;8 hexadecimal digits&gt;.tmp, protected with a current-user-only DACL while staged: a name
+    /// made from the path's name could pass the 255 characters that a name can have. Then it puts that file at the path, so a
+    /// write that fails leaves an existing file as it was. A regular file at the path is replaced with File.Replace and a
+    /// temporary backup (recovering the backup on Win32 1176/1177), which gives the new file the old file's access control list
+    /// and attributes; a new file or replaced reparse point restores inherited destination-folder permissions best-effort after
+    /// the move, and a reparse point at the path is replaced as a name, not the target that it points to. When the write or the
+    /// replacement fails, it cleans up the temporary file best-effort without masking the original error. A process that ends
+    /// before that leaves the new file: the verify scripts remove it by its name (Remove-VerifyFolder in
+    /// .agents/skills/verify/scripts/JobLauncher.ps1).
     /// </summary>
     /// <param name="overwrite">
     /// The command may replace an existing file. Without it, a file that came after the check of <see cref="NewFile"/> stays,
     /// and the save gets the refusal of that check.
     /// </param>
-    private static void SaveFile(string path, byte[] content, bool overwrite)
+    /// <param name="replace">Test seam for replacing an existing regular file; defaults to <see cref="File.Replace(string, string, string?)"/>.</param>
+    internal static void SaveFile(string path, byte[] content, bool overwrite, Action<string, string, string>? replace = null)
     {
-        var temporary = Path.Combine(Path.GetDirectoryName(path)!, $".zeroframe-{RandomNumberGenerator.GetHexString(8, lowercase: true)}.tmp");
-        // CreateNew, before the cleanup starts: the cleanup deletes only a file that this save made.
-        var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        var directory = Path.GetDirectoryName(path)!;
+        var temporary = TempPath(directory);
+        // CreateNew with a protected current-user DACL, before cleanup starts: cleanup deletes only a file that this save made.
+        var file = new FileInfo(temporary).Create(FileMode.CreateNew, FileSystemRights.Write, FileShare.None, 4096,
+            FileOptions.None, CurrentUserSecurity());
         try
         {
             using (file)
                 file.Write(content);
-            var existing = new FileInfo(path);
-            if (!overwrite || !existing.Exists)
+            if (!overwrite)
+            {
                 File.Move(temporary, path, overwrite: false);
-            else if (existing.LinkTarget is null)
-                // When the new file cannot get the old file's list or attributes, the save fails.
-                File.Replace(temporary, path, destinationBackupFileName: null);
-            else
+                RestoreInheritedAccess(path);
+                return;
+            }
+            if (!File.Exists(path))
+            {
+                try
+                {
+                    File.Move(temporary, path, overwrite: false);
+                    RestoreInheritedAccess(path);
+                    return;
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    // Another writer created path after the check; fall through to replace it.
+                }
+            }
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(path);
+            }
+            catch (FileNotFoundException)
+            {
+                File.Move(temporary, path, overwrite: false);
+                RestoreInheritedAccess(path);
+                return;
+            }
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
                 File.Move(temporary, path, overwrite: true);
+                RestoreInheritedAccess(path);
+                return;
+            }
+            var backup = TempPath(directory);
+            while (backup.Equals(temporary, StringComparison.OrdinalIgnoreCase))
+                backup = TempPath(directory);
+            replace ??= static (src, dst, bak) => File.Replace(src, dst, bak);
+            // ReplaceFileW has an inherent narrow window in untrusted shared folders where a concurrent writer could swap
+            // path with a symlink between the reparse-point check and replacement.
+            try
+            {
+                replace(temporary, path, backup);
+            }
+            catch (FileNotFoundException) when (!File.Exists(path) && File.Exists(temporary))
+            {
+                TryDelete(backup);
+                File.Move(temporary, path, overwrite: false);
+                RestoreInheritedAccess(path);
+                return;
+            }
+            catch (IOException e) when (e.HResult is unchecked((int)0x80070498) or unchecked((int)0x80070499))
+            {
+                // ERROR_UNABLE_TO_MOVE_REPLACEMENT (1176) / ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 (1177):
+                // the original file may have moved to backup before replacement failed, so put it back before rethrowing.
+                if (!File.Exists(path) && File.Exists(backup))
+                {
+                    try
+                    {
+                        File.Move(backup, path, overwrite: false);
+                    }
+                    catch (Exception restoreError) when (restoreError is IOException or UnauthorizedAccessException)
+                    {
+                        throw new IOException($"Couldn't replace {path} or restore the original file from {backup}: {restoreError.Message}", e);
+                    }
+                }
+                else if (File.Exists(path) && File.Exists(backup))
+                {
+                    TryDelete(backup);
+                }
+                throw;
+            }
+            catch
+            {
+                if (File.Exists(path) && File.Exists(backup))
+                    TryDelete(backup);
+                throw;
+            }
+            TryDelete(backup);
         }
         catch (IOException) when (!overwrite && File.Exists(path))
         {
-            File.Delete(temporary);
+            TryDelete(temporary);
             throw Exists(path);
         }
         catch
         {
-            File.Delete(temporary);
+            TryDelete(temporary);
             throw;
+        }
+    }
+
+    private static FileSecurity CurrentUserSecurity()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.FullControl, AccessControlType.Allow));
+        return security;
+    }
+
+    private static void RestoreInheritedAccess(string path)
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var info = new FileInfo(path);
+            var security = info.GetAccessControl(AccessControlSections.Access);
+            security.RemoveAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.FullControl, AccessControlType.Allow));
+            security.SetAccessRuleProtection(isProtected: false, preserveInheritance: false);
+            info.SetAccessControl(security);
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or InvalidOperationException or PlatformNotSupportedException)
+        {
+            // Best-effort so filesystems without NTFS ACLs (e.g. FAT/exFAT) or restricted folders still commit cleanly.
+        }
+    }
+
+    private static string TempPath(string directory) =>
+        Path.Combine(directory, $".zeroframe-{RandomNumberGenerator.GetHexString(8, lowercase: true)}.tmp");
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Best-effort cleanup so a secondary delete error never masks the primary failure.
         }
     }
 
     private static void PrintUnreadable(IReadOnlyList<string> batches)
     {
         foreach (var id in batches)
-            Console.WriteLine($"Can't read batch {id} of the undo journal: another Zeroframe version may have written it. Skipped it here.");
+            CliOutput.Out.WriteLine($"Can't read batch {id} of the undo journal: another Zeroframe version may have written it. Skipped it here.");
     }
 
     /// <summary>Changes whose last undo failed, with the reason, so retrying isn't a guess.</summary>
     private static void PrintFailedUndo(LeftInEffect left, string indent)
     {
         foreach (var e in left.Changes.Where(e => e.Status == EntryStatus.RevertFailed))
-            Console.WriteLine($"{indent}Last undo of \"{e.Description}\" failed: {e.Error}");
+            CliOutput.Out.WriteLine($"{indent}Last undo of \"{NvidiaAudit.Printable(e.Description)}\" failed: {NvidiaAudit.Printable(e.Error ?? "")}");
     }
 
     private static void PrintSelection(Selection selection, string source)
     {
-        Console.WriteLine($"  Selection:  {source}; profiles {string.Join(", ", selection.Profiles)}");
+        CliOutput.Out.WriteLine($"  Selection:  {source}; profiles {string.Join(", ", selection.Profiles)}");
         if (selection.Include.Length > 0)
-            Console.WriteLine($"  Added:      {string.Join(", ", selection.Include)}");
+            CliOutput.Out.WriteLine($"  Added:      {string.Join(", ", selection.Include)}");
         if (selection.Exclude.Length > 0)
-            Console.WriteLine($"  Left out:   {string.Join(", ", selection.Exclude)}");
+            CliOutput.Out.WriteLine($"  Left out:   {string.Join(", ", selection.Exclude)}");
     }
 
     private static bool Confirm(string question, CommandLine line)
@@ -248,7 +363,7 @@ internal static partial class Commands
             return true;
         if (Console.IsInputRedirected)
             throw new UsageException("Can't ask for confirmation because input is redirected. Pass --yes.");
-        Console.Write($"{question} [y/N] ");
+        CliOutput.Out.Write($"{question} [y/N] ");
         return Console.ReadLine()?.Trim().ToLowerInvariant() is "y" or "yes";
     }
 

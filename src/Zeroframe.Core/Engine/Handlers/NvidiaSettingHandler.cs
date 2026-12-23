@@ -39,16 +39,21 @@ public sealed class NvidiaSettingHandler(PlatformContext platform)
         {
             return OpEvaluation.NotApplicable(refused.Message);
         }
+        if (op.Replaces is { Target: var certified } && read.Target != certified)
+            return OpEvaluation.NotApplicable(NvidiaAppSafety.Refuse(app, WrongProfile).Message);
         var current = read.Effective ?? new(setting.Default, NvidiaSettingSource.Default, UserValue: false);
         var from = current.Source == NvidiaSettingSource.Default ? " (driver default)"
             : current.Source != NvidiaSettingSource.Profile ? " (global)" : "";
         var satisfied = current.Value == target || AlsoDone(op, setting).Contains(current.Value);
-        // Once the value is in place the fix is done; until then, it applies only to the profile and value that its scan saw.
-        if (!satisfied && Changed(op, setting, read) is { } changed)
-            return OpEvaluation.NotApplicable(NvidiaAppSafety.Refuse(app, changed).Message);
+        // Once the value is in place on the certified profile the fix is done; until then, it applies only to the user value that its scan saw.
+        if (!satisfied && op.Replaces is { Value: var seen } && (setting.Parse(seen) is not { } expected || read.UserValue != expected))
+            return OpEvaluation.NotApplicable(NvidiaAppSafety.Refuse(app, WrongValue).Message);
         var note = !satisfied && Running(op) is { } running ? $"Close {running} before applying." : null;
         return OpEvaluation.Of(satisfied, setting.Show(current.Value) + from, setting.Show(target), note);
     }
+
+    private const string WrongProfile = "the profile is not the profile that the scan certified";
+    private const string WrongValue = "the profile does not hold the user value that the scan saw";
 
     private static IEnumerable<uint> AlsoDone(NvidiaSettingOp op, NvidiaSetting setting) => op.AlsoDone.Select(v => setting.Parse(v)!.Value);
 
@@ -59,8 +64,8 @@ public sealed class NvidiaSettingHandler(PlatformContext platform)
     private static string? Changed(NvidiaSettingOp op, NvidiaSetting setting, NvidiaAppSetting current) => op.Replaces switch
     {
         null => null,
-        { Target: var target } when current.Target != target => "the profile is not the profile that the scan certified",
-        { Value: var value } when current.UserValue != setting.Parse(value) => "the profile does not hold the user value that the scan saw",
+        { Target: var target } when current.Target != target => WrongProfile,
+        { Value: var value } when setting.Parse(value) is not { } expected || current.UserValue != expected => WrongValue,
         _ => null,
     };
 

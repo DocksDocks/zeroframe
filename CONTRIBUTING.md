@@ -1,13 +1,13 @@
-# Contributing to ZeroFrame
+# Contributing to Zeroframe
 
-ZeroFrame is a Windows 11 debloat and latency tool. Changes should remain understandable,
+Zeroframe is a Windows 11 debloat and latency tool. Changes should remain understandable,
 reversible and useful on a stock system. An NVIDIA GPU or a supported game is optional;
 general Windows features must work without either.
 
 ## Report a bug or propose a change
 
 Search [open issues](https://github.com/DocksDocks/zeroframe/issues) before creating one. For a
-bug, include the ZeroFrame version or commit, Windows edition and build, the shortest steps to
+bug, include the Zeroframe version or commit, Windows edition and build, the shortest steps to
 reproduce it, and what you expected instead. Mention whether the GUI or CLI was used, whether
 it was elevated, and the GPU or driver version only if relevant. For a proposed tweak, explain
 who benefits, link to evidence, and describe side effects and how to reverse it.

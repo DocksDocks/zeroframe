@@ -23,7 +23,7 @@ internal static class PowerShellRunner
     public static string Quote(string value) =>
         "'" + string.Concat(value.Select(c => SingleQuotes.Contains(c) ? new string(c, 2) : c.ToString())) + "'";
 
-    public static string Run(string script, TimeSpan? timeout = null)
+    internal static ProcessStartInfo CreateStartInfo(string script, Action<IDictionary<string, string?>>? seedEnvironment = null)
     {
         // Errors are written as plain text; without the try/catch PowerShell emits CLIXML on stderr.
         // Warnings and information would land on stdout and break the JSON. Access denied is marked
@@ -52,6 +52,7 @@ internal static class PowerShellRunner
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
+        seedEnvironment?.Invoke(start.Environment);
         // Started from a PowerShell 7 window, Zeroframe inherits a PSModulePath that lists PowerShell 7's modules first, which
         // Windows PowerShell finds but can't load (Get-AuthenticodeSignature then fails). Without the variable Windows
         // PowerShell builds its own default (about_PSModulePath).
@@ -59,6 +60,12 @@ internal static class PowerShellRunner
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand" })
             start.ArgumentList.Add(arg);
         start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(wrapped)));
+        return start;
+    }
+
+    internal static string Run(string script, TimeSpan? timeout = null, Action<IDictionary<string, string?>>? seedEnvironment = null)
+    {
+        var start = CreateStartInfo(script, seedEnvironment);
 
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Couldn't start PowerShell.");
         var stdout = process.StandardOutput.ReadToEndAsync();

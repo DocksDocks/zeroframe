@@ -150,13 +150,26 @@ public sealed class WindowsScanSources : IScanSources
 
     public IReadOnlyList<ServiceInfo> Services()
     {
-        var registry = new WindowsRegistry();
-        var services = new List<ServiceInfo>();
-        foreach (var service in ServiceController.GetServices())
+        var controllers = ServiceController.GetServices();
+        var installed = new List<(string Name, string DisplayName)>(controllers.Length);
+        try
         {
-            using (service)
-                services.Add(new ServiceInfo(service.ServiceName, service.DisplayName, StartOrNull(registry, service.ServiceName)));
+            foreach (var service in controllers)
+                installed.Add((service.ServiceName, service.DisplayName));
         }
+        finally
+        {
+            foreach (var service in controllers)
+                service.Dispose();
+        }
+        return Services(installed, new WindowsRegistry());
+    }
+
+    internal static IReadOnlyList<ServiceInfo> Services(IEnumerable<(string Name, string DisplayName)> installed, IRegistry registry)
+    {
+        var services = new List<ServiceInfo>();
+        foreach (var (name, displayName) in installed)
+            services.Add(new ServiceInfo(name, displayName, StartOrNull(registry, name)));
         return services;
     }
 

@@ -2313,7 +2313,7 @@ public sealed class DriverUpdateTests : IDisposable
         var psp = Installs.Preview(engine.Evaluate(PspFix), Catalog, fake.Processes)!;
         var lan = Installs.Preview(engine.Evaluate(ReleasedRealtekLan), Catalog, fake.Processes)!;
 
-        Assert.Equivalent(new PackagePreview("AMD PSP driver", "AMD", "Microsoft Windows Hardware Compatibility Publisher",
+        Assert.Equivalent(new PackagePreview("AMD PSP driver", "AMD",
             "Windows Update, or Microsoft's Update Catalog if Windows Update doesn't offer it and no organization or update policy manages this PC", "4.13.0.0 (Advanced Micro Devices Inc.)",
             "5.17.0.0 or newer", "5.46.0.0 (Update Catalog, checked 2026-10-29)",
             "about 338 KB", "No licence to accept: Zeroframe skips any update that asks for one.", Restart: true, MayRestart: false,

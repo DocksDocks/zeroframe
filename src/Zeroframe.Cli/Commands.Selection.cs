@@ -3,6 +3,7 @@ using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Engine;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
+using Zeroframe.Core.Scan;
 using Zeroframe.Core.Storage;
 
 namespace Zeroframe.Cli;
@@ -21,10 +22,10 @@ internal static partial class Commands
         if (changing)
         {
             s.SaveSelection(selection);
-            Console.WriteLine("Saved.");
+            CliOutput.Out.WriteLine("Saved.");
         }
         PrintSelection(selection, "saved");
-        Console.WriteLine($"  Selected:   {resolved.Tweaks.Count} tweaks"
+        CliOutput.Out.WriteLine($"  Selected:   {resolved.Tweaks.Count} tweaks"
             + (resolved.AddedDependencies.Count > 0 ? $", including {string.Join(", ", resolved.AddedDependencies)} as dependencies" : ""));
         return 0;
     }
@@ -41,7 +42,9 @@ internal static partial class Commands
         // The notes say what the file leaves out: what this version has no tweak for, such as an earlier version's pick of Edge.
         Resolve(s.Catalog, selection);
         SaveFile(path, JsonSerializer.SerializeToUtf8Bytes(SelectionEditor.Clean(selection, s.Catalog), ZeroframeJson.Options), overwrite: line.Has("yes"));
-        Console.WriteLine($"Saved {path}. On another PC: zeroframe apply --profile {CommandLine.Quote(path)}");
+        CliOutput.Out.WriteLine(NvidiaAudit.IsPrintable(path)
+            ? $"Saved {path}. On another PC: zeroframe apply --profile {CommandLine.Quote(path)}"
+            : $"Saved {path}. On another PC, pass this file to: zeroframe apply --profile <file>");
         return 0;
     }
 
@@ -80,7 +83,7 @@ internal static partial class Commands
     private static void PrintDroppedNotes(TweakCatalog catalog, Selection saved, Selection saving)
     {
         foreach (var note in SelectionResolver.Skipped(catalog, saved).Except(SelectionResolver.Skipped(catalog, saving)))
-            Console.WriteLine($"  Note:       {note}");
+            CliOutput.Out.WriteLine($"  Note:       {note}");
     }
 
     /// <summary>The tweak an id names; an app package Zeroframe keeps is refused with why, any other id it lacks as unknown.</summary>
@@ -108,10 +111,12 @@ internal static partial class Commands
     {
         var resolved = SelectionResolver.Resolve(catalog, selection);
         foreach (var warning in resolved.Warnings)
-            Console.WriteLine($"  Note:       {warning}");
+            CliOutput.Out.WriteLine($"  Note:       {warning}");
         foreach (var left in resolved.LeftOut)
-            Console.WriteLine($"  Note:       {left.Reason} To bring {left.All} back: zeroframe select --include {left.Need.Id}");
-        return resolved.Errors.Count == 0 ? resolved : throw new UsageException(string.Join(Environment.NewLine, resolved.Errors));
+            CliOutput.Out.WriteLine($"  Note:       {left.Reason} To bring {left.All} back: zeroframe select --include {left.Need.Id}");
+        return resolved.Errors.Count == 0
+            ? resolved
+            : throw new UsageException(string.Join(Environment.NewLine, resolved.Errors), resolved.Errors);
     }
 
     private static IReadOnlyList<LeftInEffect> Leftovers(Session session, Selection selection, out IReadOnlyList<string> unreadable) =>
@@ -130,27 +135,27 @@ internal static partial class Commands
         PrintUnreadable(unreadable);
         if (left.Count == 0)
             return;
-        Console.WriteLine();
-        Console.WriteLine(profile
+        CliOutput.Out.WriteLine();
+        CliOutput.Out.WriteLine(profile
             ? "Still in effect, but this profile doesn't make these changes (applying it leaves them as they are):"
             : "Still in effect, but setup no longer makes these changes (it leaves them as they are):");
         foreach (var l in left)
         {
             var title = session.Catalog.Find(l.TweakId)?.Title ?? "not in this version's catalog";
-            Console.WriteLine($"  {l.TweakId,-42} {title}"
+            CliOutput.Out.WriteLine($"  {l.TweakId,-42} {title}"
                 + (l.Selected ? $": {Changes(l.Changes.Count)} it no longer makes"
                     : l.NoLongerApplies ? ", no longer applies to this PC"
                     : profile ? ", not in this profile" : ", not in your selection"));
             if (l.Selected)
             {
                 foreach (var e in l.Changes)
-                    Console.WriteLine($"      {e.Description}");
+                    CliOutput.Out.WriteLine($"      {e.Description}");
             }
             PrintFailedUndo(l, "      ");
         }
-        Console.WriteLine($"  To undo them: zeroframe revert --all --tweak {string.Join(",", left.Select(l => l.TweakId))}");
+        CliOutput.Out.WriteLine($"  To undo them: zeroframe revert --all --tweak {string.Join(",", left.Select(l => l.TweakId))}");
         if (left.Any(l => l.Selected))
-            Console.WriteLine("  Then run zeroframe setup: it makes the changes the selected tweaks still make again.");
+            CliOutput.Out.WriteLine("  Then run zeroframe setup: it makes the changes the selected tweaks still make again.");
     }
 
     private static string Changes(int count) => count == 1 ? "1 change" : $"{count} changes";

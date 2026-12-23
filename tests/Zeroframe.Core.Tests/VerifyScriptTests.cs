@@ -141,6 +141,180 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
     [Fact]
     public void A_file_that_the_run_does_not_know_stays_with_its_folder() => Assert.Equal("0|True|True", run.Unit("folder-other"));
 
+    [Fact]
+    public void Get_verify_staged_file_matches_only_eight_lowercase_hex_staged_names() =>
+        Assert.Equal(".zeroframe-0123abcd.tmp|.zeroframe-fedcba98.tmp", run.Unit("staged-match"));
+
+    // ConvertTo-PrintableText in JobLauncher.ps1: BMP control/format/separators, supplementary Cf surrogate pairs,
+    // unpaired surrogates, and ordinary printable BMP + supplementary characters.
+
+    [Theory]
+    [InlineData("printable-plain", "VALORANT Global")]
+    [InlineData("printable-bmp", @"a\u0007\u001B\u0009\u000A\u000D\u200E\u200D\u2028\u2029b")]
+    [InlineData("printable-supp-cf", @"x\U000E0020y\U0001BCA0z")]
+    [InlineData("printable-unpaired-high", @"a\uD800b")]
+    [InlineData("printable-unpaired-low", @"a\uDC00b")]
+    [InlineData("printable-unpaired-end", @"a\uD800")]
+    [InlineData("printable-unpaired-reversed", @"\uDC00\uD800")]
+    public void Convert_to_printable_text_escapes_control_format_and_surrogates(string name, string expected) =>
+        Assert.Equal(expected, run.Unit(name));
+
+    [Fact]
+    public void Convert_to_printable_text_keeps_printable_supplementary_characters() =>
+        Assert.Equal("ok\U0001F600!", run.UnitUtf8("printable-supp-normal"));
+
+    // End-to-end Invoke-ChecklistHtml (V2) and Invoke-NvidiaNip (V9) runs against the compiled C# console stub inside
+    // real kill-on-close jobs.
+
+    [Fact]
+    public void Checklist_html_succeeds_and_removes_artifacts_for_valid_page()
+    {
+        var result = run.Case("v2-ok");
+        Assert.Equal("0", result.Code);
+        Assert.Contains("job closed, process ended", result.Text, StringComparison.Ordinal);
+        Assert.Contains("checklist html: ok", result.Text, StringComparison.Ordinal);
+        Assert.Empty(result.Left);
+    }
+
+    [Fact]
+    public void Checklist_html_fails_on_bad_html_and_cleans_up_staged_file()
+    {
+        var result = run.Case("v2-bad-staged");
+        Assert.Equal("1", result.Code);
+        Assert.Contains("checklist html: the page's first line is not <!doctype html>:", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("checklist html: ok", result.Text, StringComparison.Ordinal);
+        Assert.Empty(result.Left);
+    }
+
+    [Fact]
+    public void Checklist_html_leaves_unrelated_zeroframe_tmp_file_and_fails_cleanup()
+    {
+        var result = run.Case("v2-unrelated-tmp");
+        Assert.Equal("1", result.Code);
+        Assert.DoesNotContain("checklist html: ok", result.Text, StringComparison.Ordinal);
+        Assert.Contains("checklist html: could not remove", result.Text, StringComparison.Ordinal);
+        Assert.Contains(result.Left, item => item.EndsWith(@"\.zeroframe-notes.tmp", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Left, item => item.EndsWith(".log", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(result.Left, item => item.EndsWith("checklist.html", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Checklist_html_removes_log_and_fails_when_listing_staged_files_throws()
+    {
+        var result = run.Case("v2-list-error");
+        Assert.Equal("1", result.Code);
+        Assert.Contains("Couldn't list", result.Text, StringComparison.Ordinal);
+        Assert.Contains("checklist html: could not list", result.Text, StringComparison.Ordinal);
+        Assert.Contains("simulated list failure", result.Text, StringComparison.Ordinal);
+        Assert.Contains("checklist html: could not remove", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("checklist html: ok", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(result.Left, item => item.EndsWith(".log", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(result.Left, item => item.EndsWith("checklist.html", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(result.Left, item => item.EndsWith(@"\.zeroframe-deadbeef.tmp", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Nvidia_nip_succeeds_without_expect_profile_and_removes_artifacts()
+    {
+        var result = run.Case("v9-ok");
+        Assert.Equal("0", result.Code);
+        Assert.Contains("nvidia nip: ok", result.Text, StringComparison.Ordinal);
+        Assert.Empty(result.Left);
+    }
+
+    [Fact]
+    public void Nvidia_nip_succeeds_with_matching_expect_profile_and_removes_artifacts()
+    {
+        var result = run.Case("v9-ok-expect");
+        Assert.Equal("0", result.Code);
+        Assert.Contains("nvidia nip: ok", result.Text, StringComparison.Ordinal);
+        Assert.Empty(result.Left);
+    }
+
+    [Fact]
+    public void Nvidia_nip_fails_on_bad_xml_and_removes_artifacts()
+    {
+        var result = run.Case("v9-bad-xml");
+        Assert.Equal("1", result.Code);
+        Assert.Contains("nvidia nip: the file is not XML:", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("nvidia nip: ok", result.Text, StringComparison.Ordinal);
+        Assert.Empty(result.Left);
+    }
+
+    [Fact]
+    public void Nvidia_nip_escapes_control_and_supplementary_format_characters_in_profile_names()
+    {
+        var result = run.Case("v9-spoofed-profile");
+        Assert.Equal("1", result.Code);
+        var failureLine = Assert.Single(result.Lines, line => line.StartsWith("nvidia nip: the file holds no Profile", StringComparison.Ordinal));
+        Assert.Contains(@"Fake\u0009\u000A\u202E\U000E0020\U0001BCA0Profile", failureLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("\t", failureLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u202E", failureLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("\U000E0020", failureLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("\U0001BCA0", failureLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("nvidia nip: ok", result.Text, StringComparison.Ordinal);
+        Assert.Empty(result.Left);
+    }
+
+    [Theory]
+    [InlineData("v9-nothing")]
+    [InlineData("v9-nothing-indented")]
+    public void Nvidia_nip_accepts_terminal_nothing_to_save_line(string name)
+    {
+        var result = run.Case(name);
+        Assert.Equal("0", result.Code);
+        Assert.Contains("There is nothing to save, so Zeroframe did not write ", result.Text, StringComparison.Ordinal);
+        Assert.Contains("nvidia nip: ok", result.Text, StringComparison.Ordinal);
+        Assert.Empty(result.Left);
+    }
+
+    [Fact]
+    public void Nvidia_nip_rejects_spoofed_earlier_nothing_to_save_line()
+    {
+        var result = run.Case("v9-nothing-spoofed");
+        Assert.Equal("1", result.Code);
+        Assert.Contains("the last line of its output is not", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("nvidia nip: ok", result.Text, StringComparison.Ordinal);
+        Assert.Empty(result.Left);
+    }
+
+    [Fact]
+    public void Nvidia_nip_matches_escaped_path_with_format_character_in_nothing_to_save_line()
+    {
+        var result = run.Case("v9-nothing-bidi-path");
+        Assert.Equal("0", result.Code);
+        Assert.Contains(@"\u200E", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u200E", result.Text, StringComparison.Ordinal);
+        Assert.Contains("nvidia nip: ok", result.Text, StringComparison.Ordinal);
+        Assert.Empty(result.Left);
+    }
+
+    [Fact]
+    public void Nvidia_nip_cleans_up_staged_file_on_failure()
+    {
+        var result = run.Case("v9-staged-cleanup");
+        Assert.Equal("1", result.Code);
+        Assert.Contains("nvidia nip: the file is not XML:", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("nvidia nip: ok", result.Text, StringComparison.Ordinal);
+        Assert.Empty(result.Left);
+    }
+
+    [Fact]
+    public void Nvidia_nip_removes_log_and_fails_when_listing_staged_files_throws()
+    {
+        var result = run.Case("v9-list-error");
+        Assert.Equal("1", result.Code);
+        Assert.Contains("Couldn't list", result.Text, StringComparison.Ordinal);
+        var listLine = Assert.Single(result.Lines, line => line.StartsWith("nvidia nip: could not list", StringComparison.Ordinal));
+        Assert.Contains(@"list\u200Efail", listLine, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u200E", result.Text, StringComparison.Ordinal);
+        Assert.Contains("nvidia nip: could not remove", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("nvidia nip: ok", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(result.Left, item => item.EndsWith(".log", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(result.Left, item => item.EndsWith("nvidia.nip", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(result.Left, item => item.EndsWith(@"\.zeroframe-beef0123.tmp", StringComparison.Ordinal));
+    }
+
     /// <summary>One PowerShell run for every case, which compiles the launcher once.</summary>
     public sealed class ScriptRun : IDisposable
     {
@@ -207,10 +381,127 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
             }
             """;
 
+        /// <summary>
+        /// Tiny C# 5 console stub compiled once via Add-Type -OutputType ConsoleApplication for end-to-end
+        /// Invoke-ChecklistHtml and Invoke-NvidiaNip tests inside real kill-on-close jobs.
+        /// </summary>
+        private const string CliStub = """
+            using System;
+            using System.Globalization;
+            using System.IO;
+            using System.Text;
+
+            public static class VerifyCliStub
+            {
+                public static int Main(string[] args)
+                {
+                    Console.OutputEncoding = new UTF8Encoding(false);
+                    string mode = Environment.GetEnvironmentVariable("ZEROFRAME_TEST_MODE") ?? "";
+                    string stage = Environment.GetEnvironmentVariable("ZEROFRAME_TEST_STAGE") ?? "";
+                    string exitText = Environment.GetEnvironmentVariable("ZEROFRAME_TEST_EXIT") ?? "0";
+                    string outputPath = args.Length >= 3 ? args[2] : "";
+                    if (stage.Length > 0 && outputPath.Length > 0)
+                    {
+                        string folder = Path.GetDirectoryName(outputPath);
+                        if (!string.IsNullOrEmpty(folder))
+                            File.WriteAllText(Path.Combine(folder, stage), "staged", new UTF8Encoding(false));
+                    }
+                    if (mode == "checklist-ok")
+                    {
+                        File.WriteAllText(outputPath, "<!doctype html>\n<html><head>\n<title>Zeroframe checklist</title>\n</head><body>ok</body></html>\n", new UTF8Encoding(false));
+                    }
+                    else if (mode == "checklist-bad-html")
+                    {
+                        Console.WriteLine("stub checklist bad html");
+                        File.WriteAllText(outputPath, "<html><body>bad</body></html>\n", new UTF8Encoding(false));
+                    }
+                    else if (mode == "nip-ok")
+                    {
+                        File.WriteAllText(outputPath, "<ArrayOfProfile><Profile><ProfileName>VALORANT</ProfileName><Settings><ProfileSetting><SettingID>1</SettingID><SettingValue>2</SettingValue></ProfileSetting></Settings></Profile></ArrayOfProfile>", new UTF8Encoding(false));
+                    }
+                    else if (mode == "nip-bad-xml")
+                    {
+                        Console.WriteLine("stub bad xml");
+                        File.WriteAllText(outputPath, "<ArrayOfProfile><Profile>", new UTF8Encoding(false));
+                    }
+                    else if (mode == "nip-spoofed-profile")
+                    {
+                        File.WriteAllText(outputPath, "<ArrayOfProfile><Profile><ProfileName>Fake&#x9;&#xA;&#x202E;&#xE0020;&#x1BCA0;Profile</ProfileName><Settings><ProfileSetting><SettingID>1</SettingID><SettingValue>2</SettingValue></ProfileSetting></Settings></Profile></ArrayOfProfile>", new UTF8Encoding(false));
+                    }
+                    else if (mode == "nip-nothing")
+                    {
+                        Console.WriteLine("Reading NVIDIA profiles...");
+                        Console.WriteLine("There is nothing to save, so Zeroframe did not write " + Printable(outputPath) + ".");
+                        Console.WriteLine("");
+                        Console.WriteLine("");
+                    }
+                    else if (mode == "nip-nothing-indented")
+                    {
+                        Console.WriteLine("Reading NVIDIA profiles...");
+                        Console.WriteLine("  There is nothing to save, so Zeroframe did not write " + Printable(outputPath) + ".");
+                        Console.WriteLine("");
+                    }
+                    else if (mode == "nip-nothing-spoofed")
+                    {
+                        Console.WriteLine("There is nothing to save, so Zeroframe did not write " + Printable(outputPath) + ".");
+                        Console.WriteLine("Spoofed trailing line");
+                    }
+                    int code;
+                    return int.TryParse(exitText, out code) ? code : 0;
+                }
+
+                private static bool IsEscaped(UnicodeCategory category)
+                {
+                    return category == UnicodeCategory.Control
+                        || category == UnicodeCategory.Format
+                        || category == UnicodeCategory.LineSeparator
+                        || category == UnicodeCategory.ParagraphSeparator;
+                }
+
+                private static string Printable(string text)
+                {
+                    var printable = new StringBuilder();
+                    for (int i = 0; i < text.Length; i++)
+                    {
+                        if (char.IsSurrogatePair(text, i))
+                        {
+                            if (IsEscaped(CharUnicodeInfo.GetUnicodeCategory(text, i)))
+                                printable.AppendFormat("\\U{0:X8}", char.ConvertToUtf32(text, i));
+                            else
+                            {
+                                printable.Append(text[i]);
+                                printable.Append(text[i + 1]);
+                            }
+                            i++;
+                        }
+                        else if (char.IsSurrogate(text[i]))
+                        {
+                            printable.AppendFormat("\\u{0:X4}", (int)text[i]);
+                        }
+                        else if (IsEscaped(CharUnicodeInfo.GetUnicodeCategory(text[i])))
+                        {
+                            printable.AppendFormat("\\u{0:X4}", (int)text[i]);
+                        }
+                        else
+                        {
+                            printable.Append(text[i]);
+                        }
+                    }
+                    return printable.ToString();
+                }
+            }
+            """;
+
+        public sealed record CaseOutcome(string Code, string[] Left, string Text)
+        {
+            public string[] Lines => Text.Length == 0 ? [] : Text.Split('\n');
+        }
+
         private readonly TempFolder _files = new();
         private readonly Dictionary<string, PageServer> _servers;
         private readonly Dictionary<string, string> _units = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _probes = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, CaseOutcome> _cases = new(StringComparer.Ordinal);
         private readonly Dictionary<string, PageServer.Outcome> _outcomes = new(StringComparer.Ordinal);
 
         public ScriptRun()
@@ -265,6 +556,17 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
                     _units[line[5..equals]] = line[(equals + 1)..];
                 if (line.StartsWith("probe:", StringComparison.Ordinal) && equals > 6)
                     _probes[line[6..equals]] = line[(equals + 1)..];
+                if (line.StartsWith("case:", StringComparison.Ordinal) && equals > 5)
+                {
+                    var parts = line[(equals + 1)..].Split('|', 3);
+                    if (parts.Length == 3)
+                    {
+                        var leftText = Encoding.UTF8.GetString(Convert.FromBase64String(parts[1]));
+                        var left = leftText.Length == 0 ? [] : leftText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                        var text = Encoding.UTF8.GetString(Convert.FromBase64String(parts[2]));
+                        _cases[line[5..equals]] = new CaseOutcome(parts[0], left, text);
+                    }
+                }
             }
             // Every server ends its case now (the stalling one too), so each one's own outcome is known.
             foreach (var (name, server) in _servers)
@@ -276,6 +578,11 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
 
         public string Unit(string name) =>
             _units.TryGetValue(name, out var value) ? value : throw new InvalidOperationException($"No result for {name}:\n{Output}");
+
+        public string UnitUtf8(string name) => Encoding.UTF8.GetString(Convert.FromBase64String(Unit(name)));
+
+        public CaseOutcome Case(string name) =>
+            _cases.TryGetValue(name, out var value) ? value : throw new InvalidOperationException($"No result for {name}:\n{Output}");
 
         /// <summary>A race case: how often the shadowed Test-Path ran, and what the helper gave.</summary>
         public (int Calls, string Result) Race(string name)
@@ -301,7 +608,10 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
 
         private string RunScript()
         {
-            var launcher = Path.Combine(HostTests.RepoRoot(), ".agents", "skills", "verify", "scripts", "JobLauncher.ps1");
+            var scriptsDir = Path.Combine(HostTests.RepoRoot(), ".agents", "skills", "verify", "scripts");
+            var launcher = Path.Combine(scriptsDir, "JobLauncher.ps1");
+            var checklistScript = Path.Combine(scriptsDir, "checklist-html.ps1");
+            var nvidiaNipScript = Path.Combine(scriptsDir, "nvidia-nip.ps1");
             var late = _files.Track("late.instance");
             var never = Path.Combine(_files.Root, "never.instance");
             var folder = Path.Combine(_files.Root, "folder.instance");
@@ -316,12 +626,30 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
             _files.Write(@"folder-held\.zeroframe-4567cdef.tmp", "staged");
             _files.Write(@"folder-other\.zeroframe-89ab0123.tmp", "staged");
             _files.Write(@"folder-other\kept.txt", "kept");
+            _files.Write(@"staged-match\.zeroframe-0123abcd.tmp", "match1");
+            _files.Write(@"staged-match\.zeroframe-fedcba98.tmp", "match2");
+            _files.Write(@"staged-match\.zeroframe-notes.tmp", "ignore-notes");
+            _files.Write(@"staged-match\.zeroframe-1234567890.tmp", "ignore-10hex");
+            _files.Write(@"staged-match\.zeroframe-ABCDEF12.tmp", "ignore-upper");
+            _files.Write(@"staged-match\.zeroframe-1234567.tmp", "ignore-7hex");
+            _files.Write(@"staged-match\kept.txt", "ignore-other");
+            var cliStub = _files.Track("cli-stub.exe");
+            var fakeRepo = Path.Combine(_files.Root, "fake-repo");
+            Directory.CreateDirectory(Path.Combine(fakeRepo, ".git"));
+            var bidiRepo = Path.Combine(_files.Root, "repo-\u200E-bidi");
+            Directory.CreateDirectory(Path.Combine(bidiRepo, ".git"));
             var probes = string.Join(", ", _servers.Select(s => $"@('{s.Key}', '{s.Value.Url}')"));
             var script = $$"""
                 $ErrorActionPreference = 'Stop'
                 . {{Quote(launcher)}}
+                . {{Quote(checklistScript)}}
+                . {{Quote(nvidiaNipScript)}}
                 Add-Type -TypeDefinition @'
                 {{ScriptedStream}}
+                '@
+                $cliStub = {{Quote(cliStub)}}
+                Add-Type -OutputAssembly $cliStub -OutputType ConsoleApplication -TypeDefinition @'
+                {{CliStub}}
                 '@
                 function New-JobStandIn($Ended) {
                     $job = [pscustomobject]@{ Ended = $Ended }
@@ -470,6 +798,79 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
                 try { "unit:folder-held=$(Remove-Scripted 'folder-held')" } finally { $holder.Dispose() }
                 [void](Remove-Scripted 'folder-held')
                 "unit:folder-other=$(Remove-Scripted 'folder-other')|$(Test-Path -LiteralPath (Join-Path $folders 'folder-other\kept.txt'))"
+
+                # Get-VerifyStagedFile matches only .zeroframe-<8 lowercase hex>.tmp.
+                $stagedMatch = @(Get-VerifyStagedFile (Join-Path $folders 'staged-match') | ForEach-Object { [IO.Path]::GetFileName($_) } | Sort-Object)
+                "unit:staged-match=$($stagedMatch -join '|')"
+
+                # ConvertTo-PrintableText: BMP control/format/separators, supplementary Cf, unpaired surrogates, printable text.
+                "unit:printable-plain=$(ConvertTo-PrintableText 'VALORANT Global')"
+                "unit:printable-bmp=$(ConvertTo-PrintableText "a$([char]0x0007)$([char]0x001B)$([char]0x0009)$([char]0x000A)$([char]0x000D)$([char]0x200E)$([char]0x200D)$([char]0x2028)$([char]0x2029)b")"
+                "unit:printable-supp-cf=$(ConvertTo-PrintableText "x$([char]::ConvertFromUtf32(0xE0020))y$([char]::ConvertFromUtf32(0x1BCA0))z")"
+                "unit:printable-supp-normal=$([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-PrintableText "ok$([char]::ConvertFromUtf32(0x1F600))!"))))"
+                "unit:printable-unpaired-high=$(ConvertTo-PrintableText "a$([char]0xD800)b")"
+                "unit:printable-unpaired-low=$(ConvertTo-PrintableText "a$([char]0xDC00)b")"
+                "unit:printable-unpaired-end=$(ConvertTo-PrintableText "a$([char]0xD800)")"
+                "unit:printable-unpaired-reversed=$(ConvertTo-PrintableText "$([char]0xDC00)$([char]0xD800)")"
+
+                # End-to-end Invoke-ChecklistHtml and Invoke-NvidiaNip runs against the compiled C# stub.
+                $fakeRepo = {{Quote(fakeRepo)}}
+                $bidiRepo = {{Quote(bidiRepo)}}
+                function Invoke-VerifyCase([string]$Name, [string]$Repo, [string]$Mode, [string]$Stage, [string]$ExitCode, [scriptblock]$Run) {
+                    $verifyDir = Join-Path (Join-Path $Repo '.git') 'zeroframe-verify'
+                    $env:ZEROFRAME_TEST_MODE = $Mode
+                    $env:ZEROFRAME_TEST_STAGE = $Stage
+                    $env:ZEROFRAME_TEST_EXIT = $ExitCode
+                    try {
+                        $all = @(& $Run 6>&1)
+                        $info = @($all | Where-Object { $_ -is [Management.Automation.InformationRecord] } | ForEach-Object {
+                            if ($_.MessageData -is [Management.Automation.HostInformationMessage]) { $_.MessageData.Message } else { "$($_.MessageData)" }
+                        })
+                        $out = @($all | Where-Object { $_ -isnot [Management.Automation.InformationRecord] })
+                        $code = if ($out.Count -eq 1) { "$($out[0])" } else { "unexpected($($out.Count)):$($out -join ',')" }
+                        $leftItems = @()
+                        if (Test-Path -LiteralPath $verifyDir -PathType Container) {
+                            $leftItems = @(Get-ChildItem -LiteralPath $verifyDir -Recurse -Force | ForEach-Object {
+                                $rel = $_.FullName.Substring($verifyDir.Length + 1)
+                                if ($_.PSIsContainer) { "dir:$rel" } else { "file:$rel" }
+                            } | Sort-Object)
+                        }
+                        $textB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($info -join "`n")))
+                        $leftB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($leftItems -join "`n")))
+                        "case:$Name=$code|$leftB64|$textB64"
+                    }
+                    finally {
+                        Remove-Item Env:ZEROFRAME_TEST_MODE -ErrorAction SilentlyContinue
+                        Remove-Item Env:ZEROFRAME_TEST_STAGE -ErrorAction SilentlyContinue
+                        Remove-Item Env:ZEROFRAME_TEST_EXIT -ErrorAction SilentlyContinue
+                        if (Test-Path -LiteralPath $verifyDir -PathType Container) {
+                            Get-ChildItem -LiteralPath $verifyDir -Recurse -File -Force | Remove-Item -Force
+                            Get-ChildItem -LiteralPath $verifyDir -Recurse -Directory -Force | Sort-Object { $_.FullName.Length } -Descending | ForEach-Object { [IO.Directory]::Delete($_.FullName) }
+                        }
+                    }
+                }
+
+                Invoke-VerifyCase 'v2-ok' $fakeRepo 'checklist-ok' '' '0' { Invoke-ChecklistHtml $fakeRepo $cliStub }
+                Invoke-VerifyCase 'v2-bad-staged' $fakeRepo 'checklist-bad-html' '.zeroframe-0123abcd.tmp' '0' { Invoke-ChecklistHtml $fakeRepo $cliStub }
+                Invoke-VerifyCase 'v2-unrelated-tmp' $fakeRepo 'checklist-ok' '.zeroframe-notes.tmp' '0' { Invoke-ChecklistHtml $fakeRepo $cliStub }
+                Invoke-VerifyCase 'v2-list-error' $fakeRepo 'checklist-ok' '.zeroframe-deadbeef.tmp' '0' {
+                    function Get-VerifyStagedFile([string]$Folder) { throw [IO.IOException]::new('simulated list failure') }
+                    Invoke-ChecklistHtml $fakeRepo $cliStub
+                }
+
+                Invoke-VerifyCase 'v9-ok' $fakeRepo 'nip-ok' '' '0' { Invoke-NvidiaNip $fakeRepo $cliStub '' }
+                Invoke-VerifyCase 'v9-ok-expect' $fakeRepo 'nip-ok' '' '0' { Invoke-NvidiaNip $fakeRepo $cliStub 'VALORANT' }
+                Invoke-VerifyCase 'v9-bad-xml' $fakeRepo 'nip-bad-xml' '' '0' { Invoke-NvidiaNip $fakeRepo $cliStub '' }
+                Invoke-VerifyCase 'v9-spoofed-profile' $fakeRepo 'nip-spoofed-profile' '' '0' { Invoke-NvidiaNip $fakeRepo $cliStub 'VALORANT' }
+                Invoke-VerifyCase 'v9-nothing' $fakeRepo 'nip-nothing' '' '0' { Invoke-NvidiaNip $fakeRepo $cliStub '' }
+                Invoke-VerifyCase 'v9-nothing-indented' $fakeRepo 'nip-nothing-indented' '' '0' { Invoke-NvidiaNip $fakeRepo $cliStub '' }
+                Invoke-VerifyCase 'v9-nothing-spoofed' $fakeRepo 'nip-nothing-spoofed' '' '0' { Invoke-NvidiaNip $fakeRepo $cliStub '' }
+                Invoke-VerifyCase 'v9-nothing-bidi-path' $bidiRepo 'nip-nothing' '' '0' { Invoke-NvidiaNip $bidiRepo $cliStub '' }
+                Invoke-VerifyCase 'v9-staged-cleanup' $fakeRepo 'nip-bad-xml' '.zeroframe-89abcdef.tmp' '0' { Invoke-NvidiaNip $fakeRepo $cliStub '' }
+                Invoke-VerifyCase 'v9-list-error' $fakeRepo 'nip-ok' '.zeroframe-beef0123.tmp' '0' {
+                    function Get-VerifyStagedFile([string]$Folder) { throw [IO.IOException]::new("list$([char]0x200E)fail") }
+                    Invoke-NvidiaNip $fakeRepo $cliStub ''
+                }
                 """;
             var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
             {

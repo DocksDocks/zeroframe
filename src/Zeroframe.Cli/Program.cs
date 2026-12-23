@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.Data.Sqlite;
+using Zeroframe.Core.Scan;
 using Zeroframe.Core.Sessions;
 
 namespace Zeroframe.Cli;
@@ -12,25 +13,41 @@ internal static class Program
         return Run(args, Console.Error);
     }
 
-    internal static int Run(string[] args, TextWriter errorOutput, Func<CommandLine, int>? execute = null)
+    internal static int Run(string[] args, TextWriter errorOutput, Func<CommandLine, int>? execute = null, Session? session = null)
     {
         // The errors below, which can quote text from the PC, follow the output rule of the commands.
-        var error = new PrintableWriter(errorOutput);
+        using var error = new PrintableWriter(errorOutput);
         try
         {
             var line = CommandLine.Parse(args);
-            return execute is null ? Commands.Run(line) : execute(line);
+            return execute is null ? Commands.Run(line, session, error: errorOutput) : execute(line);
         }
         catch (UsageException e)
         {
-            error.WriteLine(e.Message);
+            if (e.Lines is { Count: > 0 } lines)
+            {
+                foreach (var line in lines)
+                    error.WriteLine(line);
+            }
+            else
+            {
+                error.WriteLine(e.Message);
+            }
             error.WriteLine("See \"zeroframe help\".");
             return 2;
         }
         catch (NeedsAdminException)
         {
-            error.WriteLine("This needs admin rights. Open Terminal as administrator and run:");
-            error.WriteLine("  " + string.Join(' ', args.Prepend(Environment.ProcessPath ?? "zeroframe").Select(CommandLine.Quote)));
+            var commandArgs = args.Prepend(Environment.ProcessPath ?? "zeroframe").ToArray();
+            if (commandArgs.All(NvidiaAudit.IsPrintable))
+            {
+                error.WriteLine("This needs admin rights. Open Terminal as administrator and run:");
+                error.WriteLine("  " + string.Join(' ', commandArgs.Select(CommandLine.Quote)));
+            }
+            else
+            {
+                error.WriteLine("This needs admin rights. Open Terminal as administrator and run the same command again.");
+            }
             return 1;
         }
         catch (SqliteException e)

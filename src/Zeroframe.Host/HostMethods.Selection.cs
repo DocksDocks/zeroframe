@@ -1,6 +1,5 @@
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Engine;
-using Zeroframe.Core.Model;
 using Zeroframe.Core.Storage;
 using Zeroframe.Host.Contract;
 
@@ -125,18 +124,9 @@ internal sealed partial class HostMethods
         IReadOnlyCollection<string> exclude)
     {
         var saved = SavedSelection() ?? new Selection();
-        var leftOut = new OrderedDictionary<string, string[]>(StringComparer.Ordinal);
         if (exclude.Count > 0)
-        {
-            var resolved = Resolve(saved);
-            foreach (var need in exclude)
-            {
-                foreach (var dependent in SelectionEditor.Dependents(resolved, need).Except(exclude))
-                    leftOut[dependent] = leftOut.TryGetValue(dependent, out var needs) ? [.. needs, need] : [need];
-            }
-        }
-        var back = SelectionEditor.Back(saved, include);
-        var updated = SelectionEditor.Modify(saved, Catalog, [.. include, .. back], exclude, leftOut: leftOut);
+            Resolve(saved);
+        var (updated, leftOut, back) = SelectionEditor.Choose(saved, Catalog, include, exclude);
         Resolve(updated);
         SaveSelection(updated);
         return (leftOut, back);
@@ -144,70 +134,9 @@ internal sealed partial class HostMethods
 
     private List<string> Titles(IEnumerable<string> ids) => ids.Select(id => Catalog.Find(id)!.Title).ToList();
 
-    /// <summary>
-    /// Takes what an undone run added to the saved selection back out, so setup doesn't make its changes again: defaults
-    /// stay defaults, and setup asks about its choices again. A tweak picked since that needs one the run took out of
-    /// the excludes keeps it out of them. A selection this version can't read stays as it is, so the undo still finishes.
-    /// </summary>
-    /// <param name="undone">Tweaks of the batch an earlier undo took out of effect, which stay as they are: undoing one alone
-    /// left it out already, and it may have been picked again since, by a later run or after a retried undo. So do the
-    /// tweaks a later run still has in effect: picking one this run had brought back changed nothing in the selection, so
-    /// only this run's edit holds it.</param>
-    /// <param name="elsewhere">Tweaks this undo left in effect for another account or because a newer batch touches their settings (<see cref="Elsewhere"/>), which
-    /// stay too.</param>
-    private void TakeBack(SqliteJournalStore store, JournalBatch batch, IReadOnlySet<string> undone, IReadOnlySet<string> elsewhere)
-    {
-        if (batch.Selection is not { } recorded)
-            return;
-        var kept = AppliedSince(store, batch.Id);
-        kept.UnionWith(undone);
-        kept.UnionWith(elsewhere);
-        var edit = new SelectionEdit([.. recorded.Included.Except(kept)], [.. recorded.Unexcluded.Except(kept)]);
-        Selection? saved;
-        try
-        {
-            saved = SavedSelection();
-        }
-        catch (RpcException e) when (e.Code == "storage")
-        {
-            return;
-        }
-        if (saved is null)
-            return;
-        // A run from before a split made the new tweak's change under the old one, so it goes back out with the old one,
-        // unless it's picked on its own.
-        var split = SelectionEditor.SplitOff(Catalog, edit.Unexcluded, batch.Entries).Where(id => !saved.Include.Contains(id) && !kept.Contains(id));
-        edit = edit with { Unexcluded = [.. edit.Unexcluded, .. split] };
-        var updated = SelectionEditor.TakeBack(saved, edit);
-        if (SelectionResolver.Resolve(Catalog, updated).Errors.Count > 0)
-            updated = SelectionEditor.TakeBack(saved, edit with { Unexcluded = [] });
-        SaveSelection(updated);
-    }
-
-    /// <summary>Tweaks with changes still in effect from runs after the batch; batches that can't be read are skipped.</summary>
-    private static HashSet<string> AppliedSince(SqliteJournalStore store, string batchId)
-    {
-        var later = store.List().TakeWhile(b => b.Id != batchId).Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
-        return store.InEffect().Where(t => t.Batches.Any(later.Contains)).Select(t => t.TweakId).ToHashSet(StringComparer.Ordinal);
-    }
-
     /// <summary>Leaves undone tweaks out of setup, with the selected tweaks that need them; those of them setup chose until now.</summary>
     /// <param name="batch">The batch they were undone from, which names the app packages they removed.</param>
-    private List<LeftOutTweak> LeaveOut(IReadOnlyCollection<string> ids, JournalBatch batch)
-    {
-        // Undoing a tweak from before a split undid the new tweak's change with it.
-        ids = [.. ids, .. SelectionEditor.SplitOff(Catalog, ids, batch.Entries)];
-        var saved = SavedSelection() ?? new Selection();
-        var chosen = Chosen(saved);
-        var drop = ids.Where(chosen.Contains).ToList();
-        // One that leaving another out left out already is out on purpose now, so picking that other again leaves it out.
-        var recorded = ids.Where(id => !chosen.Contains(id) && saved.BackWith.ContainsKey(id)).ToList();
-        if (drop.Count + recorded.Count == 0)
-            return [];
-        // Selecting an app again, or applying a tweak again, brings back what leaving it out left out (Back), so those need
-        // no step of their own. An undone tweak does, even one that needs another undone with it.
-        var leftOut = ChooseIds([], [.. drop, .. recorded]).LeftOut;
-        return [.. drop.Concat(leftOut.Keys).Select(id => Catalog.Find(id)!)
-            .Select(t => new LeftOutTweak(t.Id, Title(t, batch.Entries), t.Category, leftOut.TryGetValue(t.Id, out var needs) ? needs[0] : null))];
-    }
+    private List<LeftOutTweak> LeaveOut(IReadOnlyCollection<string> ids, JournalBatch batch) =>
+        [.. RevertSelection.LeaveOut(Catalog, Settings, ids, batch)
+            .Select(t => new LeftOutTweak(t.Id, t.Title, t.Category, t.BackWith))];
 }

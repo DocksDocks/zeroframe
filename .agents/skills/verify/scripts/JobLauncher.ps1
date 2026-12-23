@@ -626,6 +626,39 @@ function Test-PageServes([string]$Url, [string]$Marker, [Diagnostics.Stopwatch]$
     }
 }
 
+# Text, such as a path, error message or profile name, as part of one line: each control character, line or paragraph
+# separator, format character and unpaired surrogate becomes \uXXXX (BMP) or \UXXXXXXXX (supplementary), as
+# NvidiaAudit.Printable writes the names in the CLI's output. So the text cannot end the line, add a line, or send the
+# terminal a command.
+function ConvertTo-PrintableText([string]$Text) {
+    if ($null -eq $Text) { return '' }
+    $escaped = @([Globalization.UnicodeCategory]::Control, [Globalization.UnicodeCategory]::Format,
+        [Globalization.UnicodeCategory]::LineSeparator, [Globalization.UnicodeCategory]::ParagraphSeparator)
+    $printable = New-Object Text.StringBuilder
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        if ([char]::IsSurrogatePair($Text, $i)) {
+            if ($escaped -contains [Globalization.CharUnicodeInfo]::GetUnicodeCategory($Text, $i)) {
+                [void]$printable.AppendFormat('\U{0:X8}', [char]::ConvertToUtf32($Text, $i))
+            }
+            else {
+                [void]$printable.Append($Text[$i])
+                [void]$printable.Append($Text[$i + 1])
+            }
+            $i++
+        }
+        elseif ([char]::IsSurrogate($Text[$i])) {
+            [void]$printable.AppendFormat('\u{0:X4}', [int]$Text[$i])
+        }
+        elseif ($escaped -contains [Globalization.CharUnicodeInfo]::GetUnicodeCategory($Text[$i])) {
+            [void]$printable.AppendFormat('\u{0:X4}', [int]$Text[$i])
+        }
+        else {
+            [void]$printable.Append($Text[$i])
+        }
+    }
+    $printable.ToString()
+}
+
 # Removes one file a verify script wrote, and says so when it can't. A file already gone is no failure.
 function Remove-VerifyFile([string]$Path) {
     if (-not $Path) { return }
@@ -636,7 +669,7 @@ function Remove-VerifyFile([string]$Path) {
         # Gone already: nothing to remove.
     }
     catch {
-        Write-Host "Couldn't remove ${Path}: $($_.Exception.Message)"
+        Write-Host "Couldn't remove $(ConvertTo-PrintableText $Path): $(ConvertTo-PrintableText $_.Exception.Message)"
     }
 }
 
@@ -652,7 +685,7 @@ function New-VerifyFolder([string]$Root, [string]$Prefix) {
 # Each new file that the CLI wrote in $Folder and did not put at the path of the file that it saves.
 function Get-VerifyStagedFile([string]$Folder) {
     if ($Folder -and (Test-Path -LiteralPath $Folder -PathType Container)) {
-        Get-ChildItem -LiteralPath $Folder -File -Force | Where-Object { $_.Name -like '.zeroframe-*.tmp' } | ForEach-Object { $_.FullName }
+        Get-ChildItem -LiteralPath $Folder -File -Force | Where-Object { $_.Name -cmatch '^\.zeroframe-[0-9a-f]{8}\.tmp$' } | ForEach-Object { $_.FullName }
     }
 }
 
@@ -660,13 +693,20 @@ function Get-VerifyStagedFile([string]$Folder) {
 # unless the run left another file there. It never removes a file that it does not know, and it says so for each one
 # that it cannot remove, as Remove-VerifyFile does.
 function Remove-VerifyFolder([string]$Folder) {
-    foreach ($staged in @(Get-VerifyStagedFile $Folder)) { Remove-VerifyFile $staged }
+    $stagedFiles = @()
+    try {
+        $stagedFiles = @(Get-VerifyStagedFile $Folder)
+    }
+    catch {
+        Write-Host "Couldn't list $(ConvertTo-PrintableText $Folder): $(ConvertTo-PrintableText $_.Exception.GetBaseException().Message.Trim())"
+    }
+    foreach ($staged in $stagedFiles) { Remove-VerifyFile $staged }
     if (-not $Folder -or -not (Test-Path -LiteralPath $Folder -PathType Container)) { return }
     try {
         # Not Remove-Item, which asks before it removes a folder that holds files.
         [IO.Directory]::Delete($Folder)
     }
     catch {
-        Write-Host "Couldn't remove ${Folder}: $($_.Exception.GetBaseException().Message.Trim())"
+        Write-Host "Couldn't remove $(ConvertTo-PrintableText $Folder): $(ConvertTo-PrintableText $_.Exception.GetBaseException().Message.Trim())"
     }
 }

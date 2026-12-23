@@ -26,33 +26,36 @@ export function InstallList({
       {shared ? ` from ${shared}` : ""}. {packages[0]?.licence}
       {/* Spans, since each row's text is a span. */}
       <span className="mt-1 flex flex-col gap-1">
-        {packages.map((p) => (
-          <span key={p.name} className="flex flex-col wrap-break-word">
-            <span>
-              <span className="font-medium">{p.name}</span>
-              <span className="text-muted-foreground">
-                {" · "}
-                {p.current}
-                <span className="px-1" aria-label="to">
-                  →
+        {packages.map((p) => {
+          const publisher = p.publisher.trim()
+          return (
+            <span key={p.name} className="flex flex-col wrap-break-word">
+              <span>
+                <span className="font-medium">{p.name}</span>{" "}
+                <span className="text-muted-foreground">
+                  {publisher ? `(${publisher}) · ` : "· "}
+                  {p.current}
+                  <span className="px-1" aria-label="to">
+                    →
+                  </span>
+                  {p.target}, expected {p.expected}, {p.download}
+                  {shared ? "" : ` from ${p.source}`}
                 </span>
-                {p.target}, expected {p.expected}, {p.download}
-                {shared ? "" : ` from ${p.source}`}
+              </span>
+              <span className="text-muted-foreground">
+                {[
+                  p.restart
+                    ? "Needs a restart."
+                    : p.mayRestart && "May need a restart.",
+                  p.disruption && `${p.disruption}.`,
+                  p.undoNote,
+                ]
+                  .filter((part) => typeof part === "string")
+                  .join(" ")}
               </span>
             </span>
-            <span className="text-muted-foreground">
-              {[
-                p.restart
-                  ? "Needs a restart."
-                  : p.mayRestart && "May need a restart.",
-                p.disruption && `${p.disruption}.`,
-                p.undoNote,
-              ]
-                .filter((part) => typeof part === "string")
-                .join(" ")}
-            </span>
-          </span>
-        ))}
+          )
+        })}
       </span>
       {closeFirst.length > 0 && (
         <span className="mt-1 block">
