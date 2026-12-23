@@ -41,7 +41,7 @@ public sealed class RpcObserver
 /// </summary>
 public sealed class RpcDispatcher
 {
-    internal static readonly JsonSerializerOptions Json = new(ZeroframeJson.Options) { WriteIndented = false };
+    private static readonly JsonSerializerOptions Json = new(ZeroframeJson.Options) { WriteIndented = false };
 
     private static readonly FrozenDictionary<string, RpcMethodInfo> MethodsByName =
         RpcContract.Methods.ToFrozenDictionary(m => m.Name, StringComparer.Ordinal);
@@ -64,9 +64,7 @@ public sealed class RpcDispatcher
 
     internal IReadOnlyCollection<string> MethodNames => _handlers.Keys;
 
-    public Task<string> HandleAsync(string requestJson) => HandleAsync(requestJson, CancellationToken.None);
-
-    public async Task<string> HandleAsync(string requestJson, CancellationToken cancellationToken)
+    public async Task<string> HandleAsync(string requestJson, CancellationToken cancellationToken = default)
     {
         var id = "";
         RpcMethodInfo? startedInfo = null;
@@ -167,7 +165,7 @@ public sealed class RpcDispatcher
         }
     }
 
-    internal static string Event(string name, object payload)
+    private static string Event(string name, object payload)
     {
         var info = EventsByName[name];
         return Write(writer =>

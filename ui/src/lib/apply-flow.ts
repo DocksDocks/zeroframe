@@ -7,13 +7,8 @@ import { createApplyFlow, type ApplyFlowStorage } from "./apply-flow-core"
 export { createApplyFlow, isChanging, isRunning } from "./apply-flow-core"
 export type {
   ApplyFlow,
-  ApplyFlowDeps,
   ApplyFlowStorage,
-  ApplyPhase,
-  ApplyRequest,
   HistoryUndo,
-  LogLine,
-  UndoState,
 } from "./apply-flow-core"
 
 const browserStorage: ApplyFlowStorage = {

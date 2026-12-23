@@ -2377,24 +2377,24 @@ public sealed class DriverUpdateTests : IDisposable
                  })
         {
             var hr = unchecked((int)code);
-            Assert.Equal(reason, WindowsUpdateErrors.Unavailable(hr));
-            var skip = Assert.IsType<WindowsUpdateUnavailableException>(WindowsUpdateErrors.Describe(hr));
+            Assert.Equal(reason, WindowsUpdateInfo.Unavailable(hr));
+            var skip = Assert.IsType<WindowsUpdateUnavailableException>(WindowsUpdateInfo.Describe(hr));
             Assert.Equal((reason, hr), (skip.Message, skip.Code));
         }
 
         // Anything else fails.
         foreach (var code in new[] { 0x80240044, 0x80070005 })
         {
-            Assert.Null(WindowsUpdateErrors.Unavailable(unchecked((int)code)));
+            Assert.Null(WindowsUpdateInfo.Unavailable(unchecked((int)code)));
             Assert.Equal("Windows Update refused to install it: that needs admin.",
-                Assert.IsType<UnauthorizedAccessException>(WindowsUpdateErrors.Describe(unchecked((int)code))).Message);
+                Assert.IsType<UnauthorizedAccessException>(WindowsUpdateInfo.Describe(unchecked((int)code))).Message);
         }
-        Assert.Null(WindowsUpdateErrors.Unavailable(unchecked((int)0x8024200D)));
+        Assert.Null(WindowsUpdateInfo.Unavailable(unchecked((int)0x8024200D)));
         Assert.Equal("Windows Update needs another download for it. Run setup again.",
-            Assert.IsType<InvalidOperationException>(WindowsUpdateErrors.Describe(unchecked((int)0x8024200D))).Message);
+            Assert.IsType<InvalidOperationException>(WindowsUpdateInfo.Describe(unchecked((int)0x8024200D))).Message);
         Assert.Equal("Windows Update couldn't download it (0x80246008).",
-            Assert.IsType<InvalidOperationException>(WindowsUpdateErrors.Describe(unchecked((int)0x80246008), "download it")).Message);
-        Assert.Equal("Windows Update couldn't install it.", Assert.IsType<InvalidOperationException>(WindowsUpdateErrors.Describe(0)).Message);
+            Assert.IsType<InvalidOperationException>(WindowsUpdateInfo.Describe(unchecked((int)0x80246008), "download it")).Message);
+        Assert.Equal("Windows Update couldn't install it.", Assert.IsType<InvalidOperationException>(WindowsUpdateInfo.Describe(0)).Message);
     }
 
     [Fact]

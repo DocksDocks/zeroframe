@@ -17,13 +17,7 @@ internal sealed partial class HostMethods
         return ListHistory(store, Catalog, _services.Backups);
     }
 
-    internal static IReadOnlyList<HistoryBatch> ListHistory(IJournalStore store, TweakCatalog catalog, TweakEngine engine) =>
-        ListHistory(store, catalog, engine.BackupFolder);
-
-    internal static IReadOnlyList<HistoryBatch> ListHistory(IJournalStore store, TweakCatalog catalog, IRegistryBackups backups) =>
-        ListHistory(store, catalog, id => backups.Find(id, RegistryBackup.FileName));
-
-    private static IReadOnlyList<HistoryBatch> ListHistory(IJournalStore store, TweakCatalog catalog, Func<string, string?> backupFolder)
+    internal static IReadOnlyList<HistoryBatch> ListHistory(IJournalStore store, TweakCatalog catalog, IRegistryBackups backups)
     {
         var batches = new List<HistoryBatch>();
         foreach (var summary in store.List())
@@ -49,7 +43,7 @@ internal sealed partial class HostMethods
             var tweaks = (entries ?? [])
                 .GroupBy(e => e.TweakId, StringComparer.Ordinal)
                 .Select(g => new HistoryTweak(g.Key,
-                    catalog.Find(g.Key) is { } tweak ? RevertSelection.Title(catalog, tweak, g) : g.First().Description,
+                    catalog.Find(g.Key) is { } tweak ? RevertSelection.Title(tweak, g) : g.First().Description,
                     g.Count(),
                     g.Count(e => e.NeedsUndo),
                     g.Count(e => e.Status == EntryStatus.RevertFailed),
@@ -59,7 +53,8 @@ internal sealed partial class HostMethods
                 .ToList();
             batches.Add(new HistoryBatch(batch?.Id ?? summary.Id, batch?.CreatedAt ?? summary.CreatedAt,
                 (batch is null ? summary.RestorePoint : batch.RestorePoint) is not null, status,
-                changes, active, failed, batch is not null, tweaks, batch is null ? null : LastEntry(batch), backupFolder(summary.Id)));
+                changes, active, failed, batch is not null, tweaks, batch is null ? null : LastEntry(batch),
+                backups.Find(summary.Id, RegistryBackup.FileName)));
         }
         return batches;
     }
@@ -92,7 +87,7 @@ internal sealed partial class HostMethods
 
     private IReadOnlyList<RevertDependent> Dependents(JournalBatch batch, IReadOnlyList<string> ids) =>
         [.. ids.Select(id => new RevertDependent(id,
-            Catalog.Find(id) is { } tweak ? RevertSelection.Title(Catalog, tweak, batch.Entries)
+            Catalog.Find(id) is { } tweak ? RevertSelection.Title(tweak, batch.Entries)
                 : batch.Entries.First(e => e.TweakId == id).Description))];
 
     private Task<RevertSummary> RevertBatch(RevertParams p)

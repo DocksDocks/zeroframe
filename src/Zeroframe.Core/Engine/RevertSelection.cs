@@ -34,18 +34,15 @@ public static class RevertSelection
         result.OtherAccounts.Select(c => c.TweakId).Concat(result.BlockedByNewerBatches).ToHashSet(AppPackages.IdComparer);
 
     /// <summary>Tweaks with changes still in effect from runs after the batch; batches that can't be read are skipped.</summary>
-    public static HashSet<string> AppliedSince(IJournalStore store, string batchId)
+    private static HashSet<string> AppliedSince(IJournalStore store, string batchId)
     {
         var later = store.List().TakeWhile(b => b.Id != batchId).Select(b => b.Id).ToHashSet(StringComparer.Ordinal);
         return store.InEffect().Where(t => t.Batches.Any(later.Contains)).Select(t => t.TweakId).ToHashSet(AppPackages.IdComparer);
     }
 
     /// <summary>A tweak's title in History: one that removed another app package names it as Windows did, which the undo snapshots keep.</summary>
-    public static string Title(TweakCatalog catalog, Tweak tweak, IEnumerable<JournalEntry> entries)
-    {
-        _ = catalog;
-        return AppPackages.Named(tweak, entries.Where(e => AppPackages.IdComparer.Equals(e.TweakId, tweak.Id)).Select(AppPackages.RemovedName).FirstOrDefault(n => n is not null)).Title;
-    }
+    public static string Title(Tweak tweak, IEnumerable<JournalEntry> entries) =>
+        AppPackages.Named(tweak, entries.Where(e => AppPackages.IdComparer.Equals(e.TweakId, tweak.Id)).Select(AppPackages.RemovedName).FirstOrDefault(n => n is not null)).Title;
 
     /// <summary>
     /// Takes what an undone run added to the saved selection back out, so setup doesn't make its changes again: defaults
@@ -127,6 +124,6 @@ public static class RevertSelection
             return [];
         settings.Set(SettingsStore.SelectionKey, SelectionEditor.Clean(updated, catalog));
         return [.. drop.Concat(leftOut.Keys).Select(id => catalog.Find(id)!)
-            .Select(t => new LeftOutTweakInfo(t.Id, Title(catalog, t, batch.Entries), t.Category, leftOut.TryGetValue(t.Id, out var needs) ? needs[0] : null))];
+            .Select(t => new LeftOutTweakInfo(t.Id, Title(t, batch.Entries), t.Category, leftOut.TryGetValue(t.Id, out var needs) ? needs[0] : null))];
     }
 }

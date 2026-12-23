@@ -5,8 +5,6 @@ namespace Zeroframe.Core.Scan;
 /// <summary>Where a driver came from.</summary>
 public enum DriverOrigin
 {
-    /// <summary>Ships with Windows (inbox INF, or Microsoft's own file).</summary>
-    Windows,
     /// <summary>A third-party driver package (oemNN.inf), from Windows Update or a vendor installer.</summary>
     Package,
     /// <summary>A program created the service itself, with no driver package.</summary>

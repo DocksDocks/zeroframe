@@ -317,7 +317,6 @@ internal static partial class NativeMethods
     internal const uint CmLocateDevNodeNormal = 0;
     internal const uint CmLocateDevNodePhantom = 1;
     internal const uint DnHasProblem = 0x00000400; // cfg.h
-    internal const uint CmProbNeedRestart = 14; // Device Manager's Code 14: works after a restart of Windows
     internal const uint CmRegistryHardware = 0;
     internal const uint RegDispositionOpenExisting = 1;
     internal const uint AllocLogConf = 2;

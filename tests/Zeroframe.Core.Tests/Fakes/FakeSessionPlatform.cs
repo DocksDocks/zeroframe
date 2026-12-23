@@ -17,23 +17,17 @@ internal sealed class FakeProcessEvents : IProcessEvents
 {
     public event Action<ProcessEvent>? Started;
     public event Action<ProcessEvent>? Stopped;
-    public event Action<Exception>? Faulted;
+    public event Action<Exception>? Faulted { add { } remove { } }
 
     /// <summary>What a snapshot finds: image name and pid.</summary>
     public List<RunningProcess> Running { get; } = [];
 
-    /// <summary>The image names being watched; null while not watching.</summary>
-    public IReadOnlyList<string>? Watched { get; private set; }
+    public void Watch(IReadOnlyList<string> exes) { }
 
-    public int Snapshots { get; private set; }
-
-    public void Watch(IReadOnlyList<string> exes) => Watched = exes;
-
-    public void Unwatch() => Watched = null;
+    public void Unwatch() { }
 
     public IReadOnlyList<RunningProcess> Snapshot(IReadOnlySet<string> exes)
     {
-        Snapshots++;
         var wanted = new HashSet<string>(exes, StringComparer.OrdinalIgnoreCase);
         return [.. Running.Where(p => wanted.Contains(p.Name))];
     }
@@ -56,8 +50,6 @@ internal sealed class FakeProcessEvents : IProcessEvents
             Stopped?.Invoke(e);
         return e;
     }
-
-    public void Fault(Exception e) => Faulted?.Invoke(e);
 }
 
 internal sealed class FakeBootInfo : IBootInfo

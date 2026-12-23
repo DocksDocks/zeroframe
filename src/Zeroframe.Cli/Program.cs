@@ -69,7 +69,7 @@ internal static class Program
     }
 
     /// <summary>A concise, actionable message for a SQLite storage failure without raw SQL or stack traces.</summary>
-    internal static string SqliteErrorMessage(SqliteException e) => e.SqliteErrorCode switch
+    private static string SqliteErrorMessage(SqliteException e) => e.SqliteErrorCode switch
     {
         // SQLITE_BUSY (5), SQLITE_LOCKED (6)
         5 or 6 => "Zeroframe's data file is busy. Close any other Zeroframe window or wait a moment, then try again.",

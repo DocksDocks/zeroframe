@@ -152,7 +152,6 @@ function Read-NuspecMetadata([string]$PackageDir) {
         LicenseType = ''
         LicenseValue = ''
         Copyright = ''
-        Authors = ''
     }
     $nuspec = Get-ChildItem -LiteralPath $PackageDir -Filter '*.nuspec' -File | Sort-Object Name | Select-Object -First 1
     if (-not $nuspec) { return $result }
@@ -166,10 +165,6 @@ function Read-NuspecMetadata([string]$PackageDir) {
     $copyNode = $doc.SelectSingleNode('/*[local-name()="package"]/*[local-name()="metadata"]/*[local-name()="copyright"]')
     if ($copyNode) {
         $result.Copyright = $copyNode.InnerText.Trim()
-    }
-    $authNode = $doc.SelectSingleNode('/*[local-name()="package"]/*[local-name()="metadata"]/*[local-name()="authors"]')
-    if ($authNode) {
-        $result.Authors = $authNode.InnerText.Trim()
     }
     return $result
 }
