@@ -10,13 +10,13 @@ public sealed class WindowsServices(IRegistry registry) : IServices
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
     /// <summary>The value holding a service's start type, under <see cref="Key"/>; 2 is automatic.</summary>
-    internal const string StartValue = "Start";
+    internal const string StartValue = ServiceRegistry.StartValue;
 
     /// <summary>1 makes an automatic start delayed; ChangeServiceConfig2 writes it for an automatic start type.</summary>
-    internal const string DelayedValue = "DelayedAutostart";
+    internal const string DelayedValue = ServiceRegistry.DelayedValue;
 
     /// <summary>Where Windows keeps a service's configuration.</summary>
-    internal static string Key(string name) => $@"SYSTEM\CurrentControlSet\Services\{name}";
+    internal static string Key(string name) => ServiceRegistry.Key(name);
 
     public ServiceState? Get(string name)
     {

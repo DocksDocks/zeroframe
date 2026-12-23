@@ -1,3 +1,4 @@
+using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
 
@@ -11,7 +12,7 @@ public sealed record AppxSnapshot(AppxPackage[] Installed, ProvisionedAppx[] Pro
 /// <summary>Each Deprovisioned marker the change makes is a registry write of its own (<see cref="IReportsRegistryWrites"/>), named by its key.</summary>
 public sealed class AppxRemoveHandler(PlatformContext platform) : OperationHandler<AppxRemoveOp, AppxSnapshot>(platform), IReportsRegistryWrites
 {
-    internal const string DeprovisionedRoot = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Deprovisioned";
+    internal const string DeprovisionedRoot = Guardrails.AppxDeprovisionedRoot;
 
     private RegistryWrites? _writes;
 

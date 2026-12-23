@@ -214,6 +214,27 @@ public sealed class ChangeLeaseOwner : IDisposable
 
     public string Holder { get; }
 
+    /// <summary>Checks without writing that this owner's lease row still exists with unchanged metadata and its handle is held.</summary>
+    public bool VerifyOwned()
+    {
+        lock (_gate)
+        {
+            if (_file is null)
+                return false;
+            using var connection = _database.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT 1 FROM change_lease
+                WHERE id = 1 AND holder = $holder AND purpose = $purpose AND pid = $pid AND resources = $resources;
+                """;
+            command.Parameters.AddWithValue("$holder", Holder);
+            command.Parameters.AddWithValue("$purpose", _purpose);
+            command.Parameters.AddWithValue("$pid", Environment.ProcessId);
+            command.Parameters.AddWithValue("$resources", _resources);
+            return command.ExecuteScalar() is not null;
+        }
+    }
+
     /// <summary>Refreshes this owner's row, even after sleep; false if its metadata was removed or changed, or it was disposed.</summary>
     public bool Renew()
     {

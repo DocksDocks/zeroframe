@@ -4,7 +4,6 @@ using System.Text.RegularExpressions;
 using Zeroframe.Core.Games;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
-using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Core.Catalog;
 
@@ -13,17 +12,39 @@ public sealed partial class TweakCatalog
     public const string ResourcePrefix = "Zeroframe.Catalog.";
     public static readonly IReadOnlySet<string> KnownProfiles = new HashSet<string>(StringComparer.Ordinal) { "debloat", "competitive" };
 
+    private static readonly Lazy<TweakCatalog> EmbeddedCatalog = new(LoadEmbeddedCore);
+
     private readonly Dictionary<string, Tweak> _byId;
     private readonly HashSet<string> _packages;
+    private readonly Lazy<IReadOnlyDictionary<string, IReadOnlyList<string>>> _dependents;
 
     public TweakCatalog(IReadOnlyList<Tweak> tweaks)
     {
         Tweaks = tweaks;
         _byId = tweaks.GroupBy(t => t.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
         _packages = tweaks.SelectMany(t => t.Operations).OfType<AppxRemoveOp>().Select(o => o.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _dependents = new Lazy<IReadOnlyDictionary<string, IReadOnlyList<string>>>(BuildDependents);
     }
 
     public IReadOnlyList<Tweak> Tweaks { get; }
+
+    /// <summary>Direct dependents of each tweak id, built lazily on first lookup.</summary>
+    internal IReadOnlyDictionary<string, IReadOnlyList<string>> Dependents => _dependents.Value;
+
+    private IReadOnlyDictionary<string, IReadOnlyList<string>> BuildDependents()
+    {
+        var dependents = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var tweak in Tweaks)
+        {
+            foreach (var prerequisite in tweak.DependsOn)
+            {
+                if (!dependents.TryGetValue(prerequisite, out var ids))
+                    dependents.Add(prerequisite, ids = []);
+                ids.Add(tweak.Id);
+            }
+        }
+        return dependents.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value, StringComparer.Ordinal);
+    }
 
     /// <summary>A catalog tweak, or the tweak that removes an installed app package the catalog doesn't (<see cref="AppPackages"/>).</summary>
     public Tweak? Find(string id) => _byId.GetValueOrDefault(id) ?? AppPackages.Tweak(this, id);
@@ -35,7 +56,9 @@ public sealed partial class TweakCatalog
     /// Loads the catalog embedded in this assembly: the core files and each game module's <c>&lt;id&gt;.tweaks.json</c>.
     /// Throws when it fails validation, a tweak sits in the wrong file, or a game module's id is a core category.
     /// </summary>
-    public static TweakCatalog LoadEmbedded()
+    public static TweakCatalog LoadEmbedded() => EmbeddedCatalog.Value;
+
+    private static TweakCatalog LoadEmbeddedCore()
     {
         var files = ReadEmbedded();
         var catalog = new TweakCatalog([.. files.SelectMany(f => IsModuleFile(f.File) ? f.Tweaks : f.Tweaks.Select(WaitForGames))]);
@@ -102,7 +125,7 @@ public sealed partial class TweakCatalog
     /// the scanner's fixes' and the session tweaks'. A module's own category is never one of them.
     /// </summary>
     private static readonly Lazy<IReadOnlySet<string>> CoreCategories = new(() => new HashSet<string>(
-        [.. Resources().Where(n => !IsModuleFile(n)).Select(FileName), Scanner.FixPrefix[..^1], SessionPrefix[..^1]],
+        [.. Resources().Where(n => !IsModuleFile(n)).Select(FileName), TweakPrefixes.Scan[..^1], SessionPrefix[..^1]],
         StringComparer.Ordinal));
 
     /// <summary>Why <paramref name="modules"/> can't add their tweaks to this catalog (<see cref="GameModules.Refusals"/>).</summary>
@@ -153,7 +176,7 @@ public sealed partial class TweakCatalog
     private const string DriversCategory = "drivers";
 
     /// <summary>The ids of game session actions (session.&lt;game&gt;.&lt;action&gt;), which the session catalog makes, never this one.</summary>
-    public const string SessionPrefix = "session.";
+    public const string SessionPrefix = TweakPrefixes.Session;
 
     /// <summary>
     /// A change only a game session makes, for the length of the game: as a tweak it would stay until the user undid it,

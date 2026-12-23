@@ -1,4 +1,3 @@
-using Zeroframe.Core.Engine.Handlers;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
 
@@ -134,6 +133,9 @@ public static class Guardrails
         (@"SYSTEM\CurrentControlSet\Control\SecureBoot", "*"),
         (@"SYSTEM\CurrentControlSet\Services\TPM", "*"),
     ];
+
+    /// <summary>The Deprovisioned markers key that keeps removed apps from coming back at a feature update.</summary>
+    internal const string AppxDeprovisionedRoot = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Deprovisioned";
 
     /// <summary>
     /// Edge Update's policies, at the one path Microsoft documents: HKLM\SOFTWARE\Policies is shared between 32- and 64-bit
@@ -300,8 +302,8 @@ public static class Guardrails
             return "Microsoft Edge stays installed: Zeroframe never sets or clears Edge Update's uninstall policy.";
         // A marker keeps a removed app, Edge's package among them, from coming back at a feature update. Only an app's
         // removal makes one (AppxRemoveHandler, through IRegistry, which this doesn't see), and only its undo deletes it.
-        if (keyPath.Equals(AppxRemoveHandler.DeprovisionedRoot, StringComparison.OrdinalIgnoreCase)
-            || keyPath.StartsWith(AppxRemoveHandler.DeprovisionedRoot + @"\", StringComparison.OrdinalIgnoreCase))
+        if (keyPath.Equals(AppxDeprovisionedRoot, StringComparison.OrdinalIgnoreCase)
+            || keyPath.StartsWith(AppxDeprovisionedRoot + @"\", StringComparison.OrdinalIgnoreCase))
             return $"{keyPath}: only removing an app makes the marker that keeps it from coming back, and only undoing that clears it.";
         if (delete)
             return null;

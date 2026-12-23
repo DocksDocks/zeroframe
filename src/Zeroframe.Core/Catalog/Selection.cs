@@ -2,7 +2,6 @@ using System.Text.Json;
 using Zeroframe.Core.Engine;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
-using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Core.Catalog;
 
@@ -97,12 +96,19 @@ public static class SelectionResolver
             return null;
         }
         var leftOut = new List<(Tweak Need, Tweak Tweak)>();
-        foreach (var t in catalog.Tweaks.Where(t => chosen.Contains(t.Id) && !included.Contains(t.Id)))
+        if (excluded.Count > 0)
         {
-            if (ExcludedNeed(t, new HashSet<string>(StringComparer.Ordinal)) is { } need)
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var t in catalog.Tweaks)
             {
-                chosen.Remove(t.Id);
-                leftOut.Add((need, t));
+                if (t.DependsOn.Length == 0 || !chosen.Contains(t.Id) || included.Contains(t.Id))
+                    continue;
+                seen.Clear();
+                if (ExcludedNeed(t, seen) is { } need)
+                {
+                    chosen.Remove(t.Id);
+                    leftOut.Add((need, t));
+                }
             }
         }
 
@@ -193,7 +199,7 @@ public static class SelectionResolver
         var current = applies.SelectMany(t => t.Operations.Concat(NewUsers.Replay(t, _ => RegValue.Dword(0)))).SelectMany(Targets)
             .ToHashSet(StringComparer.Ordinal);
         var left = new List<LeftInEffect>();
-        foreach (var a in applied.Where(a => !a.TweakId.StartsWith(Scanner.FixPrefix, StringComparison.Ordinal)))
+        foreach (var a in applied.Where(a => !a.TweakId.StartsWith(TweakPrefixes.Scan, StringComparison.Ordinal)))
         {
             if (!chosen.Contains(a.TweakId))
             {
@@ -271,7 +277,7 @@ public static class SelectionResolver
     private static string Fold(string text) => text.ToUpperInvariant();
 
     /// <summary>The whole operation as the journal stores it, so an unchanged operation compares equal.</summary>
-    internal static string Key(Operation op) => JsonSerializer.Serialize(op, ZeroframeJson.Options);
+    internal static string Key(Operation op) => JsonSerializer.Serialize(op, ZeroframeJson.CompactOptions);
 }
 
 public static class SelectionEditor
@@ -413,13 +419,17 @@ public static class SelectionEditor
     public static IReadOnlyList<string> Dependents(ResolvedSelection resolved, string id)
     {
         var found = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal) { id };
         var queue = new Queue<string>([id]);
         while (queue.TryDequeue(out var needed))
         {
-            foreach (var t in resolved.Tweaks.Where(t => t.DependsOn.Contains(needed, StringComparer.Ordinal) && !found.Contains(t.Id) && t.Id != id))
+            foreach (var t in resolved.Tweaks)
             {
-                found.Add(t.Id);
-                queue.Enqueue(t.Id);
+                if (t.DependsOn.Contains(needed, StringComparer.Ordinal) && seen.Add(t.Id))
+                {
+                    found.Add(t.Id);
+                    queue.Enqueue(t.Id);
+                }
             }
         }
         return found;

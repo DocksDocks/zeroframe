@@ -23,7 +23,9 @@ namespace Zeroframe.Core.Scan;
 public sealed class Scanner(PlatformContext platform, IScanSources sources, bool appliedAsPrinted = false)
 {
     /// <summary>Starts the id of every fix tweak, which no selection ever includes.</summary>
-    public const string FixPrefix = "scan.";
+    public const string FixPrefix = TweakPrefixes.Scan;
+
+    private readonly bool _appliedAsPrinted = appliedAsPrinted;
 
     // Boot element types. Microsoft's BcdOSLoaderElementTypes / BcdLibraryElementTypes list A2, A6, F0,
     // 16000048 and 16000049; A4 and A5 come from Geoff Chappell's element table.
@@ -87,18 +89,30 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
     private static readonly NvidiaValue CacheOff = ShaderCache.Values.Single(v => v.Name == "OFF");
     private const string CacheLimit = "a limit that is large enough for the games that you play and not larger than your free disk space";
 
-    private sealed record Rule(string Name, bool NeedsAdmin, Func<IEnumerable<ScanFinding>> Check);
+    private sealed record Rule(string Name, bool NeedsAdmin, bool CanFix, Func<IEnumerable<ScanFinding>> Check);
 
     private IReadOnlyList<BootElement>? _boot;
     private IReadOnlyList<DriverInfo>? _drivers;
 
-    public ScanResult Run()
+    public ScanResult Run() => RunRules(Rules(_appliedAsPrinted));
+
+    /// <summary>
+    /// Returns the exact same fix tweaks as <see cref="Run"/>'s <see cref="ScanResult.Fixes"/> while running only
+    /// fix-capable rules, skipping manual-only PowerShell, WMI, driver, boot and NVAPI checks.
+    /// </summary>
+    public IReadOnlyList<Tweak> RunFixes(bool appliedAsPrinted = false)
+    {
+        var withNvidiaFixes = appliedAsPrinted || _appliedAsPrinted;
+        return RunRules(Rules(withNvidiaFixes).Where(r => r.CanFix)).Fixes;
+    }
+
+    private ScanResult RunRules(IEnumerable<Rule> rules)
     {
         _boot = null;
         _drivers = null;
         var findings = new List<ScanFinding>();
         var skipped = new List<string>();
-        foreach (var rule in Rules())
+        foreach (var rule in rules)
         {
             if (rule.NeedsAdmin && !platform.IsElevated)
             {
@@ -122,32 +136,32 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
         return new ScanResult(findings.OrderBy(f => f.Severity).ToList(), skipped);
     }
 
-    private IEnumerable<Rule> Rules() =>
+    private IEnumerable<Rule> Rules(bool withNvidiaFixes) =>
     [
-        new("Network throttling", false, NetworkThrottling),
-        new("Multimedia scheduler", false, SystemResponsiveness),
-        new("CPU priority split", false, PrioritySeparation),
-        new("Page file", false, PageFile),
-        new("System cache", false, LargeSystemCache),
-        new("CPU security mitigations", false, SpeculationMitigations),
-        new("CPU idle states", false, IdleStates),
-        new("Processor boost", false, BoostDisabled),
-        new("Maximum processor state", false, MaxStateCapped),
-        new("Maximum processor frequency", false, MaxFrequencyCapped),
-        new("IPv6", false, Ipv6),
-        new("Network card offloads", false, Offloads),
-        new("Network card speed", false, SpeedDuplex),
-        new("TCP auto-tuning", false, AutoTuning),
-        new("Exploit protection", false, ExploitProtection),
-        new("Secure Boot", false, SecureBoot),
-        new("Memory integrity", false, MemoryIntegrity),
-        new("Drivers Vanguard rejects", false, VanguardDrivers),
-        new("Vulnerable drivers", false, VulnerableDrivers),
-        new("Refresh rate", false, RefreshRate),
-        new("NVIDIA driver profiles", false, NvidiaProfiles),
-        new("Boot timer options", true, BootTimers),
-        new("Boot signing options", true, BootSigning),
-        new("TPM", true, Tpm),
+        new("Network throttling", NeedsAdmin: false, CanFix: true, NetworkThrottling),
+        new("Multimedia scheduler", NeedsAdmin: false, CanFix: true, SystemResponsiveness),
+        new("CPU priority split", NeedsAdmin: false, CanFix: true, PrioritySeparation),
+        new("Page file", NeedsAdmin: false, CanFix: false, PageFile),
+        new("System cache", NeedsAdmin: false, CanFix: true, LargeSystemCache),
+        new("CPU security mitigations", NeedsAdmin: false, CanFix: true, SpeculationMitigations),
+        new("CPU idle states", NeedsAdmin: false, CanFix: true, IdleStates),
+        new("Processor boost", NeedsAdmin: false, CanFix: true, BoostDisabled),
+        new("Maximum processor state", NeedsAdmin: false, CanFix: true, MaxStateCapped),
+        new("Maximum processor frequency", NeedsAdmin: false, CanFix: false, MaxFrequencyCapped),
+        new("IPv6", NeedsAdmin: false, CanFix: true, Ipv6),
+        new("Network card offloads", NeedsAdmin: false, CanFix: true, Offloads),
+        new("Network card speed", NeedsAdmin: false, CanFix: true, SpeedDuplex),
+        new("TCP auto-tuning", NeedsAdmin: false, CanFix: false, AutoTuning),
+        new("Exploit protection", NeedsAdmin: false, CanFix: false, ExploitProtection),
+        new("Secure Boot", NeedsAdmin: false, CanFix: false, SecureBoot),
+        new("Memory integrity", NeedsAdmin: false, CanFix: false, MemoryIntegrity),
+        new("Drivers Vanguard rejects", NeedsAdmin: false, CanFix: false, VanguardDrivers),
+        new("Vulnerable drivers", NeedsAdmin: false, CanFix: false, VulnerableDrivers),
+        new("Refresh rate", NeedsAdmin: false, CanFix: true, RefreshRate),
+        new("NVIDIA driver profiles", NeedsAdmin: false, CanFix: withNvidiaFixes, () => NvidiaProfiles(withNvidiaFixes)),
+        new("Boot timer options", NeedsAdmin: true, CanFix: false, BootTimers),
+        new("Boot signing options", NeedsAdmin: true, CanFix: false, BootSigning),
+        new("TPM", NeedsAdmin: true, CanFix: false, Tpm),
     ];
 
     private IEnumerable<ScanFinding> NetworkThrottling()
@@ -598,13 +612,13 @@ public sealed class Scanner(PlatformContext platform, IScanSources sources, bool
     /// (<see cref="NvidiaAudit.Problems"/>): one finding for each profile, with all its problems. Only a scan that its caller
     /// applies as printed has a fix, for Shader Cache Off alone (<see cref="CacheFix"/>); the other problems get steps.
     /// </summary>
-    private IEnumerable<ScanFinding> NvidiaProfiles()
+    private IEnumerable<ScanFinding> NvidiaProfiles(bool withFixes)
     {
         if (!platform.Nvidia.IsAvailable())
             yield break;
         foreach (var profile in NvidiaAudit.Problems(NvidiaAudit.Read(platform.Nvidia, customized: false)))
         {
-            var (fix, noFix) = appliedAsPrinted ? CacheFix(profile) : default;
+            var (fix, noFix) = withFixes ? CacheFix(profile) : default;
             // The fix sets Shader Cache back to On; the steps for a size limit stay.
             List<string> steps = [.. profile.Problems.Where(v => fix is null || v.Fault != NvidiaCacheFault.Off).Select(v => CacheStep(profile, v))];
             IEnumerable<string?> explanation = [.. profile.Problems.Select(v => v.Why).Distinct(), profile.Statement, noFix];

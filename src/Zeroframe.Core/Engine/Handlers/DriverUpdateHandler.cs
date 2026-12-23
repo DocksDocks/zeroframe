@@ -4,7 +4,6 @@ using System.Text.Json.Nodes;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
-using Zeroframe.Core.Platform.Windows;
 
 namespace Zeroframe.Core.Engine.Handlers;
 
@@ -145,7 +144,7 @@ public sealed class DriverUpdateHandler(PlatformContext platform)
         if (!Platform.IsElevated)
             throw new UnauthorizedAccessException("Installing a driver needs admin.");
         if (Platform.WindowsUpdate.RunsAsSystem)
-            throw new InvalidOperationException(WindowsUpdateAgent.FromService);
+            throw new InvalidOperationException(WindowsUpdateInfo.FromService);
         var (device, absent) = Device(driver);
         if (device is null)
             throw new InvalidOperationException(absent + ".");
@@ -241,7 +240,7 @@ public sealed class DriverUpdateHandler(PlatformContext platform)
         {
             throw new OperationSkippedException(e.Message);
         }
-        return Settle(driver, s, result.RebootRequired, result.Succeeded ? null : WindowsUpdateErrors.Describe(result.HResult));
+        return Settle(driver, s, result.RebootRequired, result.Succeeded ? null : WindowsUpdateInfo.Describe(result.HResult));
     }
 
     /// <summary>
@@ -683,14 +682,14 @@ public sealed class DriverUpdateHandler(PlatformContext platform)
 
     /// <summary>The manifest of a copy lists its INF, at its place in the copy's folder.</summary>
     private static bool Lists(PackageManifest manifest, string exportedInf) =>
-        Path.GetRelativePath(WindowsDeviceDrivers.ExportFolder(exportedInf), exportedInf) is var inf
+        Path.GetRelativePath(DriverExportPaths.ExportFolder(exportedInf), exportedInf) is var inf
         && manifest.Files.Any(f => f.Path.Equals(inf, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>A folder directly in Zeroframe's folder for drivers, of the name <see cref="IDriverCatalog.NewFolder"/> gives.</summary>
     private static bool IsCatalogFolder(string folder) =>
         Path.IsPathFullyQualified(folder)
         && Path.GetDirectoryName(Path.GetFullPath(folder)) is { } parent
-        && parent.Equals(WindowsDeviceDrivers.ExportRoot, StringComparison.OrdinalIgnoreCase)
+        && parent.Equals(DriverExportPaths.ExportRoot, StringComparison.OrdinalIgnoreCase)
         && Path.GetFileName(folder).Contains("-catalog-", StringComparison.Ordinal);
 
     private const string NotPinned = "The journal entry names an Update Catalog package or folder Zeroframe doesn't pin; nothing was done.";
@@ -703,7 +702,7 @@ public sealed class DriverUpdateHandler(PlatformContext platform)
         try
         {
             return Path.GetFileName(exportedInf).Equals(package.OriginalInf, StringComparison.OrdinalIgnoreCase)
-                && Path.GetFileName(WindowsDeviceDrivers.ExportFolder(exportedInf)).EndsWith("-" + package.PackageId, StringComparison.OrdinalIgnoreCase);
+                && Path.GetFileName(DriverExportPaths.ExportFolder(exportedInf)).EndsWith("-" + package.PackageId, StringComparison.OrdinalIgnoreCase);
         }
         catch (ArgumentException)
         {
