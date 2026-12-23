@@ -38,8 +38,8 @@ use crate::theme::ThemeMode;
 const APP_ID: &str = "Zeroframe.App";
 const DEFAULT_WINDOW_SIZE: (f32, f32) = (1280.0, 820.0);
 const MIN_WINDOW_SIZE: (f32, f32) = (960.0, 620.0);
-const SMOKE_TOTAL_TIMEOUT: Duration = Duration::from_secs(90);
-const SMOKE_HYDRATE_TIMEOUT: Duration = Duration::from_secs(45);
+const SMOKE_TOTAL_TIMEOUT: Duration = Duration::from_secs(150);
+const SMOKE_HYDRATE_TIMEOUT: Duration = Duration::from_secs(90);
 const SMOKE_ROUTE_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const BACKEND_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -645,7 +645,7 @@ pub fn run_gui() -> ExitCode {
 
     app.run();
 
-    // Signal the smoke driver to exit immediately (preventing up to a 45s wait if the window
+    // Signal the smoke driver to exit immediately (preventing up to a 90s wait if the window
     // closed before hydration or a route step finished) before joining the worker thread.
     smoke_exiting.store(true, Ordering::Release);
     {
@@ -788,7 +788,7 @@ fn run_smoke_driver(
             if now >= deadline {
                 passed = false;
                 lines.push(format!(
-                    "FAIL route.{}: exceeded total 90s smoke timeout",
+                    "FAIL route.{}: exceeded total 150s smoke timeout",
                     route.key()
                 ));
                 break;

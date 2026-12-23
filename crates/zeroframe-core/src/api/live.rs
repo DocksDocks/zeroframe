@@ -1,13 +1,13 @@
 //! Live in-process [`Backend`] implementation backed directly by `zeroframe-core`.
 //!
 //! Faithful Rust port of `src/Zeroframe.Host/HostMethods*.cs` and `HostServices.cs`, covering all
-//! 22 methods, all 4 push events, exact concurrency lanes (`core` mutex, `gate` change lane,
+//! 22 methods, all 4 push events, exact concurrency lanes (`core` `RwLock`, `gate` change lane,
 //! lane-free fast reads), 30-second coalesced evaluation cache, lazy admin database opening,
 //! `historyChanged` extent preflight, and background apply workers with clean `shutdown(timeout)`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, RwLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -336,7 +336,7 @@ struct StatusState {
 
 struct LiveInner {
     deps: LiveBackendDeps,
-    core: Mutex<()>,
+    core: RwLock<()>,
     gate: Mutex<GateState>,
     eval_cv: Condvar,
     database_gate: Mutex<Option<Arc<ZeroframeDatabase>>>,
@@ -356,7 +356,7 @@ impl LiveBackend {
         Self {
             inner: Arc::new(LiveInner {
                 deps,
-                core: Mutex::new(()),
+                core: RwLock::new(()),
                 gate: Mutex::new(GateState::default()),
                 eval_cv: Condvar::new(),
                 database_gate: Mutex::new(None),
@@ -583,7 +583,7 @@ impl LiveInner {
         }
     }
 
-    fn run_core<T, F>(&self, timing_name: Option<&str>, work: F) -> Result<T, BackendError>
+    fn run_core_read<T, F>(&self, timing_name: Option<&str>, work: F) -> Result<T, BackendError>
     where
         F: FnOnce() -> T,
     {
@@ -594,7 +594,7 @@ impl LiveInner {
         if let Some(name) = timing_name {
             self.read_timing(name, "queued", queued);
         }
-        let _guard = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self.core.read().unwrap_or_else(|e| e.into_inner());
         if self.is_shutting_down() {
             return Err(Self::shutting_down());
         }
@@ -610,11 +610,25 @@ impl LiveInner {
         Ok(out)
     }
 
+    fn run_core_write<T, F>(&self, work: F) -> Result<T, BackendError>
+    where
+        F: FnOnce() -> T,
+    {
+        if self.is_shutting_down() {
+            return Err(Self::shutting_down());
+        }
+        let _guard = self.core.write().unwrap_or_else(|e| e.into_inner());
+        if self.is_shutting_down() {
+            return Err(Self::shutting_down());
+        }
+        Ok(work())
+    }
+
     fn run_core_for_change<T, F>(&self, _change: &ChangeLaneGuard, work: F) -> T
     where
         F: FnOnce() -> T,
     {
-        let _guard = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self.core.write().unwrap_or_else(|e| e.into_inner());
         work()
     }
 
@@ -924,7 +938,7 @@ impl LiveInner {
                 armed: true,
             };
 
-            let eval = Arc::new(self.run_core(Some("inventory"), || {
+            let eval = Arc::new(self.run_core_read(Some("inventory"), || {
                 let started_utc = self.deps.clock.now_utc();
                 let started_mono = Instant::now();
                 let platform = self.inventory_stage("platform", || self.deps.platform());
@@ -1664,7 +1678,7 @@ impl Backend for LiveBackend {
         let eval = self.inner.evaluated()?;
         let report = match eval.reports.get(&tweak.id) {
             Some(r) => r.clone(),
-            None => self.inner.run_core(None, || {
+            None => self.inner.run_core_read(None, || {
                 let platform = self.inner.deps.platform();
                 self.inner.read_engine(platform).evaluate(&tweak, false)
             })?,
@@ -1683,7 +1697,7 @@ impl Backend for LiveBackend {
         }
         let picks = self.inner.resolve_picks(std::slice::from_ref(&tweak.id))?;
         self.inner.require_idle()?;
-        self.inner.run_core(None, || {
+        self.inner.run_core_write(|| {
             self.inner.require_idle()?;
             let before = self
                 .inner
@@ -1762,12 +1776,12 @@ impl Backend for LiveBackend {
                 if let Some(rep) = reports.and_then(|r| r.get(&integrity.id)) {
                     if rep.has_work() {
                         self.inner
-                            .run_core(None, || self.inner.memory_integrity_blockers())?
+                            .run_core_read(None, || self.inner.memory_integrity_blockers())?
                     } else {
                         (Vec::new(), None)
                     }
                 } else {
-                    self.inner.run_core(None, || {
+                    self.inner.run_core_read(None, || {
                         let platform = self.inner.deps.platform();
                         if self
                             .inner
@@ -1918,7 +1932,7 @@ impl Backend for LiveBackend {
         let resolved = self.inner.resolve(&selection)?;
         let eval = self.inner.evaluated()?;
 
-        let (fixes, unlisted) = self.inner.run_core(None, || {
+        let (fixes, unlisted) = self.inner.run_core_read(None, || {
             let platform = self.inner.deps.platform();
             let engine = self.inner.configure_engine(TweakEngine::new(
                 platform.clone(),
@@ -1960,7 +1974,7 @@ impl Backend for LiveBackend {
             .any(|r| r.tweak.id == DriverAudit::MEMORY_INTEGRITY_TWEAK)
         {
             self.inner
-                .run_core(None, || self.inner.memory_integrity_blockers())?
+                .run_core_read(None, || self.inner.memory_integrity_blockers())?
         } else {
             (Vec::new(), None)
         };
@@ -2063,7 +2077,7 @@ impl Backend for LiveBackend {
         self.inner.require_idle()?;
         let remove = dedup_preserve(&params.remove);
         let keep = dedup_preserve(&params.keep);
-        self.inner.run_core(None, || {
+        self.inner.run_core_write(|| {
             self.inner.require_idle()?;
             self.inner.choose(&remove, &keep)
         })?
@@ -2400,7 +2414,7 @@ impl Backend for LiveBackend {
     }
 
     fn scan_run(&self) -> Result<ScanReport, BackendError> {
-        self.inner.run_core(Some("scan.run"), || {
+        self.inner.run_core_read(Some("scan.run"), || {
             let platform = self.inner.deps.platform();
             let sources = (self.inner.deps.scan_sources_factory)();
             let result = Scanner::new(&platform, sources.as_ref()).run();
@@ -2686,7 +2700,7 @@ impl Backend for LiveBackend {
             id = AppPackages::id(&app.name);
         }
         self.inner.require_idle()?;
-        self.inner.run_core(None, || {
+        self.inner.run_core_write(|| {
             self.inner.require_idle()?;
             if selected {
                 self.inner.choose(&[id], &[])
@@ -2720,7 +2734,7 @@ impl Backend for LiveBackend {
         let can_mark = marks.is_some();
         let done_set: BTreeSet<String> = marks.unwrap_or_default().into_iter().collect();
 
-        self.inner.run_core(Some("checklist.list"), || {
+        self.inner.run_core_read(Some("checklist.list"), || {
             let platform = self.inner.deps.platform();
             let sources = (self.inner.deps.checklist_sources_factory)();
             let report = ChecklistBuilder::new(
@@ -2794,7 +2808,7 @@ impl Backend for LiveBackend {
     fn checklist_set_done(&self, id: &str, done: bool) -> Result<(), BackendError> {
         self.inner.require_admin()?;
         self.inner.require_idle()?;
-        self.inner.run_core(None, || {
+        self.inner.run_core_write(|| {
             self.inner.require_idle()?;
             let mut marks: BTreeSet<String> = self.inner.checklist_marks()?.into_iter().collect();
             if done {
@@ -2876,8 +2890,8 @@ impl Backend for LiveBackend {
             return Err("Timed out waiting for background apply worker to finish.".to_owned());
         }
 
-        // Drain any in-flight `run_core` work and release the cached database handle.
-        let _core_guard = self.inner.core.lock().unwrap_or_else(|e| e.into_inner());
+        // Drain any in-flight core work and release the cached database handle.
+        let _core_guard = self.inner.core.write().unwrap_or_else(|e| e.into_inner());
         *self
             .inner
             .database_gate
@@ -3246,5 +3260,87 @@ mod tests {
             backend.inner.database().err().unwrap().code,
             super::super::backend::BackendErrorCode::Busy
         );
+    }
+
+    #[test]
+    fn concurrent_read_only_probes_do_not_serialize_on_core_lock() {
+        use crate::model::SystemClock;
+        use crate::platform::fake::{
+            FakeChecklistSources, FakePlatform, FakeScanSources, FakeSystemReader,
+        };
+        use crate::storage::sqlite_trait::{PlainFs, SQLITE_IOERR, SqliteConnection, SqliteError};
+
+        struct DummySqlite;
+        impl SqliteBackend for DummySqlite {
+            fn open(
+                &self,
+                _path: &std::path::Path,
+                _read_only: bool,
+            ) -> Result<Box<dyn SqliteConnection>, SqliteError> {
+                Err(SqliteError::from_code(SQLITE_IOERR, "unused"))
+            }
+        }
+
+        let arrived = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let arrived_scan = Arc::clone(&arrived);
+        let arrived_check = Arc::clone(&arrived);
+
+        let wait_both = |barrier: &Arc<(Mutex<usize>, Condvar)>| -> bool {
+            let (lock, cv) = &**barrier;
+            let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *count += 1;
+            if *count >= 2 {
+                cv.notify_all();
+                return true;
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while *count < 2 {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (g, _) = cv
+                    .wait_timeout(count, deadline.saturating_duration_since(now))
+                    .unwrap_or_else(|e| e.into_inner());
+                count = g;
+            }
+            true
+        };
+
+        let dir = std::env::temp_dir().join(format!("zf-live-rwlock-{}", std::process::id()));
+        let deps = LiveBackendDeps::new(
+            Arc::new(|| FakePlatform::new().context()),
+            Arc::new(move || {
+                assert!(
+                    wait_both(&arrived_scan),
+                    "scan_run waited >2s for checklist_list; core lock serialized reads"
+                );
+                Arc::new(FakeScanSources::default())
+            }),
+            Arc::new(move || {
+                assert!(
+                    wait_both(&arrived_check),
+                    "checklist_list waited >2s for scan_run; core lock serialized reads"
+                );
+                Arc::new(FakeChecklistSources::default())
+            }),
+            Arc::new(|| Arc::new(FakeSystemReader::default())),
+            Arc::new(DummySqlite),
+            Arc::new(PlainFs::new(&dir)),
+            dir,
+            Arc::new(SystemClock),
+            Arc::new(|| Ok(())),
+        )
+        .unwrap();
+
+        let backend = Arc::new(LiveBackend::new(deps));
+        let b1 = Arc::clone(&backend);
+        let b2 = Arc::clone(&backend);
+
+        let t1 = thread::spawn(move || b1.scan_run());
+        let t2 = thread::spawn(move || b2.checklist_list());
+
+        assert!(t1.join().unwrap().is_ok());
+        assert!(t2.join().unwrap().is_ok());
     }
 }
