@@ -306,14 +306,24 @@ impl WindowsPlatform {
 /// Builds the live Windows [`LiveBackendDeps`] wiring all real platform, scan, checklist,
 /// system-info, winsqlite3, secure-fs, clock, change-log, and restart implementations.
 pub fn live_backend_deps() -> Result<LiveBackendDeps, String> {
+    live_backend_deps_with_timing(None)
+}
+
+/// Builds the live Windows [`LiveBackendDeps`] with an optional read-timing sink forwarded to
+/// both `LiveBackend` and `WindowsAppx`.
+pub fn live_backend_deps_with_timing(
+    read_timing: Option<TimingCallback>,
+) -> Result<LiveBackendDeps, String> {
     ensure_core_hooks();
 
     let registry: Arc<dyn Registry> = Arc::new(WindowsRegistry::new());
     let base_facts = WindowsPlatform::detect_facts(registry.as_ref());
     let facts_for_factory = base_facts.clone();
+    let timing_for_factory = read_timing.clone();
 
-    let platform_factory: Arc<dyn Fn() -> PlatformContext + Send + Sync> =
-        Arc::new(move || WindowsPlatform::create_with_facts(Some(&facts_for_factory), None));
+    let platform_factory: Arc<dyn Fn() -> PlatformContext + Send + Sync> = Arc::new(move || {
+        WindowsPlatform::create_with_facts(Some(&facts_for_factory), timing_for_factory.clone())
+    });
     let scan_sources_factory: Arc<dyn Fn() -> Arc<dyn ScanSources> + Send + Sync> =
         Arc::new(|| Arc::new(WindowsScanSources::new()));
     let checklist_sources_factory: Arc<dyn Fn() -> Arc<dyn ChecklistSources> + Send + Sync> =
@@ -358,14 +368,22 @@ pub fn live_backend_deps() -> Result<LiveBackendDeps, String> {
     .with_registry(registry)
     .with_processes(Arc::new(WindowsProcesses::new()))
     .with_backups(Arc::new(WindowsRegistryBackups::new()))
-    .with_change_log(Some(change_log));
+    .with_change_log(Some(change_log))
+    .with_read_timing(read_timing);
 
     Ok(deps)
 }
 
 /// Convenience constructor returning a ready-to-use live Windows [`LiveBackend`] for `zeroframe-app`.
 pub fn new_live_backend() -> Result<LiveBackend, String> {
-    live_backend_deps().map(LiveBackend::new)
+    new_live_backend_with_timing(None)
+}
+
+/// Convenience constructor returning a live Windows [`LiveBackend`] with an optional read-timing sink.
+pub fn new_live_backend_with_timing(
+    read_timing: Option<TimingCallback>,
+) -> Result<LiveBackend, String> {
+    live_backend_deps_with_timing(read_timing).map(LiveBackend::new)
 }
 
 // ---------------------------------------------------------------------------

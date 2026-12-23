@@ -572,6 +572,27 @@ fn parse_u32_digits(slice: &str, full: &str) -> PlatformResult<u32> {
 // ---------------------------------------------------------------------------
 
 /// Reads a Windows optional feature's `InstallState` through `root\cimv2` `Win32_OptionalFeature`.
+pub fn read_all_optional_feature_states()
+-> PlatformResult<std::collections::HashMap<String, FeatureState>> {
+    let rows = query(
+        CIMV2,
+        "SELECT Name, InstallState FROM Win32_OptionalFeature",
+        &["Name", "InstallState"],
+    )?;
+    let mut map = std::collections::HashMap::with_capacity(rows.len());
+    for row in rows {
+        if let Some(name) = row.get_str("Name")
+            && !name.is_empty()
+        {
+            map.insert(
+                name.to_ascii_lowercase(),
+                map_install_state(row.get_u32("InstallState")),
+            );
+        }
+    }
+    Ok(map)
+}
+
 pub fn read_optional_feature_state(name: &str) -> PlatformResult<FeatureState> {
     let wql = format!(
         "SELECT InstallState FROM Win32_OptionalFeature WHERE Name = '{}'",

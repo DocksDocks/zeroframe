@@ -16,6 +16,7 @@ pub mod smoke;
 pub mod state;
 pub mod theme;
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
@@ -391,6 +392,7 @@ pub fn run_gui() -> ExitCode {
     let hwnd_slot = Arc::new(AtomicIsize::new(0));
     let backend_slot: Arc<Mutex<Option<Arc<dyn Backend>>>> = Arc::new(Mutex::new(None));
     let hydrate_signal: HydrateSignal = Arc::new((Mutex::new(None), Condvar::new()));
+    let hydrate_pending: Arc<Mutex<BTreeSet<&'static str>>> = Arc::new(Mutex::new(BTreeSet::new()));
     let frame_signal: FrameSignal = Arc::new((Mutex::new(0), Condvar::new()));
     let smoke_exit = Arc::new(AtomicU8::new(1));
     let smoke_finished = Arc::new(AtomicBool::new(false));
@@ -501,12 +503,14 @@ pub fn run_gui() -> ExitCode {
 
     // Overlap backend initialization with native event-loop startup via `init_send`.
     let prewarm_demo = opts.demo || headless;
+    let prewarm_smoke = opts.smoke;
     let prewarm_log = app_log.clone();
     let finish_backend_slot = Arc::clone(&backend_slot);
     let finish_handle = app_handle.clone();
     let finish_log = app_log.clone();
     let finish_single = Arc::clone(&single_instance_slot);
     let finish_busy = Arc::clone(&busy_flag);
+    let finish_hydrate_pending = Arc::clone(&hydrate_pending);
     let finish_smoke = opts.smoke;
     let finish_demo = opts.demo;
     let auto_check_updates = prefs.auto_check_updates;
@@ -520,7 +524,15 @@ pub fn run_gui() -> ExitCode {
             } else {
                 #[cfg(windows)]
                 {
-                    match zeroframe_win::windows_platform::new_live_backend() {
+                    let live_res = if prewarm_smoke {
+                        let timing_log = prewarm_log.clone();
+                        zeroframe_win::windows_platform::new_live_backend_with_timing(Some(
+                            Arc::new(move |msg: &str| timing_log.info(msg)),
+                        ))
+                    } else {
+                        zeroframe_win::windows_platform::new_live_backend()
+                    };
+                    match live_res {
                         Ok(live) => PrewarmResult {
                             backend: Ok(Arc::new(live) as Arc<dyn Backend>),
                         },
@@ -562,6 +574,7 @@ pub fn run_gui() -> ExitCode {
                         finish_single,
                     );
                     st.busy_flag = finish_busy;
+                    st.hydrate_pending = finish_hydrate_pending;
                     st.set_app_handle(finish_handle);
                     st
                 }
@@ -583,6 +596,7 @@ pub fn run_gui() -> ExitCode {
         let ready_single = Arc::clone(&single_instance_slot);
         let ready_backend_slot = Arc::clone(&backend_slot);
         let ready_hydrate = Arc::clone(&hydrate_signal);
+        let ready_hydrate_pending = Arc::clone(&hydrate_pending);
         let ready_frame = Arc::clone(&frame_signal);
         let ready_smoke_exit = Arc::clone(&smoke_exit);
         let ready_smoke_finished = Arc::clone(&smoke_finished);
@@ -613,8 +627,12 @@ pub fn run_gui() -> ExitCode {
                 && ready_auto_update
                 && !zeroframe_update::auto_check_suppressed();
 
+            let ready_on_ready_log = ready_log.clone();
             ready_handle.update(move |state, _tx| {
                 if state.fatal_error.is_none() {
+                    if ready_smoke {
+                        ready_on_ready_log.info("Smoke on_ready fired; dispatching hydrate_async.");
+                    }
                     state.hydrate_async();
                     if start_update_check {
                         state.start_startup_update_check();
@@ -627,6 +645,7 @@ pub fn run_gui() -> ExitCode {
                 let b_slot = Arc::clone(&ready_backend_slot);
                 let l = ready_log.clone();
                 let hyd = Arc::clone(&ready_hydrate);
+                let hyd_pending = Arc::clone(&ready_hydrate_pending);
                 let frm = Arc::clone(&ready_frame);
                 let exit_slot = Arc::clone(&ready_smoke_exit);
                 let fin_slot = Arc::clone(&ready_smoke_finished);
@@ -634,7 +653,17 @@ pub fn run_gui() -> ExitCode {
                 if let Ok(jh) = thread::Builder::new()
                     .name("zeroframe-smoke-driver".into())
                     .spawn(move || {
-                        run_smoke_driver(h, b_slot, l, hyd, frm, exit_slot, fin_slot, exiting_slot);
+                        run_smoke_driver(
+                            h,
+                            b_slot,
+                            l,
+                            hyd,
+                            hyd_pending,
+                            frm,
+                            exit_slot,
+                            fin_slot,
+                            exiting_slot,
+                        );
                     })
                 {
                     *ready_smoke_worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(jh);
@@ -711,6 +740,7 @@ fn run_smoke_driver(
     backend_slot: Arc<Mutex<Option<Arc<dyn Backend>>>>,
     log: AppLog,
     hydrate_signal: HydrateSignal,
+    hydrate_pending: Arc<Mutex<BTreeSet<&'static str>>>,
     frame_signal: FrameSignal,
     smoke_exit: Arc<AtomicU8>,
     smoke_finished: Arc<AtomicBool>,
@@ -753,7 +783,18 @@ fn run_smoke_driver(
         }
         None => {
             passed = false;
-            lines.push("FAIL ui.hydrate: timed out waiting for initial hydrated frame".to_owned());
+            let pending: Vec<&'static str> = hydrate_pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .copied()
+                .collect();
+            let frames = *frame_signal.0.lock().unwrap_or_else(|e| e.into_inner());
+            let msg = format!(
+                "FAIL ui.hydrate: timed out waiting for initial hydrated frame (pending={pending:?}, frames={frames})"
+            );
+            log.error(&msg);
+            lines.push(msg);
         }
     }
 

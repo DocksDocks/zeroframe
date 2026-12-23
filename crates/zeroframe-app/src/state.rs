@@ -245,6 +245,7 @@ pub struct AppState {
     pub ui_ready_logged: bool,
     pub loading_initial: bool,
     pub hydrate_remaining: usize,
+    pub hydrate_pending: Arc<Mutex<BTreeSet<&'static str>>>,
     pub fatal_error: Option<String>,
     pub optimize_search: TextEdit,
     pub optimize_search_text: String,
@@ -340,6 +341,7 @@ impl AppState {
             ui_ready_logged: false,
             loading_initial: true,
             hydrate_remaining: 0,
+            hydrate_pending: Arc::new(Mutex::new(BTreeSet::new())),
             fatal_error: None,
             optimize_search: TextEdit::default(),
             optimize_search_text: String::new(),
@@ -426,132 +428,131 @@ impl AppState {
             self.hydrate_sync();
             return;
         }
-        let Some(handle) = self.app_handle.clone() else {
+        if self.app_handle.is_none() {
             self.hydrate_sync();
             return;
-        };
+        }
 
+        const STEPS: [&str; 8] = [
+            "system",
+            "tweaks",
+            "apps",
+            "games",
+            "checklist",
+            "history",
+            "changes",
+            "scan",
+        ];
         self.loading_initial = true;
-        self.hydrate_remaining = 8;
-
-        // 1. system.getInfo
+        self.hydrate_remaining = STEPS.len();
         {
-            let backend = Arc::clone(&self.backend);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-system", move || {
-                let res = backend.system_get_info();
-                h.update(move |state, _tx| {
-                    if let Ok(info) = res {
-                        state.apply_system_info(info);
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
+            let mut pending = self
+                .hydrate_pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.clear();
+            for step in STEPS {
+                pending.insert(step);
+            }
         }
 
-        // 2. tweaks.list (all 3 profiles merged)
-        {
-            let backend = Arc::clone(&self.backend);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-tweaks", move || {
-                let res = fetch_all_tweaks(backend.as_ref());
-                h.update(move |state, _tx| {
-                    if let Ok(tweaks) = res {
-                        state.tweaks = tweaks;
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
-        }
+        self.spawn_hydrate_step(
+            "system",
+            |b| b.system_get_info(),
+            |s, info| {
+                s.apply_system_info(info);
+            },
+        );
+        self.spawn_hydrate_step("tweaks", fetch_all_tweaks, |s, tweaks| {
+            s.tweaks = tweaks;
+        });
+        self.spawn_hydrate_step(
+            "apps",
+            |b| b.apps_list(),
+            |s, apps| {
+                s.apps = apps;
+            },
+        );
+        self.spawn_hydrate_step(
+            "games",
+            |b| b.games_list(),
+            |s, games| {
+                s.games = games;
+            },
+        );
+        self.spawn_hydrate_step(
+            "checklist",
+            |b| b.checklist_list(),
+            |s, report| {
+                s.apply_checklist_report(report);
+            },
+        );
+        self.spawn_hydrate_step(
+            "history",
+            |b| b.history_list(),
+            |s, batches| {
+                s.history = batches;
+            },
+        );
+        self.spawn_hydrate_step(
+            "changes",
+            |b| b.changes_status(),
+            |s, status| {
+                s.adopt_change_status(status);
+            },
+        );
+        self.spawn_hydrate_step(
+            "scan",
+            |b| b.scan_run(),
+            |s, report| {
+                s.scan_report = Some(report);
+            },
+        );
+    }
 
-        // 3. apps.list
-        {
-            let backend = Arc::clone(&self.backend);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-apps", move || {
-                let res = backend.apps_list();
-                h.update(move |state, _tx| {
-                    if let Ok(apps) = res {
-                        state.apps = apps;
-                    }
-                    state.finish_hydrate_step();
-                });
+    fn spawn_hydrate_step<T, F, Apply>(&mut self, step: &'static str, work: F, apply: Apply)
+    where
+        T: Send + 'static,
+        F: FnOnce(&dyn Backend) -> Result<T, BackendError> + Send + 'static,
+        Apply: FnOnce(&mut AppState, T) + Send + 'static,
+    {
+        let Some(handle) = self.app_handle.clone() else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        let smoke = self.smoke;
+        let log = self.log.clone();
+        let spawn_res = rune::task::spawn(format!("zf-hydrate-{step}"), move || {
+            let started = Instant::now();
+            let outcome =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(backend.as_ref())));
+            if smoke && let Some(ref l) = log {
+                let elapsed_ms = started.elapsed().as_millis();
+                match &outcome {
+                    Ok(Ok(_)) => l.info(&format!(
+                        "Smoke hydrate '{step}' finished (ok, {elapsed_ms} ms)."
+                    )),
+                    Ok(Err(err)) => l.info(&format!(
+                        "Smoke hydrate '{step}' finished (err {:?}, {elapsed_ms} ms).",
+                        err.code
+                    )),
+                    Err(_) => l.info(&format!(
+                        "Smoke hydrate '{step}' finished (panic, {elapsed_ms} ms)."
+                    )),
+                }
+            }
+            handle.update(move |state, _tx| {
+                if let Ok(Ok(val)) = outcome {
+                    apply(state, val);
+                }
+                state.finish_hydrate_step(step);
             });
-        }
-
-        // 4. games.list
-        {
-            let backend = Arc::clone(&self.backend);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-games", move || {
-                let res = backend.games_list();
-                h.update(move |state, _tx| {
-                    if let Ok(games) = res {
-                        state.games = games;
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
-        }
-
-        // 5. checklist.list
-        {
-            let backend = Arc::clone(&self.backend);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-checklist", move || {
-                let res = backend.checklist_list();
-                h.update(move |state, _tx| {
-                    if let Ok(report) = res {
-                        state.apply_checklist_report(report);
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
-        }
-
-        // 6. history.list
-        {
-            let backend = Arc::clone(&self.backend);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-history", move || {
-                let res = backend.history_list();
-                h.update(move |state, _tx| {
-                    if let Ok(batches) = res {
-                        state.history = batches;
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
-        }
-
-        // 7. changes.status
-        {
-            let backend = Arc::clone(&self.backend);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-changes", move || {
-                let res = backend.changes_status();
-                h.update(move |state, _tx| {
-                    if let Ok(status) = res {
-                        state.adopt_change_status(status);
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
-        }
-
-        // 8. scan.run
-        {
-            let backend = Arc::clone(&self.backend);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-scan", move || {
-                let res = backend.scan_run();
-                h.update(move |state, _tx| {
-                    if let Ok(report) = res {
-                        state.scan_report = Some(report);
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
+        });
+        if let Err(err) = spawn_res {
+            if let Some(ref l) = self.log {
+                l.error(&format!("Failed to spawn hydrate step '{step}': {err}"));
+            }
+            self.finish_hydrate_step(step);
         }
     }
 
@@ -583,15 +584,28 @@ impl AppState {
         }
 
         self.hydrate_remaining = 0;
+        self.hydrate_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.loading_initial = false;
         self.mark_ui_ready_logged();
         self.sync_busy_flag();
     }
 
-    fn finish_hydrate_step(&mut self) {
+    fn finish_hydrate_step(&mut self, step: &'static str) {
+        self.hydrate_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(step);
         self.hydrate_remaining = self.hydrate_remaining.saturating_sub(1);
         if self.hydrate_remaining == 0 {
             self.loading_initial = false;
+            if self.smoke
+                && let Some(ref l) = self.log
+            {
+                l.info("Smoke hydrate complete (loading_initial=false).");
+            }
             self.mark_ui_ready_logged();
             self.sync_busy_flag();
         }
@@ -3242,6 +3256,29 @@ mod tests {
         assert!(!state.history.is_empty());
         assert!(state.scan_report.is_some());
         assert!(state.can_close());
+    }
+
+    #[test]
+    fn finish_hydrate_step_clears_pending_and_loading_initial() {
+        let mut state = headless_mock();
+        state.loading_initial = true;
+        state.hydrate_remaining = 2;
+        {
+            let mut pending = state.hydrate_pending.lock().unwrap();
+            pending.insert("system");
+            pending.insert("scan");
+        }
+
+        state.finish_hydrate_step("system");
+        assert!(state.loading_initial);
+        assert_eq!(state.hydrate_remaining, 1);
+        assert!(!state.hydrate_pending.lock().unwrap().contains("system"));
+        assert!(state.hydrate_pending.lock().unwrap().contains("scan"));
+
+        state.finish_hydrate_step("scan");
+        assert!(!state.loading_initial);
+        assert_eq!(state.hydrate_remaining, 0);
+        assert!(state.hydrate_pending.lock().unwrap().is_empty());
     }
 
     #[test]
