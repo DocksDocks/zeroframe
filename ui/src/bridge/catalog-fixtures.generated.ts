@@ -104,6 +104,41 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
     "dependsOn": []
   },
   {
+    "id": "ads.edge-first-run",
+    "title": "Edge first-run clutter off",
+    "description": "No welcome nag or mini menu",
+    "category": "ads",
+    "evidence": "recommended",
+    "tier": "safe",
+    "vanguard": "safe",
+    "scope": "machine",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Edge policies that skip the first-run welcome screens and turn off Visual Search, the text-selection mini menu and Workspaces.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Microsoft Edge policies (HideFirstRunExperience)",
+        "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#hidefirstrunexperience"
+      },
+      {
+        "label": "Microsoft Edge policies (VisualSearchEnabled)",
+        "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#visualsearchenabled"
+      },
+      {
+        "label": "Microsoft Edge policies (QuickSearchShowMiniMenu)",
+        "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#quicksearchshowminimenu"
+      },
+      {
+        "label": "Microsoft Edge policies (EdgeWorkspacesEnabled)",
+        "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#edgeworkspacesenabled"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
     "id": "ads.firmware-app-installs",
     "title": "Firmware app installs off",
     "description": "BIOS can\u0027t push vendor apps",
@@ -176,6 +211,29 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
       {
         "label": "Microsoft: Manage connections from Windows components",
         "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
+    "id": "ads.search-highlights-setting",
+    "title": "Search highlights toggle off",
+    "description": "No daily art in search",
+    "category": "ads",
+    "evidence": "recommended",
+    "tier": "safe",
+    "vanguard": "safe",
+    "scope": "user",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Turns off the per-user \u0022Show search highlights\u0022 toggle in Search Settings, next to the machine policy in ads.search-web.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Sophia Script SearchHighlights (IsDynamicSearchBoxEnabled)",
+        "url": "https://github.com/farag2/Sophia-Script-for-Windows/blob/3038a6086edcff2a50da0ee395578a5751e1ea28/src/Sophia_Script_for_Windows_11/Module/Sophia.psm1#L2185-L2195"
       }
     ],
     "dependsOn": []
@@ -557,6 +615,10 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
       {
         "label": "Microsoft Edge policies",
         "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies"
+      },
+      {
+        "label": "Microsoft Edge policies (BuiltInAIAPIsEnabled)",
+        "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#builtinaiapisenabled"
       }
     ],
     "dependsOn": []
@@ -680,6 +742,29 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
       {
         "label": "Win11Debloat Disable_AI_Recall.reg",
         "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_AI_Recall.reg#L3-L4"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
+    "id": "ai.settings-agent",
+    "title": "Settings AI agent off",
+    "description": "Enterprise and Education only",
+    "category": "ai",
+    "evidence": "recommended",
+    "tier": "safe",
+    "vanguard": "safe",
+    "scope": "machine",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Blocks the AI agent in Settings for every account on this PC. Microsoft documents this policy only for Enterprise, Education and IoT Enterprise; Home and Pro ignore it.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Microsoft: WindowsAI Policy CSP (DisableSettingsAgent)",
+        "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-windowsai#disablesettingsagent"
       }
     ],
     "dependsOn": []
@@ -1003,7 +1088,7 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
   {
     "id": "apps.legacy-3d",
     "title": "Remove 3D apps",
-    "description": "3D Builder, Viewer, Print 3D",
+    "description": "Paint 3D, Builder, Viewer, Print",
     "category": "apps",
     "evidence": "recommended",
     "tier": "safe",
@@ -1027,6 +1112,10 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
       {
         "label": "Win11Debloat Apps.json (Microsoft.Print3D)",
         "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L166-L171"
+      },
+      {
+        "label": "Win11Debloat Apps.json (Microsoft.MSPaint)",
+        "url": "https://github.com/Raphire/Win11Debloat/blob/3ecb01efa057078ca022de7d370109eb1839f982/Config/Apps.json#L526-L531"
       }
     ],
     "dependsOn": []
@@ -1050,6 +1139,29 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
       {
         "label": "Win11Debloat Apps.json",
         "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L94-L225"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
+    "id": "apps.m365-companions",
+    "title": "Remove M365 Companions",
+    "description": "Taskbar People, Files, Calendar apps",
+    "category": "apps",
+    "evidence": "situational",
+    "tier": "moderate",
+    "vanguard": "safe",
+    "scope": "machine",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Microsoft 365 taskbar companion apps for People, File Search and Calendar; only useful if you use them.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [
+      {
+        "label": "Win11Debloat Apps.json (Microsoft.M365Companions)",
+        "url": "https://github.com/Raphire/Win11Debloat/blob/3ecb01efa057078ca022de7d370109eb1839f982/Config/Apps.json#L520-L525"
       }
     ],
     "dependsOn": []
@@ -1705,6 +1817,29 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
       {
         "label": "Win11Debloat Apps.json (Web Experience Pack, Widgets runtime)",
         "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L682-L693"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
+    "id": "apps.windows-365",
+    "title": "Remove Windows App",
+    "description": "Windows 365 cloud PC client",
+    "category": "apps",
+    "evidence": "situational",
+    "tier": "moderate",
+    "vanguard": "safe",
+    "scope": "machine",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Client for connecting to Windows 365 Cloud PCs and Azure Virtual Desktop; only useful if you connect to remote cloud PCs.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [
+      {
+        "label": "Win11Debloat Apps.json (MicrosoftCorporationII.Windows365)",
+        "url": "https://github.com/Raphire/Win11Debloat/blob/3ecb01efa057078ca022de7d370109eb1839f982/Config/Apps.json#L556-L561"
       }
     ],
     "dependsOn": []
@@ -2640,6 +2775,34 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
     "dependsOn": []
   },
   {
+    "id": "services.edge-background",
+    "title": "Edge background run off",
+    "description": "No Edge running after close",
+    "category": "services",
+    "evidence": "recommended",
+    "tier": "safe",
+    "vanguard": "safe",
+    "scope": "machine",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat",
+      "competitive"
+    ],
+    "evidenceNote": "Stops Edge from pre-launching at sign-in (Startup Boost) and keeping background apps running after the last browser window closes.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Microsoft Edge policies (StartupBoostEnabled)",
+        "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#startupboostenabled"
+      },
+      {
+        "label": "Microsoft Edge policies (BackgroundModeEnabled)",
+        "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#backgroundmodeenabled"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
     "id": "services.maps-broker",
     "title": "Offline maps service off",
     "description": "No map downloads",
@@ -2734,6 +2897,30 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
     "dependsOn": []
   },
   {
+    "id": "shell.alt-tab-windows-only",
+    "title": "Hide Edge tabs in Alt\u002BTab",
+    "description": "Alt\u002BTab shows only app windows",
+    "category": "shell",
+    "evidence": "situational",
+    "tier": "moderate",
+    "vanguard": "safe",
+    "scope": "user",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat",
+      "competitive"
+    ],
+    "evidenceNote": "Sets MultiTaskingAltTabFilter to 3 so Alt\u002BTab lists only open app windows instead of individual Edge tabs (2 shows 3 tabs, 0 shows 20 tabs).",
+    "undoNote": "Restores the value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Win11Debloat Hide_Tabs_In_Alt_Tab.reg",
+        "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Hide_Tabs_In_Alt_Tab.reg#L3-L4"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
     "id": "shell.animations-off",
     "title": "Window animations off",
     "description": "Snappier window feel",
@@ -2823,6 +3010,33 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
     "dependsOn": []
   },
   {
+    "id": "shell.explorer-clean-home",
+    "title": "Clean Explorer Home",
+    "description": "No recent or cloud files",
+    "category": "shell",
+    "evidence": "situational",
+    "tier": "moderate",
+    "vanguard": "safe",
+    "scope": "user",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Turns off recently used files, frequently used folders and Microsoft account cloud files (Folder Options Privacy) in File Explorer\u0027s Home and Quick access.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Sophia Script QuickAccessRecentFiles (ShowRecent)",
+        "url": "https://github.com/farag2/Sophia-Script-for-Windows/blob/3038a6086edcff2a50da0ee395578a5751e1ea28/src/Sophia_Script_for_Windows_11/Module/Sophia.psm1#L1760-L1770"
+      },
+      {
+        "label": "Sophia Script QuickAccessFrequentFolders (ShowFrequent)",
+        "url": "https://github.com/farag2/Sophia-Script-for-Windows/blob/3038a6086edcff2a50da0ee395578a5751e1ea28/src/Sophia_Script_for_Windows_11/Module/Sophia.psm1#L1811-L1821"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
     "id": "shell.file-extensions",
     "title": "Show file extensions",
     "description": "See .exe, .pdf and others",
@@ -2864,6 +3078,29 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
       {
         "label": "Win11Debloat Show_Hidden_Folders.reg",
         "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Show_Hidden_Folders.reg#L3-L4"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
+    "id": "shell.hide-gallery",
+    "title": "Hide Explorer Gallery",
+    "description": "Removes Gallery from navigation pane",
+    "category": "shell",
+    "evidence": "situational",
+    "tier": "moderate",
+    "vanguard": "safe",
+    "scope": "user",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Preference only; unpins the Gallery photo view from the File Explorer sidebar. Takes effect after Explorer restarts.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Win11Debloat Hide_Gallery_from_Explorer.reg",
+        "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Hide_Gallery_from_Explorer.reg"
       }
     ],
     "dependsOn": []
@@ -2915,6 +3152,29 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
     "dependsOn": []
   },
   {
+    "id": "shell.taskbar-left",
+    "title": "Align taskbar to left",
+    "description": "Classic left-aligned taskbar icons",
+    "category": "shell",
+    "evidence": "situational",
+    "tier": "moderate",
+    "vanguard": "safe",
+    "scope": "user",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Preference only; moves the Start button and taskbar icons to the left edge. Takes effect after Explorer restarts.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Win11Debloat Align_Taskbar_Left.reg",
+        "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Align_Taskbar_Left.reg"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
     "id": "shell.taskview-button",
     "title": "Hide Task view button",
     "description": "Cleaner taskbar",
@@ -2933,6 +3193,30 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
       {
         "label": "Win11Debloat Hide_Taskview_Taskbar.reg",
         "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Hide_Taskview_Taskbar.reg#L3-L4"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
+    "id": "shell.transparency-off",
+    "title": "Window transparency off",
+    "description": "Reduces desktop compositing overhead",
+    "category": "shell",
+    "evidence": "situational",
+    "tier": "moderate",
+    "vanguard": "safe",
+    "scope": "user",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat",
+      "competitive"
+    ],
+    "evidenceNote": "Turns off Acrylic and Mica translucency effects in Windows; trims Desktop Window Manager compositing work without affecting fullscreen games.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Win11Debloat Disable_Transparency.reg",
+        "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Transparency.reg"
       }
     ],
     "dependsOn": []
@@ -3038,6 +3322,37 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
     "dependsOn": []
   },
   {
+    "id": "telemetry.app-diagnostics",
+    "title": "App diagnostics access off",
+    "description": "Apps can\u0027t inspect other apps",
+    "category": "telemetry",
+    "evidence": "recommended",
+    "tier": "safe",
+    "vanguard": "safe",
+    "scope": "user",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Turns off the per-user App diagnostics privacy toggle so Store apps can\u0027t read diagnostic information about other running apps.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Microsoft: App capability declarations (appDiagnostics)",
+        "url": "https://learn.microsoft.com/en-us/windows/uwp/packaging/app-capability-declarations"
+      },
+      {
+        "label": "Microsoft: Manage connections from Windows components (App diagnostics)",
+        "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+      },
+      {
+        "label": "privacy.sexy windows.yaml (appDiagnostics)",
+        "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L3056-L3084"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
     "id": "telemetry.app-launch-tracking",
     "title": "App launch tracking off",
     "description": "Start stops logging launches",
@@ -3056,6 +3371,83 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
       {
         "label": "Win11Debloat Disable_Telemetry.reg",
         "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Telemetry.reg#L35-L36"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
+    "id": "telemetry.appcompat-ceip",
+    "title": "Compatibility and CEIP policies",
+    "description": "Stops app telemetry and CEIP",
+    "category": "telemetry",
+    "evidence": "recommended",
+    "tier": "safe",
+    "vanguard": "safe",
+    "scope": "machine",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Turns off Application Telemetry, the Program Compatibility Inventory Collector and the Windows Customer Experience Improvement Program by policy.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Microsoft: Manage connections from Windows components",
+        "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+      },
+      {
+        "label": "Microsoft: ADMX_AppCompat Policy CSP",
+        "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-appcompat"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
+    "id": "telemetry.cloud-clipboard",
+    "title": "Cloud clipboard sync off",
+    "description": "Clipboard stays on this PC",
+    "category": "telemetry",
+    "evidence": "situational",
+    "tier": "moderate",
+    "vanguard": "safe",
+    "scope": "machine",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Blocks clipboard history from syncing through Microsoft\u0027s cloud to other devices. Local Win\u002BV clipboard history keeps working on this PC.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Microsoft: Privacy Policy CSP (AllowCrossDeviceClipboard)",
+        "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-privacy#allowcrossdeviceclipboard"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
+    "id": "telemetry.cloud-search",
+    "title": "Cloud content search off",
+    "description": "No OneDrive results in search",
+    "category": "telemetry",
+    "evidence": "situational",
+    "tier": "moderate",
+    "vanguard": "safe",
+    "scope": "user",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Turns off Cloud content search for personal Microsoft and work or school accounts in Windows Search, so search stops querying OneDrive and Microsoft 365.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn\u0027t set.",
+    "sources": [
+      {
+        "label": "Microsoft Support: Windows Search and privacy",
+        "url": "https://support.microsoft.com/en-us/windows/windows-search-and-privacy-99fb8251-7260-1cd6-1bbb-15c2370eb168"
+      },
+      {
+        "label": "privacy.sexy windows.yaml (IsMSACloudSearchEnabled, IsAADCloudSearchEnabled)",
+        "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L7565-L7592"
       }
     ],
     "dependsOn": []
@@ -3187,6 +3579,29 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
       {
         "label": "Microsoft Edge policies",
         "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies"
+      }
+    ],
+    "dependsOn": []
+  },
+  {
+    "id": "telemetry.error-reporting",
+    "title": "Error reporting policy off",
+    "description": "Stops crash report uploads",
+    "category": "telemetry",
+    "evidence": "recommended",
+    "tier": "safe",
+    "vanguard": "safe",
+    "scope": "machine",
+    "requiresReboot": false,
+    "profiles": [
+      "debloat"
+    ],
+    "evidenceNote": "Sets the Windows Error Reporting policy to Disabled and disables the queued upload task so crash dumps stay local.",
+    "undoNote": "Restores the policy value and re-enables the task if it was enabled before.",
+    "sources": [
+      {
+        "label": "Microsoft: Manage connections from Windows components",
+        "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
       }
     ],
     "dependsOn": []
@@ -3365,7 +3780,7 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
     "profiles": [
       "debloat"
     ],
-    "evidenceNote": "Most of these collect compatibility and CEIP data on a schedule; StartupAppTask and the two Maps tasks only show notifications and update offline maps, MareBackup also gathers Win32 app data for app backup, and PcaPatchDbTask updates the database the Program Compatibility Assistant uses to fix older programs. Windows Update tasks are never touched.",
+    "evidenceNote": "Most of these collect compatibility and CEIP data on a schedule; DmClient and DmClientOnScenarioDownload manage System-Initiated User Feedback prompts, Sqm-Tasks gathers SQM hardware/boot metrics, AnalyzeSystem runs scheduled power-efficiency diagnostics (powercfg /energy), StartupAppTask and the two Maps tasks only show notifications and update offline maps, MareBackup gathers Win32 app data for app backup, and PcaPatchDbTask updates the database the Program Compatibility Assistant uses to fix older programs. Windows Update tasks are never touched.",
     "undoNote": "Re-enables each task that was enabled before.",
     "sources": [
       {
@@ -3391,6 +3806,14 @@ export const catalogTweaks: readonly Omit<TweakDetails, "state" | "stateReason" 
       {
         "label": "privacy.sexy windows.yaml (MareBackup)",
         "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L4884-L4911"
+      },
+      {
+        "label": "Microsoft: Manage connections from Windows components (Feedback / SIUF, CEIP)",
+        "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+      },
+      {
+        "label": "Microsoft: powercfg command-line options (Power Efficiency Diagnostics)",
+        "url": "https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options"
       }
     ],
     "dependsOn": []
@@ -3627,6 +4050,7 @@ export const setupChoices: Record<string, string> = {
   "ads.start-recommended": "Recent files in Start",
   "apps.camera": "The webcam app",
   "apps.clock": "Alarms, timers and focus sessions",
+  "apps.m365-companions": "Microsoft 365 taskbar companion apps",
   "apps.mail-calendar": "Mail and events kept only on this PC",
   "apps.media-player": "The music and video player",
   "apps.onedrive": "OneDrive sync",
@@ -3640,22 +4064,28 @@ export const setupChoices: Record<string, string> = {
   "apps.snipping-tool": "Win\u002BShift\u002BS screenshots",
   "apps.sound-recorder": "The audio recorder",
   "apps.sticky-notes": "Sticky notes on the desktop",
+  "apps.windows-365": "Windows 365 cloud PC app",
   "apps.xbox-app": "PC Game Pass and Xbox PC games",
   "apps.xbox-components": "Xbox sign-in in games",
   "power.hibernation-off": "Hibernate and hybrid sleep",
   "security.unused-virtualization": "WSL 2, Android apps, Sandbox and Hyper-V",
   "services.print-spooler-off": "Printing, also to PDF",
   "services.search-indexing-off": "Fast search and file content search",
+  "shell.explorer-clean-home": "Recent and cloud files in Explorer",
+  "telemetry.cloud-clipboard": "Clipboard sync across devices",
+  "telemetry.cloud-search": "Microsoft account results in search",
   "telemetry.find-my-device": "Locating this PC if it\u0027s lost",
   "telemetry.location": "Location for maps and weather"
 }
 
 export const suggestRemove: Set<string> = new Set<string>([
   "ads.start-recommended",
+  "apps.m365-companions",
   "apps.outlook",
   "apps.phone-link",
   "apps.xbox-components",
   "services.print-spooler-off",
+  "telemetry.cloud-search",
   "telemetry.find-my-device",
   "telemetry.location"
 ])

@@ -57,7 +57,7 @@
   {
     "id": "telemetry.tasks", "category": "telemetry", "title": "Telemetry tasks off", "description": "Compatibility and CEIP collectors",
     "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
-    "evidenceNote": "Most of these collect compatibility and CEIP data on a schedule; StartupAppTask and the two Maps tasks only show notifications and update offline maps, MareBackup also gathers Win32 app data for app backup, and PcaPatchDbTask updates the database the Program Compatibility Assistant uses to fix older programs. Windows Update tasks are never touched.",
+    "evidenceNote": "Most of these collect compatibility and CEIP data on a schedule; DmClient and DmClientOnScenarioDownload manage System-Initiated User Feedback prompts, Sqm-Tasks gathers SQM hardware/boot metrics, AnalyzeSystem runs scheduled power-efficiency diagnostics (powercfg /energy), StartupAppTask and the two Maps tasks only show notifications and update offline maps, MareBackup gathers Win32 app data for app backup, and PcaPatchDbTask updates the database the Program Compatibility Assistant uses to fix older programs. Windows Update tasks are never touched.",
     "undoNote": "Re-enables each task that was enabled before.",
     "sources": [
       { "label": "Win11Debloat Telemetry-ScheduledTasks.ps1", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Scripts/Features/Telemetry-ScheduledTasks.ps1#L13-L24" },
@@ -65,7 +65,9 @@
       { "label": "privacy.sexy windows.yaml (KernelCeipTask)", "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L4037-L4079" },
       { "label": "privacy.sexy windows.yaml (ProgramDataUpdater)", "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L4676-L4713" },
       { "label": "privacy.sexy windows.yaml (PcaPatchDbTask)", "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L4781-L4826" },
-      { "label": "privacy.sexy windows.yaml (MareBackup)", "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L4884-L4911" }
+      { "label": "privacy.sexy windows.yaml (MareBackup)", "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L4884-L4911" },
+      { "label": "Microsoft: Manage connections from Windows components (Feedback / SIUF, CEIP)", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" },
+      { "label": "Microsoft: powercfg command-line options (Power Efficiency Diagnostics)", "url": "https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options" }
     ],
     "operations": [
       { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Application Experience\\Microsoft Compatibility Appraiser", "enabled": false },
@@ -80,7 +82,39 @@
       { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\DiskDiagnostic\\Microsoft-Windows-DiskDiagnosticDataCollector", "enabled": false },
       { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Autochk\\Proxy", "enabled": false },
       { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Maps\\MapsToastTask", "enabled": false },
-      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Maps\\MapsUpdateTask", "enabled": false }
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Maps\\MapsUpdateTask", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Feedback\\Siuf\\DmClient", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Feedback\\Siuf\\DmClientOnScenarioDownload", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\PI\\Sqm-Tasks", "enabled": false },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Power Efficiency Diagnostics\\AnalyzeSystem", "enabled": false }
+    ]
+  },
+  {
+    "id": "telemetry.error-reporting", "category": "telemetry", "title": "Error reporting policy off", "description": "Stops crash report uploads",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Sets the Windows Error Reporting policy to Disabled and disables the queued upload task so crash dumps stay local.",
+    "undoNote": "Restores the policy value and re-enables the task if it was enabled before.",
+    "sources": [
+      { "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Error Reporting", "name": "Disabled", "value": 1 },
+      { "kind": "scheduledTask", "path": "\\Microsoft\\Windows\\Windows Error Reporting\\QueueReporting", "enabled": false }
+    ]
+  },
+  {
+    "id": "telemetry.appcompat-ceip", "category": "telemetry", "title": "Compatibility and CEIP policies", "description": "Stops app telemetry and CEIP",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Turns off Application Telemetry, the Program Compatibility Inventory Collector and the Windows Customer Experience Improvement Program by policy.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: Manage connections from Windows components", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" },
+      { "label": "Microsoft: ADMX_AppCompat Policy CSP", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-appcompat" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\AppCompat", "name": "AITEnable", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\AppCompat", "name": "DisableInventory", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\SQMClient\\Windows", "name": "CEIPEnable", "value": 0 }
     ]
   },
   {
@@ -233,6 +267,48 @@
     "sources": [{ "label": "Win11Debloat Disable_Find_My_Device.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Find_My_Device.reg#L4-L5" }],
     "operations": [
       { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\FindMyDevice", "name": "AllowFindMyDevice", "value": 0 }
+    ]
+  },
+  {
+    "id": "telemetry.app-diagnostics", "category": "telemetry", "title": "App diagnostics access off", "description": "Apps can't inspect other apps",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Turns off the per-user App diagnostics privacy toggle so Store apps can't read diagnostic information about other running apps.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: App capability declarations (appDiagnostics)", "url": "https://learn.microsoft.com/en-us/windows/uwp/packaging/app-capability-declarations" },
+      { "label": "Microsoft: Manage connections from Windows components (App diagnostics)", "url": "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services" },
+      { "label": "privacy.sexy windows.yaml (appDiagnostics)", "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L3056-L3084" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\appDiagnostics", "name": "Value", "type": "string", "value": "Deny" }
+    ]
+  },
+  {
+    "id": "telemetry.cloud-search", "category": "telemetry", "title": "Cloud content search off", "description": "No OneDrive results in search",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Microsoft account results in search", "suggestRemove": true,
+    "evidenceNote": "Turns off Cloud content search for personal Microsoft and work or school accounts in Windows Search, so search stops querying OneDrive and Microsoft 365.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft Support: Windows Search and privacy", "url": "https://support.microsoft.com/en-us/windows/windows-search-and-privacy-99fb8251-7260-1cd6-1bbb-15c2370eb168" },
+      { "label": "privacy.sexy windows.yaml (IsMSACloudSearchEnabled, IsAADCloudSearchEnabled)", "url": "https://github.com/undergroundwires/privacy.sexy/blob/b0c9b103089fb209139de4dee30c6c9965c19f9f/src/application/collections/windows.yaml#L7565-L7592" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings", "name": "IsMSACloudSearchEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings", "name": "IsAADCloudSearchEnabled", "value": 0 }
+    ]
+  },
+  {
+    "id": "telemetry.cloud-clipboard", "category": "telemetry", "title": "Cloud clipboard sync off", "description": "Clipboard stays on this PC",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Clipboard sync across devices",
+    "evidenceNote": "Blocks clipboard history from syncing through Microsoft's cloud to other devices. Local Win+V clipboard history keeps working on this PC.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: Privacy Policy CSP (AllowCrossDeviceClipboard)", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-privacy#allowcrossdeviceclipboard" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\System", "name": "AllowCrossDeviceClipboard", "value": 0 }
     ]
   }
 ]

@@ -145,6 +145,31 @@ export const tweakPreviews: readonly TweakPreview[] = [
     ],
   },
   {
+    id: "ads.edge-first-run",
+    changes: [
+      registryValue(
+        "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\HideFirstRunExperience",
+        "(absent)",
+        "1 (0x1)"
+      ),
+      registryValue(
+        "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\VisualSearchEnabled",
+        "(absent)",
+        "0 (0x0)"
+      ),
+      registryValue(
+        "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\QuickSearchShowMiniMenu",
+        "(absent)",
+        "0 (0x0)"
+      ),
+      registryValue(
+        "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\EdgeWorkspacesEnabled",
+        "(absent)",
+        "0 (0x0)"
+      ),
+    ],
+  },
+  {
     id: "ads.firmware-app-installs",
     changes: [
       registryValue(
@@ -189,6 +214,16 @@ export const tweakPreviews: readonly TweakPreview[] = [
       ),
       registryValue(
         "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager\\PreInstalledAppsEverEnabled",
+        "1 (0x1)",
+        "0 (0x0)"
+      ),
+    ],
+  },
+  {
+    id: "ads.search-highlights-setting",
+    changes: [
+      registryValue(
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings\\IsDynamicSearchBoxEnabled",
         "1 (0x1)",
         "0 (0x0)"
       ),
@@ -519,6 +554,11 @@ export const tweakPreviews: readonly TweakPreview[] = [
         "(absent)",
         "0 (0x0)"
       ),
+      registryValue(
+        "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\BuiltInAIAPIsEnabled",
+        "(absent)",
+        "0 (0x0)"
+      ),
     ],
   },
   {
@@ -612,6 +652,11 @@ export const tweakPreviews: readonly TweakPreview[] = [
         "1 (0x1)"
       ),
     ],
+  },
+  {
+    id: "ai.settings-agent",
+    changes: [],
+    stateReason: "Requires Enterprise or Education",
   },
   {
     id: "ai.settings-page",
@@ -858,6 +903,13 @@ export const tweakPreviews: readonly TweakPreview[] = [
         "removed",
         "Provisioned copies are only visible as admin"
       ),
+      change(
+        "satisfied",
+        "Remove app Microsoft.MSPaint for all users",
+        "not installed",
+        "removed",
+        "Provisioned copies are only visible as admin"
+      ),
     ],
   },
   {
@@ -916,6 +968,18 @@ export const tweakPreviews: readonly TweakPreview[] = [
         "satisfied",
         "Remove app Microsoft.XboxApp for all users",
         "not installed",
+        "removed",
+        "Provisioned copies are only visible as admin"
+      ),
+    ],
+  },
+  {
+    id: "apps.m365-companions",
+    changes: [
+      change(
+        "pending",
+        "Remove app Microsoft.M365Companions for all users",
+        "installed",
         "removed",
         "Provisioned copies are only visible as admin"
       ),
@@ -1293,6 +1357,18 @@ export const tweakPreviews: readonly TweakPreview[] = [
         "satisfied",
         "Remove app Microsoft.StartExperiencesApp for all users",
         "not installed",
+        "removed",
+        "Provisioned copies are only visible as admin"
+      ),
+    ],
+  },
+  {
+    id: "apps.windows-365",
+    changes: [
+      change(
+        "pending",
+        "Remove app MicrosoftCorporationII.Windows365 for all users",
+        "installed",
         "removed",
         "Provisioned copies are only visible as admin"
       ),
@@ -1823,6 +1899,21 @@ export const tweakPreviews: readonly TweakPreview[] = [
     ],
   },
   {
+    id: "services.edge-background",
+    changes: [
+      registryValue(
+        "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\StartupBoostEnabled",
+        "(absent)",
+        "0 (0x0)"
+      ),
+      registryValue(
+        "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\BackgroundModeEnabled",
+        "(absent)",
+        "0 (0x0)"
+      ),
+    ],
+  },
+  {
     id: "services.maps-broker",
     changes: [
       change(
@@ -1863,6 +1954,16 @@ export const tweakPreviews: readonly TweakPreview[] = [
         "Service WSearch: start Disabled, stop now",
         "AutomaticDelayed, running",
         "Disabled, stopped"
+      ),
+    ],
+  },
+  {
+    id: "shell.alt-tab-windows-only",
+    changes: [
+      registryValue(
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\MultiTaskingAltTabFilter",
+        "0 (0x0)",
+        "3 (0x3)"
       ),
     ],
   },
@@ -1914,6 +2015,26 @@ export const tweakPreviews: readonly TweakPreview[] = [
     ],
   },
   {
+    id: "shell.explorer-clean-home",
+    changes: [
+      registryValue(
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShowRecent",
+        "1 (0x1)",
+        "0 (0x0)"
+      ),
+      registryValue(
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShowFrequent",
+        "1 (0x1)",
+        "0 (0x0)"
+      ),
+      registryValue(
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\ShowCloudFilesInQuickAccess",
+        "1 (0x1)",
+        "0 (0x0)"
+      ),
+    ],
+  },
+  {
     id: "shell.file-extensions",
     changes: [
       change(
@@ -1931,6 +2052,16 @@ export const tweakPreviews: readonly TweakPreview[] = [
         "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\Hidden",
         "2 (0x2)",
         "1 (0x1)"
+      ),
+    ],
+  },
+  {
+    id: "shell.hide-gallery",
+    changes: [
+      registryValue(
+        "HKCU\\Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}\\System.IsPinnedToNameSpaceTree",
+        "(absent)",
+        "0 (0x0)"
       ),
     ],
   },
@@ -1955,10 +2086,30 @@ export const tweakPreviews: readonly TweakPreview[] = [
     ],
   },
   {
+    id: "shell.taskbar-left",
+    changes: [
+      registryValue(
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\TaskbarAl",
+        "1 (0x1)",
+        "0 (0x0)"
+      ),
+    ],
+  },
+  {
     id: "shell.taskview-button",
     changes: [
       registryValue(
         "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\ShowTaskViewButton",
+        "1 (0x1)",
+        "0 (0x0)"
+      ),
+    ],
+  },
+  {
+    id: "shell.transparency-off",
+    changes: [
+      registryValue(
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\\EnableTransparency",
         "1 (0x1)",
         "0 (0x0)"
       ),
@@ -2026,10 +2177,65 @@ export const tweakPreviews: readonly TweakPreview[] = [
     ],
   },
   {
+    id: "telemetry.app-diagnostics",
+    changes: [
+      registryValue(
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\appDiagnostics\\Value",
+        '"Allow"',
+        '"Deny"'
+      ),
+    ],
+  },
+  {
     id: "telemetry.app-launch-tracking",
     changes: [
       registryValue(
         "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\\Start_TrackProgs",
+        "1 (0x1)",
+        "0 (0x0)"
+      ),
+    ],
+  },
+  {
+    id: "telemetry.appcompat-ceip",
+    changes: [
+      registryValue(
+        "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppCompat\\AITEnable",
+        "(absent)",
+        "0 (0x0)"
+      ),
+      registryValue(
+        "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\AppCompat\\DisableInventory",
+        "(absent)",
+        "1 (0x1)"
+      ),
+      registryValue(
+        "HKLM\\SOFTWARE\\Policies\\Microsoft\\SQMClient\\Windows\\CEIPEnable",
+        "(absent)",
+        "0 (0x0)"
+      ),
+    ],
+  },
+  {
+    id: "telemetry.cloud-clipboard",
+    changes: [
+      registryValue(
+        "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\System\\AllowCrossDeviceClipboard",
+        "(absent)",
+        "0 (0x0)"
+      ),
+    ],
+  },
+  {
+    id: "telemetry.cloud-search",
+    changes: [
+      registryValue(
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings\\IsMSACloudSearchEnabled",
+        "1 (0x1)",
+        "0 (0x0)"
+      ),
+      registryValue(
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings\\IsAADCloudSearchEnabled",
         "1 (0x1)",
         "0 (0x0)"
       ),
@@ -2096,6 +2302,22 @@ export const tweakPreviews: readonly TweakPreview[] = [
         "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\DiagnosticData",
         "(absent)",
         "0 (0x0)"
+      ),
+    ],
+  },
+  {
+    id: "telemetry.error-reporting",
+    changes: [
+      registryValue(
+        "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\Windows Error Reporting\\Disabled",
+        "(absent)",
+        "1 (0x1)"
+      ),
+      change(
+        "pending",
+        "Task \\Microsoft\\Windows\\Windows Error Reporting\\QueueReporting: disabled",
+        "enabled",
+        "disabled"
       ),
     ],
   },
@@ -2303,6 +2525,30 @@ export const tweakPreviews: readonly TweakPreview[] = [
         "satisfied",
         "Task \\Microsoft\\Windows\\Maps\\MapsUpdateTask: disabled",
         "disabled",
+        "disabled"
+      ),
+      change(
+        "pending",
+        "Task \\Microsoft\\Windows\\Feedback\\Siuf\\DmClient: disabled",
+        "enabled",
+        "disabled"
+      ),
+      change(
+        "pending",
+        "Task \\Microsoft\\Windows\\Feedback\\Siuf\\DmClientOnScenarioDownload: disabled",
+        "enabled",
+        "disabled"
+      ),
+      change(
+        "pending",
+        "Task \\Microsoft\\Windows\\PI\\Sqm-Tasks: disabled",
+        "enabled",
+        "disabled"
+      ),
+      change(
+        "pending",
+        "Task \\Microsoft\\Windows\\Power Efficiency Diagnostics\\AnalyzeSystem: disabled",
+        "enabled",
         "disabled"
       ),
     ],

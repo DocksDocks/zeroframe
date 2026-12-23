@@ -93,5 +93,61 @@
       { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "TaskbarAnimations", "value": 0 },
       { "kind": "registry", "hive": "HKCU", "path": "Control Panel\\Desktop", "name": "MenuShowDelay", "type": "string", "value": "200" }
     ]
+  },
+  {
+    "id": "shell.taskbar-left", "category": "shell", "title": "Align taskbar to left", "description": "Classic left-aligned taskbar icons",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Preference only; moves the Start button and taskbar icons to the left edge. Takes effect after Explorer restarts.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Align_Taskbar_Left.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Align_Taskbar_Left.reg" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "TaskbarAl", "value": 0 }
+    ]
+  },
+  {
+    "id": "shell.alt-tab-windows-only", "category": "shell", "title": "Hide Edge tabs in Alt+Tab", "description": "Alt+Tab shows only app windows",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat", "competitive"],
+    "evidenceNote": "Sets MultiTaskingAltTabFilter to 3 so Alt+Tab lists only open app windows instead of individual Edge tabs (2 shows 3 tabs, 0 shows 20 tabs).",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Hide_Tabs_In_Alt_Tab.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Hide_Tabs_In_Alt_Tab.reg#L3-L4" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "name": "MultiTaskingAltTabFilter", "value": 3 }
+    ]
+  },
+  {
+    "id": "shell.hide-gallery", "category": "shell", "title": "Hide Explorer Gallery", "description": "Removes Gallery from navigation pane",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Preference only; unpins the Gallery photo view from the File Explorer sidebar. Takes effect after Explorer restarts.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Hide_Gallery_from_Explorer.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Hide_Gallery_from_Explorer.reg" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}", "name": "System.IsPinnedToNameSpaceTree", "value": 0 }
+    ]
+  },
+  {
+    "id": "shell.explorer-clean-home", "category": "shell", "title": "Clean Explorer Home", "description": "No recent or cloud files",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Recent and cloud files in Explorer",
+    "evidenceNote": "Turns off recently used files, frequently used folders and Microsoft account cloud files (Folder Options Privacy) in File Explorer's Home and Quick access.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Sophia Script QuickAccessRecentFiles (ShowRecent)", "url": "https://github.com/farag2/Sophia-Script-for-Windows/blob/3038a6086edcff2a50da0ee395578a5751e1ea28/src/Sophia_Script_for_Windows_11/Module/Sophia.psm1#L1760-L1770" },
+      { "label": "Sophia Script QuickAccessFrequentFolders (ShowFrequent)", "url": "https://github.com/farag2/Sophia-Script-for-Windows/blob/3038a6086edcff2a50da0ee395578a5751e1ea28/src/Sophia_Script_for_Windows_11/Module/Sophia.psm1#L1811-L1821" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer", "name": "ShowRecent", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer", "name": "ShowFrequent", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer", "name": "ShowCloudFilesInQuickAccess", "value": 0 }
+    ]
+  },
+  {
+    "id": "shell.transparency-off", "category": "shell", "title": "Window transparency off", "description": "Reduces desktop compositing overhead",
+    "evidence": "situational", "tier": "moderate", "scope": "user", "profiles": ["debloat", "competitive"],
+    "evidenceNote": "Turns off Acrylic and Mica translucency effects in Windows; trims Desktop Window Manager compositing work without affecting fullscreen games.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Transparency.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Transparency.reg" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "name": "EnableTransparency", "value": 0 }
+    ]
   }
 ]
