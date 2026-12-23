@@ -755,9 +755,57 @@ fn strip_extended_prefix(path: &str) -> &str {
     path.strip_prefix(r"\\?\").unwrap_or(path)
 }
 
+fn long_path_name(path: &Path) -> PathBuf {
+    windows_core::link!(
+        "kernel32.dll" "system" fn GetLongPathNameW(
+            lpszshortpath: PCWSTR,
+            lpszlongpath: PWSTR,
+            cchbuffer: u32
+        ) -> u32
+    );
+
+    if path.as_os_str().is_empty() {
+        return path.to_path_buf();
+    }
+    let wide = to_wide_z(path.as_os_str());
+    let mut buf = vec![0u16; STACK_PATH_CHARS];
+    // SAFETY: `wide` is NUL-terminated and `buf` is a writable UTF-16 buffer of `buf.len()` code units.
+    let mut len = unsafe {
+        GetLongPathNameW(
+            PCWSTR(wide.as_ptr()),
+            PWSTR(buf.as_mut_ptr()),
+            buf.len() as u32,
+        )
+    } as usize;
+    if len == 0 {
+        return path.to_path_buf();
+    }
+    if len >= buf.len() {
+        if len > MAXIMUM_PATH_CHARS {
+            return path.to_path_buf();
+        }
+        buf.resize(len + 1, 0);
+        // SAFETY: `buf` now holds at least `len + 1` UTF-16 code units.
+        len = unsafe {
+            GetLongPathNameW(
+                PCWSTR(wide.as_ptr()),
+                PWSTR(buf.as_mut_ptr()),
+                buf.len() as u32,
+            )
+        } as usize;
+        if len == 0 || len >= buf.len() {
+            return path.to_path_buf();
+        }
+    }
+    PathBuf::from(OsString::from_wide(&buf[..len]))
+}
+
 fn require_final_path(handle: HANDLE, expected: &Path) -> io::Result<()> {
     let resolved = final_path_raw(handle)?;
-    let expected_str = expected.to_string_lossy();
+    // Expand 8.3 short aliases (e.g. `RUNNER~1` -> `runneradmin`) without traversing reparse points
+    // so comparisons against `GetFinalPathNameByHandleW` match on Windows profiles with long names.
+    let expected_long = long_path_name(expected);
+    let expected_str = expected_long.to_string_lossy();
     let expected_trimmed = expected_str.trim_end_matches('\\');
     let resolved_trimmed = resolved.trim_end_matches('\\');
 
@@ -3326,8 +3374,7 @@ mod tests {
         let resolved = driver_folders::final_path(&pkg).expect("final_path");
         assert_eq!(
             resolved.to_string_lossy().to_ascii_lowercase(),
-            full_path(&pkg)
-                .unwrap()
+            long_path_name(&full_path(&pkg).unwrap())
                 .to_string_lossy()
                 .to_ascii_lowercase()
         );
