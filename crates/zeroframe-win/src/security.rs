@@ -1249,6 +1249,31 @@ fn pin_directory(path: &Path, trust: DirectoryTrust) -> io::Result<OwnedHandle> 
     Ok(handle)
 }
 
+/// Pins a changelog directory (`logs`), its parent data directory, and the data directory's parent
+/// (when present) without `FILE_SHARE_DELETE` so none can be renamed or replaced while changelog
+/// files are locked, opened, or rotated (`JsonChangeLog.WriteSerialized`).
+fn pin_changelog_ancestors(parent: &Path, secure: bool) -> io::Result<Vec<OwnedHandle>> {
+    let mut pins = Vec::with_capacity(3);
+    if let Some(data_dir) = parent.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(data_parent) = data_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            pins.push(pin_directory(data_parent, DirectoryTrust::PathOnly)?);
+        }
+        let data_trust = if secure {
+            DirectoryTrust::DataDir
+        } else {
+            DirectoryTrust::PathOnly
+        };
+        pins.push(pin_directory(data_dir, data_trust)?);
+    }
+    let log_trust = if secure {
+        DirectoryTrust::Private
+    } else {
+        DirectoryTrust::PathOnly
+    };
+    pins.push(pin_directory(parent, log_trust)?);
+    Ok(pins)
+}
+
 fn validate_file_handle(
     handle: HANDLE,
     expected_full: &Path,
@@ -1836,6 +1861,13 @@ impl SecureFs for WinSecureFs {
         timeout: Duration,
     ) -> io::Result<Box<dyn HeldLockFile>> {
         let full = full_path(path)?;
+        let parent = full.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "lock file path must have a parent",
+            )
+        })?;
+        let _pinned = pin_changelog_ancestors(parent, secure)?;
         let deadline = Instant::now() + timeout;
         loop {
             if let Some((handle, identity)) = open_secure_file(&full, secure, true)? {
@@ -1863,12 +1895,7 @@ impl SecureFs for WinSecureFs {
         let parent = full.parent().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "file path must have a parent")
         })?;
-        let trust = if secure {
-            DirectoryTrust::Private
-        } else {
-            DirectoryTrust::PathOnly
-        };
-        let _pinned_parent = pin_directory(parent, trust)?;
+        let _pinned = pin_changelog_ancestors(parent, secure)?;
 
         let (handle, identity) = match open_secure_file(&full, secure, false)? {
             Some(found) => found,
@@ -1918,12 +1945,7 @@ impl SecureFs for WinSecureFs {
                 "rotate_private_file requires current and previous in the same directory",
             ));
         }
-        let trust = if secure {
-            DirectoryTrust::Private
-        } else {
-            DirectoryTrust::PathOnly
-        };
-        let _pinned_parent = pin_directory(parent, trust)?;
+        let _pinned = pin_changelog_ancestors(parent, secure)?;
 
         if let Some((prev_handle, _)) = open_secure_file(&prev_full, secure, false)? {
             delete_by_handle(prev_handle.as_raw())?;
@@ -3312,6 +3334,54 @@ mod tests {
             .expect("incomplete line must be rejected");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
+        driver_folders::delete_tree(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn changelog_pins_refuse_delete_capable_handle_on_data_and_logs() {
+        let root = temp_test_dir("changelog-pins");
+        let data = root.join("data");
+        let logs = data.join("logs");
+        fs::create_dir_all(&logs).expect("create logs dir");
+        let lock_path = logs.join(".changes-lock");
+
+        for target in [&data, &logs] {
+            let wide = to_wide_z(target.as_os_str());
+            // SAFETY: Opens directory with DELETE access and full sharing to verify ancestor pins.
+            let raw = unsafe {
+                CreateFileW(
+                    PCWSTR(wide.as_ptr()),
+                    DELETE.0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                    None,
+                )
+            }
+            .expect("open dir with DELETE");
+            let _hold = OwnedHandle(raw);
+
+            let err = WinSecureFs
+                .open_changelog_lock(&lock_path, false, Duration::from_millis(20))
+                .err()
+                .expect("changelog lock must refuse DELETE-capable ancestor handle");
+            assert_ne!(
+                err.kind(),
+                io::ErrorKind::TimedOut,
+                "ancestor pin must fail immediately rather than time out"
+            );
+            let append_err = WinSecureFs
+                .open_private_append_file(&logs.join("changes.jsonl"), false, 1024)
+                .err()
+                .expect("changelog append must refuse DELETE-capable ancestor handle");
+            assert_ne!(append_err.kind(), io::ErrorKind::TimedOut);
+        }
+
+        let lock = WinSecureFs
+            .open_changelog_lock(&lock_path, false, Duration::from_millis(50))
+            .expect("acquire lock after releasing DELETE handles");
+        drop(lock);
         driver_folders::delete_tree(&root).expect("cleanup");
     }
 
