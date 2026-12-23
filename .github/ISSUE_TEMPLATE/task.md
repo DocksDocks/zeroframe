@@ -27,4 +27,4 @@ labels: []
 
 ## References
 
-<!-- Files, docs/design pages, external sources you read. -->
+<!-- Files, docs pages, external sources you read. -->

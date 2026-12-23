@@ -6,7 +6,6 @@ A Windows 11 debloat and latency optimizer, with VALORANT as the first supported
 - `README.md`, Development section: requirements, layout, run, publish, CI.
 - `docs/architecture.md`: where things are and how a change flows through them.
 - `.agents/skills/tweak-catalog/SKILL.md`, before touching a tweak, an operation kind, a handler or `Guardrails.cs`.
-- `docs/design/`: why the bigger pieces are built the way they are (snapshots; the code wins where they differ).
 
 Pointers here name concepts, not coordinates — if a path or symbol moved,
 trust the stated purpose and re-locate it (grep the symbol) before acting.

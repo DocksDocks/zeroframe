@@ -204,7 +204,7 @@ the SQLite journal and History, not these diagnostics, are the authoritative und
 | `tests/Zeroframe.Core.Tests` | xUnit tests for all of the above |
 | `ui/test` | Vitest tests of the UI's labels, checklist counts and WebView2 bridge |
 | `scripts` | `gates.ps1` (the checks CI runs), `land.ps1` (merge a checked branch), `publish.ps1`, `bench-publish.ps1` (read-only publish size and startup benchmark), `undo-check.ps1`, `agent-first-check.sh` (the agent-first check CI runs in Git Bash), and `tools.ps1`, which the others share |
-| `docs` | [architecture.md](docs/architecture.md), a map of the code and how a change flows through it; [design/](docs/design/README.md), why the bigger pieces are built the way they are |
+| `docs` | [architecture.md](docs/architecture.md), a map of the code and how a change flows through it; [fresh-install.md](docs/fresh-install.md), fresh-PC walkthrough; [release-dependency-notices.md](docs/release-dependency-notices.md), release license and notice checklist |
 
 Before changing a tweak, a handler or the guards, read
 [the tweak-catalog skill](.agents/skills/tweak-catalog/SKILL.md): it has the entry schema, the evidence and tier rules,
@@ -239,6 +239,7 @@ drivers, devices, displays and NVIDIA profiles; none of them change anything. Th
 
 ```powershell
 bun --cwd ui check --no-script
+bun run --cwd ui typecheck:effect
 bun run --cwd ui lint
 bun --cwd ui fmt --no-script --check
 bun run --cwd ui test
@@ -283,9 +284,10 @@ finally { Remove-Item Env:ZEROFRAME_WRITE_FIXTURES }
 `CatalogFixtureTests` checks every metadata field, setup choice and removal suggestion against the catalog. The
 preview's states and current values stay hand-written in `ui/src/bridge/fixtures.ts`: use fictional hardware and
 example.com links, and supply changes for every catalog ID exactly once. UI tests check that coverage and decode the
-joined fixtures; do not copy values from the PC running the tests. For a Tern fixture preview, start the dev server
-and open `http://localhost:5173/?mock=1`: this development-only flag bypasses Tern's `chrome.webview` host. Production
-ignores the flag; without it, the desktop dev server still uses Zeroframe's host, and ordinary browsers use fixtures.
+joined fixtures; do not copy values from the PC running the tests. For an embedded-browser fixture preview, start the
+dev server and open `http://localhost:5173/?mock=1`: this development-only flag bypasses its `chrome.webview` host.
+Production ignores the flag; without it, the desktop dev server still uses Zeroframe's host, and ordinary browsers use
+fixtures.
 
 ### Run
 
@@ -380,7 +382,7 @@ game files and the Default user's profile, so check those by hand.
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `scripts\gates.ps1 -Ui` and then `-Dotnet` on
 `windows-latest` only when explicitly started using **Actions → CI → Run workflow**. Pushes and pull requests do not
 start CI. These gates are shared with local runs: they install
-the UI's packages with Bun from `ui/bun.lock`, run the UI's typecheck, lint, format check, tests and build, then the Debug
+the UI's packages with Bun from `ui/bun.lock`, run the UI's typecheck, scoped Effect diagnostics, lint, format check, tests and build, then the Debug
 and Release builds with warnings as errors, then the .NET tests. Each action it uses is pinned to a commit.
 
 Before the gates, CI checks the repository out with real symlinks (`core.symlinks true` on the elevated runner) and runs
