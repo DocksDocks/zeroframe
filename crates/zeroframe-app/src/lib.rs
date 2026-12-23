@@ -1,9 +1,9 @@
 //! Zeroframe desktop application built on Rune.
 //!
-//! Owns process-level lifecycle: CLI flag parsing (`--smoke`, `--demo`, `--wait-pid`,
+//! Owns process-level lifecycle: GUI flag parsing (`--smoke`, `--demo`, `--wait-pid`,
 //! `--cleanup-old`), post-update binary cleanup, per-session single-instance coordination,
 //! Win32 dark-mode and `WM_QUERYENDSESSION` protection, bounded `--smoke` verification,
-//! and clean shutdown of the sibling `zeroframe.exe host --stdio` process.
+//! and clean shutdown of the in-process `Backend`.
 
 pub mod chrome;
 #[cfg(test)]
@@ -16,6 +16,7 @@ pub mod smoke;
 pub mod state;
 pub mod theme;
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
@@ -27,8 +28,7 @@ use rune::{
     App, AppHandle, AppSpec, CloseResponse, ColorScheme, CpuFirst, QuitReason, QuitResponse,
     Titlebar, Tx, WindowHandle,
 };
-use zeroframe_rpc::client::{RpcTransport, StdioRpcClient};
-use zeroframe_rpc::mock::MockRpcClient;
+use zeroframe_core::api::{Backend, MockBackend};
 
 use crate::platform::{AppLog, AppPrefs, SingleInstanceGuard};
 use crate::smoke::{SmokeReport, run_smoke_check, write_smoke_log, write_smoke_running};
@@ -41,7 +41,7 @@ const MIN_WINDOW_SIZE: (f32, f32) = (960.0, 620.0);
 const SMOKE_TOTAL_TIMEOUT: Duration = Duration::from_secs(90);
 const SMOKE_HYDRATE_TIMEOUT: Duration = Duration::from_secs(45);
 const SMOKE_ROUTE_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
-const HOST_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+const BACKEND_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Parsed Zeroframe application flags plus remaining Rune-owned CLI arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -53,17 +53,150 @@ pub struct CliOptions {
     pub rune_args: Vec<String>,
 }
 
+fn is_positive_u32(val: &str) -> bool {
+    let trimmed = val.trim();
+    !trimmed.is_empty()
+        && trimmed.bytes().all(|b| b.is_ascii_digit())
+        && trimmed.parse::<u32>().is_ok_and(|n| n >= 1)
+}
+
+fn is_valid_size_arg(val: &str) -> bool {
+    let trimmed = val.trim();
+    let Some((w, h)) = trimmed.split_once('x') else {
+        return false;
+    };
+    !w.is_empty()
+        && !h.is_empty()
+        && w.bytes().all(|b| b.is_ascii_digit())
+        && h.bytes().all(|b| b.is_ascii_digit())
+        && w.parse::<u32>().is_ok_and(|n| n > 0)
+        && h.parse::<u32>().is_ok_and(|n| n > 0)
+}
+
+fn is_valid_gui_value(val: &str) -> bool {
+    let trimmed = val.trim();
+    !trimmed.is_empty() && !trimmed.starts_with('-') && !zeroframe_cli::is_cli_verb(trimmed)
+}
+
+/// Returns `true` when `args` (excluding `argv[0]`) should launch the GUI instead of the CLI:
+/// - Empty argument list, OR
+/// - Every argument belongs to the GUI/Rune flag set (`--demo`, `--smoke`, `--dist`, `--dist=*`,
+///   `--wait-pid <pid>`, `--wait-pid=*`, `--cleanup-old <pid>`, `--cleanup-old=*`,
+///   `--scene <name>`, `--scene=*`, `--size <WxH>`, `--size=*`) with valid values.
+///
+/// Any CLI verb (`--help`, `-h`, `/?`, `--version`, `-V`, `-v`, `plan`, `operations`, `valorant`,
+/// etc.), invalid value, or unknown argument dispatches to the CLI.
+pub fn is_gui_invocation(args: &[OsString]) -> bool {
+    if args.is_empty() {
+        return true;
+    }
+    let mut i = 0;
+    while i < args.len() {
+        let Some(arg) = args[i].to_str() else {
+            return false;
+        };
+        if zeroframe_cli::is_cli_verb(arg) {
+            return false;
+        }
+        match arg {
+            "--demo" | "--smoke" => {
+                i += 1;
+            }
+            "--dist" => {
+                if let Some(next_os) = args.get(i + 1) {
+                    let Some(next) = next_os.to_str() else {
+                        return false;
+                    };
+                    if next.starts_with('-') {
+                        i += 1;
+                    } else if is_valid_gui_value(next) {
+                        i += 2;
+                    } else {
+                        return false;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            "--wait-pid" | "--cleanup-old" => {
+                if let Some(next) = args.get(i + 1).and_then(|v| v.to_str())
+                    && is_positive_u32(next)
+                {
+                    i += 2;
+                } else {
+                    return false;
+                }
+            }
+            "--size" => {
+                if let Some(next) = args.get(i + 1).and_then(|v| v.to_str())
+                    && is_valid_size_arg(next)
+                {
+                    i += 2;
+                } else {
+                    return false;
+                }
+            }
+            "--scene" => {
+                if let Some(next) = args.get(i + 1).and_then(|v| v.to_str())
+                    && is_valid_gui_value(next)
+                {
+                    i += 2;
+                } else {
+                    return false;
+                }
+            }
+            other => {
+                if let Some(val) = other
+                    .strip_prefix("--wait-pid=")
+                    .or_else(|| other.strip_prefix("--cleanup-old="))
+                {
+                    if is_positive_u32(val) {
+                        i += 1;
+                    } else {
+                        return false;
+                    }
+                } else if let Some(val) = other.strip_prefix("--size=") {
+                    if is_valid_size_arg(val) {
+                        i += 1;
+                    } else {
+                        return false;
+                    }
+                } else if let Some(val) = other
+                    .strip_prefix("--scene=")
+                    .or_else(|| other.strip_prefix("--dist="))
+                {
+                    if is_valid_gui_value(val) {
+                        i += 1;
+                    } else {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Parses Zeroframe-owned flags (`--smoke`, `--demo`, `--dist`, `--wait-pid <pid>`,
 /// `--cleanup-old <pid>`) and preserves remaining arguments for Rune.
 pub fn parse_cli_args(raw: &[String]) -> CliOptions {
     let mut opts = CliOptions::default();
-    let mut iter = raw.iter().skip(1);
+    let mut iter = raw.iter().skip(1).peekable();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--smoke" => opts.smoke = true,
             "--demo" => opts.demo = true,
             // Accepted and ignored for compatibility with legacy smoke invocations (`--smoke --dist`).
-            "--dist" => {}
+            "--dist" => {
+                if let Some(next) = iter.peek()
+                    && !next.starts_with('-')
+                    && !zeroframe_cli::is_cli_verb(next)
+                {
+                    let _ = iter.next();
+                }
+            }
             "--wait-pid" => {
                 if let Some(val) = iter.next() {
                     opts.wait_pid = val.trim().parse::<u32>().ok().filter(|&p| p > 0);
@@ -79,6 +212,8 @@ pub fn parse_cli_args(raw: &[String]) -> CliOptions {
                     opts.wait_pid = val.trim().parse::<u32>().ok().filter(|&p| p > 0);
                 } else if let Some(val) = other.strip_prefix("--cleanup-old=") {
                     opts.cleanup_old = val.trim().parse::<u32>().ok().filter(|&p| p > 0);
+                } else if other.starts_with("--dist=") {
+                    // Ignored legacy flag with value.
                 } else {
                     opts.rune_args.push(other.to_owned());
                 }
@@ -156,23 +291,19 @@ fn on_quit_request(s: &mut AppState, reason: QuitReason, _tx: &mut Tx) -> QuitRe
 }
 
 struct PrewarmResult {
-    transport: Result<Arc<dyn RpcTransport>, String>,
+    backend: Result<Arc<dyn Backend>, String>,
 }
 
 type HydrateSignal = Arc<(Mutex<Option<Result<(), String>>>, Condvar)>;
 type FrameSignal = Arc<(Mutex<u64>, Condvar)>;
 
-/// Entry point invoked by `main.rs`.
-pub fn run() -> ExitCode {
-    #[cfg(windows)]
-    {
-        use windows::Win32::System::LibraryLoader::{
-            LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
-        };
-        let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
-    }
+/// GUI entry point invoked by `main.rs` when no CLI verb is passed.
+pub fn run_gui() -> ExitCode {
+    platform::harden_dll_search_order();
 
-    let raw_args: Vec<String> = std::env::args().collect();
+    let raw_args: Vec<String> = std::env::args_os()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     let opts = parse_cli_args(&raw_args);
 
     let exe_dir = std::env::current_exe()
@@ -182,6 +313,7 @@ pub fn run() -> ExitCode {
     if let Some(pid) = opts.wait_pid {
         zeroframe_update::wait_for_pid_exit(pid, 30_000);
         if let Some(ref dir) = exe_dir {
+            zeroframe_update::cleanup_old_binaries(dir, Some(pid));
             zeroframe_update::cleanup_old_binaries(dir, None);
         }
     }
@@ -257,7 +389,7 @@ pub fn run() -> ExitCode {
 
     let busy_flag = Arc::new(AtomicBool::new(false));
     let hwnd_slot = Arc::new(AtomicIsize::new(0));
-    let transport_slot: Arc<Mutex<Option<Arc<dyn RpcTransport>>>> = Arc::new(Mutex::new(None));
+    let backend_slot: Arc<Mutex<Option<Arc<dyn Backend>>>> = Arc::new(Mutex::new(None));
     let hydrate_signal: HydrateSignal = Arc::new((Mutex::new(None), Condvar::new()));
     let frame_signal: FrameSignal = Arc::new((Mutex::new(0), Condvar::new()));
     let smoke_exit = Arc::new(AtomicU8::new(1));
@@ -367,10 +499,10 @@ pub fn run() -> ExitCode {
         }
     });
 
-    // Overlap host process spawn with native event-loop initialization via `init_send`.
+    // Overlap backend initialization with native event-loop startup via `init_send`.
     let prewarm_demo = opts.demo || headless;
     let prewarm_log = app_log.clone();
-    let finish_transport_slot = Arc::clone(&transport_slot);
+    let finish_backend_slot = Arc::clone(&backend_slot);
     let finish_handle = app_handle.clone();
     let finish_log = app_log.clone();
     let finish_single = Arc::clone(&single_instance_slot);
@@ -383,36 +515,43 @@ pub fn run() -> ExitCode {
         move || -> PrewarmResult {
             if prewarm_demo {
                 PrewarmResult {
-                    transport: Ok(Arc::new(MockRpcClient::demo()) as Arc<dyn RpcTransport>),
+                    backend: Ok(Arc::new(MockBackend::demo()) as Arc<dyn Backend>),
                 }
             } else {
-                match StdioRpcClient::spawn() {
-                    Ok(client) => PrewarmResult {
-                        transport: Ok(Arc::new(client) as Arc<dyn RpcTransport>),
-                    },
-                    Err(err) => {
-                        let msg = format!("Could not start Zeroframe host: {err}");
-                        prewarm_log.error(&msg);
-                        PrewarmResult {
-                            transport: Err(msg),
+                #[cfg(windows)]
+                {
+                    match zeroframe_win::windows_platform::new_live_backend() {
+                        Ok(live) => PrewarmResult {
+                            backend: Ok(Arc::new(live) as Arc<dyn Backend>),
+                        },
+                        Err(err) => {
+                            let msg = format!("Could not initialize Zeroframe backend: {err}");
+                            prewarm_log.error(&msg);
+                            PrewarmResult { backend: Err(msg) }
                         }
                     }
                 }
+                #[cfg(not(windows))]
+                {
+                    let msg = "Live backend is only supported on Windows.".to_owned();
+                    prewarm_log.error(&msg);
+                    PrewarmResult { backend: Err(msg) }
+                }
             }
         },
-        move |prewarm| match prewarm.transport {
-            Ok(transport) => {
-                *finish_transport_slot
+        move |prewarm| match prewarm.backend {
+            Ok(backend) => {
+                *finish_backend_slot
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&transport));
+                    .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&backend));
 
                 if headless {
-                    let mut st = AppState::new_headless(transport);
+                    let mut st = AppState::new_headless(backend);
                     st.busy_flag = finish_busy;
                     st
                 } else {
                     let mut st = AppState::new_live(
-                        transport,
+                        backend,
                         elevated,
                         finish_demo,
                         finish_smoke,
@@ -442,7 +581,7 @@ pub fn run() -> ExitCode {
         let ready_handle = app_handle.clone();
         let ready_log = app_log.clone();
         let ready_single = Arc::clone(&single_instance_slot);
-        let ready_transport_slot = Arc::clone(&transport_slot);
+        let ready_backend_slot = Arc::clone(&backend_slot);
         let ready_hydrate = Arc::clone(&hydrate_signal);
         let ready_frame = Arc::clone(&frame_signal);
         let ready_smoke_exit = Arc::clone(&smoke_exit);
@@ -485,7 +624,7 @@ pub fn run() -> ExitCode {
 
             if ready_smoke {
                 let h = ready_handle.clone();
-                let t_slot = Arc::clone(&ready_transport_slot);
+                let b_slot = Arc::clone(&ready_backend_slot);
                 let l = ready_log.clone();
                 let hyd = Arc::clone(&ready_hydrate);
                 let frm = Arc::clone(&ready_frame);
@@ -495,7 +634,7 @@ pub fn run() -> ExitCode {
                 if let Ok(jh) = thread::Builder::new()
                     .name("zeroframe-smoke-driver".into())
                     .spawn(move || {
-                        run_smoke_driver(h, t_slot, l, hyd, frm, exit_slot, fin_slot, exiting_slot);
+                        run_smoke_driver(h, b_slot, l, hyd, frm, exit_slot, fin_slot, exiting_slot);
                     })
                 {
                     *ready_smoke_worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(jh);
@@ -520,7 +659,7 @@ pub fn run() -> ExitCode {
         cv.notify_all();
     }
 
-    // Ensure the smoke driver finishes cleanly before shutting down the host.
+    // Ensure the smoke driver finishes cleanly before shutting down the backend.
     if let Some(jh) = smoke_worker
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -529,15 +668,15 @@ pub fn run() -> ExitCode {
         let _ = jh.join();
     }
 
-    // Explicitly shut down `zeroframe.exe host --stdio` before process exit so
-    // `DOTNET_HOST_TRACEFILE` and any child handles are always released cleanly.
-    if let Some(transport) = transport_slot
+    // Explicitly shut down the in-process backend before process exit so background workers
+    // and database/lease handles are always released cleanly.
+    if let Some(backend) = backend_slot
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take()
-        && let Err(err) = transport.shutdown(HOST_SHUTDOWN_TIMEOUT)
+        && let Err(err) = backend.shutdown(BACKEND_SHUTDOWN_TIMEOUT)
     {
-        app_log.error(&format!("Host shutdown warning: {err}"));
+        app_log.error(&format!("Backend shutdown warning: {err}"));
     }
 
     // Release single-instance guard explicitly before exit.
@@ -569,7 +708,7 @@ pub fn run() -> ExitCode {
 #[allow(clippy::too_many_arguments)]
 fn run_smoke_driver(
     handle: AppHandle<AppState>,
-    transport_slot: Arc<Mutex<Option<Arc<dyn RpcTransport>>>>,
+    backend_slot: Arc<Mutex<Option<Arc<dyn Backend>>>>,
     log: AppLog,
     hydrate_signal: HydrateSignal,
     frame_signal: FrameSignal,
@@ -618,24 +757,24 @@ fn run_smoke_driver(
         }
     }
 
-    // 2. Run all 7 read-only RPC verification checks against the live host transport.
+    // 2. Run all 7 read-only backend verification checks against the in-process backend.
     if passed {
         if smoke_exiting.load(Ordering::Acquire) {
             return;
         }
-        let transport_opt = transport_slot
+        let backend_opt = backend_slot
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if let Some(transport) = transport_opt {
-            let rpc_report = run_smoke_check(transport.as_ref(), &log);
-            if !rpc_report.passed {
+        if let Some(backend) = backend_opt {
+            let check_report = run_smoke_check(backend.as_ref(), &log);
+            if !check_report.passed {
                 passed = false;
             }
-            lines.extend(rpc_report.lines);
+            lines.extend(check_report.lines);
         } else {
             passed = false;
-            lines.push("FAIL rpc.transport: host transport unavailable".to_owned());
+            lines.push("FAIL backend: in-process backend unavailable".to_owned());
         }
     }
 
@@ -725,7 +864,7 @@ mod tests {
     #[test]
     fn parse_cli_args_extracts_app_flags_and_preserves_rune_args() {
         let raw: Vec<String> = [
-            "Zeroframe.App.exe",
+            "Zeroframe.exe",
             "--smoke",
             "--dist",
             "--demo",
@@ -754,20 +893,87 @@ mod tests {
 
     #[test]
     fn parse_cli_args_rejects_zero_or_invalid_pids() {
-        let raw: Vec<String> = [
-            "Zeroframe.App.exe",
-            "--wait-pid",
-            "0",
-            "--cleanup-old",
-            "abc",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+        let raw: Vec<String> = ["Zeroframe.exe", "--wait-pid", "0", "--cleanup-old", "abc"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
 
         let opts = parse_cli_args(&raw);
         assert_eq!(opts.wait_pid, None);
         assert_eq!(opts.cleanup_old, None);
         assert!(opts.rune_args.is_empty());
+    }
+
+    #[test]
+    fn is_gui_invocation_distinguishes_gui_flags_from_cli_commands() {
+        let os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
+
+        assert!(is_gui_invocation(&os(&[])));
+        assert!(is_gui_invocation(&os(&["--demo"])));
+        assert!(is_gui_invocation(&os(&["--smoke", "--dist"])));
+        assert!(is_gui_invocation(&os(&["--smoke", "--dist", "C:\\out"])));
+        assert!(is_gui_invocation(&os(&[
+            "--demo",
+            "--wait-pid",
+            "4321",
+            "--cleanup-old=9876",
+            "--scene",
+            "overview",
+            "--size",
+            "1280x820",
+        ])));
+        assert!(is_gui_invocation(&os(&["--dist=dist", "--size=1280x820"])));
+
+        assert!(!is_gui_invocation(&os(&["--help"])));
+        assert!(!is_gui_invocation(&os(&["-h"])));
+        assert!(!is_gui_invocation(&os(&["/?"])));
+        assert!(!is_gui_invocation(&os(&["--version"])));
+        assert!(!is_gui_invocation(&os(&["-V"])));
+        assert!(!is_gui_invocation(&os(&["-v"])));
+        assert!(!is_gui_invocation(&os(&["plan"])));
+        assert!(!is_gui_invocation(&os(&["operations"])));
+        assert!(!is_gui_invocation(&os(&["valorant"])));
+        assert!(!is_gui_invocation(&os(&["licenses"])));
+        assert!(!is_gui_invocation(&os(&["--unknown"])));
+        assert!(!is_gui_invocation(&os(&["--wait-pid"])));
+        assert!(!is_gui_invocation(&os(&["--demo", "plan"])));
+    }
+
+    #[test]
+    fn is_gui_invocation_rejects_invalid_flag_values() {
+        let os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
+
+        // --wait-pid / --cleanup-old require positive u32 (>= 1)
+        assert!(!is_gui_invocation(&os(&["--wait-pid", "0"])));
+        assert!(!is_gui_invocation(&os(&["--wait-pid=0"])));
+        assert!(!is_gui_invocation(&os(&["--wait-pid", "abc"])));
+        assert!(!is_gui_invocation(&os(&["--wait-pid="])));
+        assert!(!is_gui_invocation(&os(&["--wait-pid=+1"])));
+        assert!(!is_gui_invocation(&os(&["--cleanup-old", "0"])));
+        assert!(!is_gui_invocation(&os(&["--cleanup-old=0"])));
+        assert!(!is_gui_invocation(&os(&["--cleanup-old", "abc"])));
+        assert!(!is_gui_invocation(&os(&["--cleanup-old="])));
+
+        // --size requires <u32>x<u32> with both > 0
+        assert!(!is_gui_invocation(&os(&["--size", "0x820"])));
+        assert!(!is_gui_invocation(&os(&["--size", "1280x0"])));
+        assert!(!is_gui_invocation(&os(&["--size", "1280"])));
+        assert!(!is_gui_invocation(&os(&["--size", "axb"])));
+        assert!(!is_gui_invocation(&os(&["--size=0x0"])));
+        assert!(!is_gui_invocation(&os(&["--size=1280x"])));
+        assert!(!is_gui_invocation(&os(&["--size="])));
+
+        // --scene / --dist require non-empty non-CLI-verb values
+        assert!(!is_gui_invocation(&os(&["--scene", ""])));
+        assert!(!is_gui_invocation(&os(&["--scene="])));
+        assert!(!is_gui_invocation(&os(&["--scene", "plan"])));
+        assert!(!is_gui_invocation(&os(&["--scene=plan"])));
+        assert!(!is_gui_invocation(&os(&["--scene", "--demo"])));
+        assert!(!is_gui_invocation(&os(&["--scene=--demo"])));
+        assert!(!is_gui_invocation(&os(&["--dist="])));
+        assert!(!is_gui_invocation(&os(&["--dist=plan"])));
+        assert!(!is_gui_invocation(&os(&["--dist", ""])));
+        assert!(!is_gui_invocation(&os(&["--dist", "plan"])));
+        assert!(!is_gui_invocation(&os(&["--dist=--help"])));
     }
 }

@@ -12,7 +12,7 @@ use crate::theme::{
     T_SECTION,
 };
 use rune::{Color, El, ScrollSpec, col, row, text, text_static};
-use zeroframe_rpc::contract::{
+use zeroframe_core::api::dto::{
     ChecklistStatus, HistoryBatch, HistoryStatus, ScanFinding, ScanReport, Severity, SystemInfo,
     TweakState, VanguardReadiness,
 };

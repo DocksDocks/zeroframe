@@ -33,6 +33,11 @@ pub(crate) const SDDL_ADMIN_ONLY: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA
 pub(crate) const SDDL_USERS_READ: &str =
     "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 
+/// SDDL for swapped executables normalized after an elevated update:
+/// Owner = Administrators, protected DACL, SYSTEM:FA, Administrators:FA,
+/// Users: ReadAndExecute|Synchronize (`0x1200a9`) only — no Users write and no admin-only lockout.
+pub(crate) const SDDL_EXE_USERS_READ: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)";
+
 /// `FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize` (`0x001200A9`).
 pub(crate) const READ_ONLY_RIGHTS: u32 = 0x0012_00A9;
 
@@ -88,6 +93,13 @@ pub(crate) fn is_locked_data_dir(path: &Path) -> bool {
     imp::is_locked_folder(path, false)
 }
 
+/// Normalizes a swapped executable's owner and protected DACL to `SDDL_EXE_USERS_READ`
+/// (`SYSTEM`/`Administrators` FullControl, `Users` Read+Execute only) via handle-based
+/// `SetSecurityInfo` (rejecting reparse points and hardlinks).
+pub(crate) fn set_exe_users_read_dacl(path: &Path) -> Result<(), String> {
+    imp::set_exe_users_read_dacl(path)
+}
+
 /// Ensures `path` exists as a secure, admin-locked directory with a protected DACL matching
 /// `Zeroframe.Core/Storage/SecureDirectory.cs`.
 ///
@@ -129,29 +141,34 @@ pub fn ensure_secure_data_dir(path: &Path, elevated: bool) -> Result<(), String>
 /// Creates a brand-new, unguessable staging directory inside `parent` using `CreateDirectoryW`,
 /// failing on collisions and NEVER reusing an existing directory.
 ///
-/// When `elevated` is `true`, the new staging directory is created atomically with an
-/// admin-only protected DACL (`SYSTEM` and `Administrators` only).
+/// When `elevated` is `true`, `ensure_secure_data_dir(parent, true)` is always enforced on
+/// `parent` (even when `parent` already exists) before creating the admin-only staging directory.
 pub fn create_secure_staging_dir(parent: &Path, elevated: bool) -> Result<PathBuf, String> {
     reject_reparse_points_on_ancestors(parent)?;
-    reject_reparse_points_along(parent).map_err(|e| e.to_string())?;
 
-    match fs::symlink_metadata(parent) {
-        Ok(meta) => {
-            if !meta.is_dir() || is_reparse_point_metadata(&meta) {
+    if elevated {
+        ensure_secure_data_dir(parent, true)?;
+        reject_reparse_points_along(parent).map_err(|e| e.to_string())?;
+    } else {
+        reject_reparse_points_along(parent).map_err(|e| e.to_string())?;
+        match fs::symlink_metadata(parent) {
+            Ok(meta) => {
+                if !meta.is_dir() || is_reparse_point_metadata(&meta) {
+                    return Err(format!(
+                        "Staging parent `{}` must be a real directory (not a reparse point).",
+                        parent.display()
+                    ));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                ensure_secure_data_dir(parent, false)?;
+            }
+            Err(err) => {
                 return Err(format!(
-                    "Staging parent `{}` must be a real directory (not a reparse point).",
+                    "Failed to inspect staging parent `{}` ({err}).",
                     parent.display()
                 ));
             }
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            ensure_secure_data_dir(parent, elevated)?;
-        }
-        Err(err) => {
-            return Err(format!(
-                "Failed to inspect staging parent `{}` ({err}).",
-                parent.display()
-            ));
         }
     }
 
@@ -252,21 +269,23 @@ mod imp {
     };
     use windows::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-        SE_FILE_OBJECT,
+        SE_FILE_OBJECT, SetSecurityInfo,
     };
     use windows::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
         DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, GetSecurityDescriptorControl,
-        GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation, IsWellKnownSid,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
         PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
         WinBuiltinAdministratorsSid, WinLocalSystemSid,
     };
     use windows::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, DELETE,
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfo, GetFileInformationByHandle,
-        OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileRenameInfo,
+        GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
+        SetFileInformationByHandle, WRITE_DAC, WRITE_OWNER,
     };
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -647,6 +666,90 @@ mod imp {
         }
     }
 
+    pub(super) fn set_exe_users_read_dacl(path: &Path) -> Result<(), String> {
+        let path_w = to_wide_z(path.as_os_str());
+        let raw_handle = unsafe {
+            CreateFileW(
+                PCWSTR(path_w.as_ptr()),
+                (WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES).0,
+                FILE_SHARE_READ,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+        }
+        .map_err(|err| {
+            format!(
+                "Failed to open swapped executable `{}` for ACL normalization ({err}).",
+                path.display()
+            )
+        })?;
+        let handle = OwnedHandle(raw_handle);
+
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(handle.0, &mut info) }.map_err(|err| {
+            format!(
+                "Failed to inspect swapped executable `{}` before ACL normalization ({err}).",
+                path.display()
+            )
+        })?;
+        if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0
+            || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+        {
+            return Err(format!(
+                "Refusing to normalize ACL on non-regular swapped executable `{}`.",
+                path.display()
+            ));
+        }
+        if info.nNumberOfLinks != 1 {
+            return Err(format!(
+                "Refusing to normalize ACL on swapped executable `{}` with {} hard links.",
+                path.display(),
+                info.nNumberOfLinks
+            ));
+        }
+
+        let sd = parse_sddl(SDDL_EXE_USERS_READ)?;
+        let mut owner_sid = PSID::default();
+        let mut owner_defaulted = BOOL(0);
+        unsafe { GetSecurityDescriptorOwner(sd.0, &mut owner_sid, &mut owner_defaulted) }
+            .map_err(|err| format!("Failed to extract owner SID from executable SDDL ({err})."))?;
+
+        let mut dacl_present = BOOL(0);
+        let mut dacl: *mut ACL = null_mut();
+        let mut dacl_defaulted = BOOL(0);
+        unsafe {
+            GetSecurityDescriptorDacl(sd.0, &mut dacl_present, &mut dacl, &mut dacl_defaulted)
+        }
+        .map_err(|err| format!("Failed to extract DACL from executable SDDL ({err})."))?;
+        if !dacl_present.as_bool() || dacl.is_null() {
+            return Err("Executable SDDL did not contain a valid DACL.".into());
+        }
+
+        let status = unsafe {
+            SetSecurityInfo(
+                handle.0,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION
+                    | DACL_SECURITY_INFORMATION
+                    | PROTECTED_DACL_SECURITY_INFORMATION,
+                Some(owner_sid),
+                None,
+                Some(dacl),
+                None,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(format!(
+                "Failed to normalize DACL on swapped executable `{}` (Win32 error {}).",
+                path.display(),
+                status.0
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn try_create_staging_dir(
         path: &Path,
         elevated: bool,
@@ -657,7 +760,6 @@ mod imp {
 
     #[cfg(test)]
     pub(crate) fn validate_sddl_matches_lock(sddl: &str, admin_only: bool) -> bool {
-        use windows::Win32::Security::{GetSecurityDescriptorDacl, GetSecurityDescriptorOwner};
         let Ok(sd) = parse_sddl(sddl) else {
             return false;
         };
@@ -702,6 +804,10 @@ mod imp {
     pub(super) fn ensure_secure_dir(path: &Path, _admin_only: bool) -> Result<(), String> {
         reject_reparse_points_on_ancestors(path)?;
         create_dir_all_no_reparse(path)
+    }
+
+    pub(super) fn set_exe_users_read_dacl(_path: &Path) -> Result<(), String> {
+        Ok(())
     }
 
     pub(super) fn try_create_staging_dir(
@@ -752,6 +858,10 @@ mod tests {
         assert!(imp::validate_sddl_matches_lock(SDDL_USERS_READ, false));
         assert!(!imp::validate_sddl_matches_lock(SDDL_USERS_READ, true));
 
+        // Swapped-executable SDDL passes admin_only=false, rejected for admin_only=true.
+        assert!(imp::validate_sddl_matches_lock(SDDL_EXE_USERS_READ, false));
+        assert!(!imp::validate_sddl_matches_lock(SDDL_EXE_USERS_READ, true));
+
         // Unprotected (inherited) DACL rejected!
         assert!(!imp::validate_sddl_matches_lock(
             "O:BAD:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
@@ -791,6 +901,33 @@ mod tests {
         assert!(s2.is_dir());
         assert_eq!(s1.parent(), Some(root.as_path()));
         assert_eq!(s2.parent(), Some(root.as_path()));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn create_secure_staging_dir_enforces_lock_on_existing_parent_when_elevated() {
+        let root = make_temp_dir("existing-parent-lock");
+        let parent = root.join("updates");
+        fs::create_dir_all(&parent).unwrap();
+
+        if is_process_elevated() {
+            // Elevated runner: existing unlocked parent must be moved aside and recreated locked.
+            let staging = create_secure_staging_dir(&parent, true)
+                .expect("elevated staging dir should lock existing parent");
+            assert!(is_locked_data_dir(&parent));
+            assert!(staging.is_dir());
+            assert!(imp::is_locked_folder(&staging, true));
+        } else {
+            // Unelevated runner: existing unlocked parent MUST NOT be silently accepted when elevated=true.
+            let err = create_secure_staging_dir(&parent, true)
+                .expect_err("elevated=true must reject existing unlocked parent when unelevated");
+            assert!(
+                err.contains("another account") || err.contains("administrator"),
+                "unexpected error: {err}"
+            );
+        }
+
         let _ = fs::remove_dir_all(&root);
     }
 

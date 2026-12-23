@@ -16,7 +16,7 @@ use crate::theme::{
 };
 use rune::tok::radius;
 use rune::{Color, El, ScrollSpec, col, el, row, text, text_static};
-use zeroframe_rpc::contract::{
+use zeroframe_core::api::dto::{
     AppEntry, PackagePreview, PlanItem, Tier, TweakScope, TweakState, TweakStepStatus, TweakSummary,
 };
 

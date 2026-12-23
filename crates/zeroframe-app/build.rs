@@ -44,10 +44,10 @@ fn main() {
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_owned());
 
-    let manifest_rel = if profile == "release" || profile == "ci-release" {
-        "manifests/app.manifest"
-    } else {
+    let manifest_rel = if profile == "debug" {
         "manifests/app.debug.manifest"
+    } else {
+        "manifests/app.manifest"
     };
 
     let ico_path = manifest_dir.join("../../assets/zeroframe.ico");
@@ -63,8 +63,8 @@ fn main() {
         file_description: "Zeroframe — Windows 11 debloat and latency optimizer",
         product_name: "Zeroframe",
         company_name: "Zeroframe",
-        original_filename: "Zeroframe.App.exe",
-        internal_name: "Zeroframe.App",
+        original_filename: "Zeroframe.exe",
+        internal_name: "Zeroframe",
     };
 
     let obj_bytes = coff_rsrc::build_coff_rsrc(&ico_bytes, &manifest_bytes, &meta)
@@ -81,18 +81,15 @@ fn main() {
             .unwrap_or_else(|e| panic!("failed to write `{}`: {e}", obj_path.display()));
     }
 
-    // Scoped strictly to zeroframe-app so test binaries keep default asInvoker execution.
-    println!(
-        "cargo:rustc-link-arg-bin=zeroframe-app={}",
-        obj_path.display()
-    );
+    // Scoped strictly to Zeroframe so test binaries keep default asInvoker execution.
+    println!("cargo:rustc-link-arg-bin=Zeroframe={}", obj_path.display());
 
     if target_env == "msvc" {
-        println!("cargo:rustc-link-arg-bin=zeroframe-app=/DEPENDENTLOADFLAG:0x800");
-        println!("cargo:rustc-link-arg-bin=zeroframe-app=delayimp.lib");
+        println!("cargo:rustc-link-arg-bin=Zeroframe=/DEPENDENTLOADFLAG:0x800");
+        println!("cargo:rustc-link-arg-bin=Zeroframe=delayimp.lib");
         for dll in MSVC_DELAYLOAD_DLLS {
-            println!("cargo:rustc-link-arg-bin=zeroframe-app=/DELAYLOAD:{dll}");
+            println!("cargo:rustc-link-arg-bin=Zeroframe=/DELAYLOAD:{dll}");
         }
-        println!("cargo:rustc-link-arg-bin=zeroframe-app=/IGNORE:4199");
+        println!("cargo:rustc-link-arg-bin=Zeroframe=/IGNORE:4199");
     }
 }

@@ -7,7 +7,7 @@ use crate::theme::{
 };
 use rune::tok::{motion, radius, space};
 use rune::{Color, El, ScrollSpec, Tx, col, el, hex, row, text, text_static};
-use zeroframe_rpc::contract::{
+use zeroframe_core::api::dto::{
     BlockerKind, ChecklistItem, ChecklistStatus, Evidence, ExplorerRestartResult, LeftOutTweak,
     MemoryIntegrityBlocker, OpStatus, Source, Tier, TweakDetails, TweakScope, UndoStatus,
     VanguardStatus,
@@ -1828,7 +1828,8 @@ pub fn render_expert_risk_modal(s: &AppState, tweak_id: &str, p: Palette) -> El 
 
 /// Confirmation dialog shown before reverting one tweak, a batch, or all history batches.
 pub fn render_undo_confirm_modal(s: &AppState, confirm: &UndoConfirmState, p: Palette) -> El {
-    let busy = confirm.busy || s.is_change_busy();
+    let undoing = confirm.busy;
+    let confirm_disabled = confirm.busy || s.is_change_busy() || s.is_applying_update();
     let title = if confirm.title.is_empty() {
         "Undo changes?"
     } else {
@@ -1926,7 +1927,7 @@ pub fn render_undo_confirm_modal(s: &AppState, confirm: &UndoConfirmState, p: Pa
                 "Cancel",
                 BtnTone::Neutral,
                 p,
-                !busy,
+                !undoing,
                 |s, tx| {
                     s.cancel_undo_confirm();
                     tx.request_cold_trim();
@@ -1934,10 +1935,10 @@ pub fn render_undo_confirm_modal(s: &AppState, confirm: &UndoConfirmState, p: Pa
             ))
             .child(compact_button(
                 "btn-undo-confirm",
-                if busy { "Undoing…" } else { "Undo now" },
+                if undoing { "Undoing…" } else { "Undo now" },
                 BtnTone::Danger,
                 p,
-                !busy,
+                !confirm_disabled,
                 |s, tx| {
                     s.confirm_undo();
                     tx.request_cold_trim();
@@ -1945,7 +1946,7 @@ pub fn render_undo_confirm_modal(s: &AppState, confirm: &UndoConfirmState, p: Pa
             )),
     );
 
-    modal_backdrop("undo-confirm-modal", !busy, p, dialog, |s, tx| {
+    modal_backdrop("undo-confirm-modal", !undoing, p, dialog, |s, tx| {
         s.cancel_undo_confirm();
         tx.request_cold_trim();
     })

@@ -1,7 +1,7 @@
 use crate::semver::parse_semver;
 use crate::winhttp::{MetadataResponse, is_allowed_download_url, is_allowed_release_url};
 use crate::{
-    APP_RELEASE_ASSET_NAME, AppUpdateInfo, MAX_UPDATE_ZIP_BYTES, MIN_UPDATE_ZIP_BYTES,
+    APP_RELEASE_ASSET_NAME, AppUpdateInfo, MAX_UPDATE_EXE_BYTES, MIN_UPDATE_EXE_BYTES,
     UPDATE_CACHE_TTL_SECS, atomic_replace_file, ensure_not_reparse_point,
     reject_reparse_points_along,
 };
@@ -141,7 +141,7 @@ fn validate_asset_metadata(
 
     if is_allowed_download_url(url)
         && let Some(hex) = valid_sha
-        && (MIN_UPDATE_ZIP_BYTES..=MAX_UPDATE_ZIP_BYTES).contains(&size)
+        && (MIN_UPDATE_EXE_BYTES..=MAX_UPDATE_EXE_BYTES).contains(&size)
     {
         (Some(url.to_owned()), Some(hex), Some(size))
     } else {
@@ -408,7 +408,7 @@ mod tests {
                 "draft": {draft},
                 "prerelease": {prerelease},
                 "assets": [{{
-                    "name": "Zeroframe-win-x64.zip",
+                    "name": "Zeroframe.exe",
                     "browser_download_url": "{asset_url}",
                     "size": {asset_size}{digest_field}
                 }}]
@@ -420,7 +420,8 @@ mod tests {
     #[test]
     fn release_json_filtering_and_self_update_capability() {
         let valid_html = "https://github.com/DocksDocks/zeroframe/releases/tag/v0.2.0";
-        let valid_dl = "https://github.com/DocksDocks/zeroframe/releases/download/v0.2.0/Zeroframe-win-x64.zip";
+        let valid_dl =
+            "https://github.com/DocksDocks/zeroframe/releases/download/v0.2.0/Zeroframe.exe";
         let valid_digest = format!("sha256:{VALID_SHA}");
 
         // Valid release with digest -> can_self_update() == true.
@@ -471,14 +472,14 @@ mod tests {
                 .can_self_update()
         );
 
-        // Undersize asset (< 1 MiB) -> can_self_update() == false.
+        // Undersize asset (< 512 KiB) -> can_self_update() == false.
         let undersize = sample_release_json(
             "v0.2.0",
             valid_html,
             false,
             false,
             valid_dl,
-            512 * 1024,
+            MIN_UPDATE_EXE_BYTES - 1,
             Some(&valid_digest),
         );
         assert!(
@@ -487,14 +488,14 @@ mod tests {
                 .can_self_update()
         );
 
-        // Oversize asset (> 512 MiB) -> can_self_update() == false.
+        // Oversize asset (> 256 MiB) -> can_self_update() == false.
         let oversize = sample_release_json(
             "v0.2.0",
             valid_html,
             false,
             false,
             valid_dl,
-            MAX_UPDATE_ZIP_BYTES + 1,
+            MAX_UPDATE_EXE_BYTES + 1,
             Some(&valid_digest),
         );
         assert!(
@@ -566,7 +567,7 @@ mod tests {
             "https://github.com/DocksDocks/zeroframe/releases/tag/v0.2.0",
             false,
             false,
-            "https://github.com/DocksDocks/zeroframe/releases/download/v0.2.0/Zeroframe-win-x64.zip",
+            "https://github.com/DocksDocks/zeroframe/releases/download/v0.2.0/Zeroframe.exe",
             2 * 1024 * 1024,
             Some(&format!("sha256:{VALID_SHA}")),
         );
@@ -664,7 +665,7 @@ mod tests {
             "https://github.com/DocksDocks/zeroframe/releases/tag/v0.2.0",
             false,
             false,
-            "https://github.com/DocksDocks/zeroframe/releases/download/v0.2.0/Zeroframe-win-x64.zip",
+            "https://github.com/DocksDocks/zeroframe/releases/download/v0.2.0/Zeroframe.exe",
             2 * 1024 * 1024,
             Some(&format!("sha256:{VALID_SHA}")),
         );

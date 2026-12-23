@@ -1,6 +1,6 @@
 use rune::tok::radius;
 use rune::{Color, El, col, el, hex, row, text, text_static};
-use zeroframe_rpc::contract::{HistoryBatch, HistoryStatus, HistoryTweak};
+use zeroframe_core::api::dto::{HistoryBatch, HistoryStatus, HistoryTweak};
 
 use crate::components::{
     BtnTone, badge_pill, callout_banner, card_container, compact_button, empty_state, hairline,

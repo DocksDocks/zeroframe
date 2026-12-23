@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use rune::tok::radius;
 use rune::{Color, El, InputMode, TextEdit, col, el, row, spacer, text, text_input, text_static};
-use zeroframe_rpc::contract::{
+use zeroframe_core::api::dto::{
     ChecklistCounts, ChecklistGame, ChecklistItem, ChecklistStatus, PortHistory,
 };
 

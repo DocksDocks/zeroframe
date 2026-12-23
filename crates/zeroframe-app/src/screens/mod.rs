@@ -97,7 +97,7 @@ fn render_fatal_error(err: &str, p: Palette) -> El {
         )
         .child(
             text_static(
-                "The Zeroframe host failed to initialize. Check the details below or inspect app.log in the logs folder.",
+                "The Zeroframe backend failed to initialize. Check the details below or inspect app.log in the logs folder.",
             )
             .font(T_BODY)
             .color(p.text_secondary)

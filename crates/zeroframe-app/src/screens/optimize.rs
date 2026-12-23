@@ -9,7 +9,7 @@ use crate::state::{AppState, Route};
 use crate::theme::{Palette, T_BODY, T_CAPTION, T_LABEL, T_MICRO, T_PAGE_TITLE, T_ROW};
 use rune::tok::radius;
 use rune::{Color, El, InputMode, col, row, text, text_input, text_static};
-use zeroframe_rpc::contract::{Evidence, Tier, TweakState, TweakSummary, VanguardStatus};
+use zeroframe_core::api::dto::{Evidence, Tier, TweakState, TweakSummary, VanguardStatus};
 
 fn format_category_label(cat: &str) -> String {
     match cat.to_ascii_lowercase().as_str() {

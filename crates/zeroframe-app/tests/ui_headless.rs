@@ -1,7 +1,7 @@
 //! Headless Rune UI integration tests for Zeroframe.
 //!
 //! Drives `zeroframe_app::screens::render_app` directly inside `rune::Runtime` against
-//! `MockRpcClient` without touching Win32 registry, network, `AppData`, or `zeroframe.exe`.
+//! `MockBackend` without touching Win32 registry, network, `AppData`, or real system state.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -9,28 +9,28 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use rune::{Env, Key, KeyEvent, Runtime};
-use serde_json::json;
 use zeroframe_app::screens;
 use zeroframe_app::state::{AppState, ApplyStage, Route, UpdatePhase};
 use zeroframe_app::theme::ThemeMode;
-use zeroframe_rpc::client::{RpcEvent, RpcTransport};
-use zeroframe_rpc::contract::{ChecklistStatus, Tier, TweakState};
-use zeroframe_rpc::mock::{MockConfig, MockRpcClient};
+use zeroframe_core::api::{
+    ApplyFinished, ApplyProgress, ApplyRestorePoint, Backend, BridgeEvent, ChecklistStatus,
+    MockBackend, MockConfig, Tier, TweakState, TweakStepStatus,
+};
 use zeroframe_update::AppUpdateInfo;
 
 const FRAME_DT: f64 = 1.0 / 60.0;
 
-fn demo_transport() -> Arc<MockRpcClient> {
-    Arc::new(MockRpcClient::new(MockConfig {
+fn demo_backend() -> Arc<MockBackend> {
+    Arc::new(MockBackend::new(MockConfig {
         elevated: true,
         simulate_apply_delay: Duration::ZERO,
         ..MockConfig::default()
     }))
 }
 
-fn new_headless_runtime_with(transport: Arc<MockRpcClient>, size: (f32, f32)) -> Runtime<AppState> {
+fn new_headless_runtime_with(backend: Arc<MockBackend>, size: (f32, f32)) -> Runtime<AppState> {
     rune::ensure_el_hooks();
-    let state = AppState::new_headless(transport);
+    let state = AppState::new_headless(backend);
     let env = Env {
         system_dark: true,
         scale: 1.0,
@@ -41,7 +41,7 @@ fn new_headless_runtime_with(transport: Arc<MockRpcClient>, size: (f32, f32)) ->
 }
 
 fn new_headless_runtime(size: (f32, f32)) -> Runtime<AppState> {
-    new_headless_runtime_with(demo_transport(), size)
+    new_headless_runtime_with(demo_backend(), size)
 }
 
 /// Marks state dirty after direct `rt.state` mutation and advances one headless frame.
@@ -51,20 +51,17 @@ fn pump(rt: &mut Runtime<AppState>) {
 }
 
 /// Drains mock bridge events until `apply.finished` arrives and pumps a frame.
-fn drain_until_apply_finished(rt: &mut Runtime<AppState>, rx: &Receiver<RpcEvent>) {
+fn drain_until_apply_finished(rt: &mut Runtime<AppState>, rx: &Receiver<BridgeEvent>) {
     let mut saw_finished = false;
     while let Ok(ev) = rx.recv_timeout(Duration::from_secs(2)) {
-        let is_finished = ev.event == "apply.finished";
+        let is_finished = matches!(ev, BridgeEvent::ApplyFinished(_));
         rt.state.handle_bridge_event(ev);
         if is_finished {
             saw_finished = true;
             break;
         }
     }
-    assert!(
-        saw_finished,
-        "expected mock transport to emit apply.finished"
-    );
+    assert!(saw_finished, "expected mock backend to emit apply.finished");
     pump(rt);
 }
 
@@ -641,10 +638,10 @@ fn review_apply_run_events_log_scroll_and_close_deferral() {
     assert!(rt.find("titlebar-applying-pill").is_some());
 
     // 1. Restore point event
-    rt.state.handle_bridge_event(RpcEvent {
-        event: "apply.restorePoint".into(),
-        payload: json!({ "batchId": batch_id }),
-    });
+    rt.state
+        .handle_bridge_event(BridgeEvent::ApplyRestorePoint(ApplyRestorePoint {
+            batch_id: batch_id.clone(),
+        }));
     pump(&mut rt);
 
     assert_eq!(rt.state.apply_run.stage, ApplyStage::RestorePoint);
@@ -653,17 +650,15 @@ fn review_apply_run_events_log_scroll_and_close_deferral() {
     assert!(logs_after_rp >= 1);
 
     // 2. Progress running event
-    rt.state.handle_bridge_event(RpcEvent {
-        event: "apply.progress".into(),
-        payload: json!({
-            "batchId": batch_id,
-            "index": 0,
-            "total": 1,
-            "tweakId": tweak_id,
-            "status": "running",
-            "message": serde_json::Value::Null,
-        }),
-    });
+    rt.state
+        .handle_bridge_event(BridgeEvent::ApplyProgress(ApplyProgress {
+            batch_id: batch_id.clone(),
+            index: 0,
+            total: 1,
+            tweak_id: tweak_id.to_owned(),
+            status: TweakStepStatus::Running,
+            message: None,
+        }));
     pump(&mut rt);
 
     assert_eq!(rt.state.apply_run.stage, ApplyStage::Running);
@@ -675,17 +670,15 @@ fn review_apply_run_events_log_scroll_and_close_deferral() {
     let logs_after_running = rt.state.apply_run.log_lines.len();
 
     // 3. Progress done event
-    rt.state.handle_bridge_event(RpcEvent {
-        event: "apply.progress".into(),
-        payload: json!({
-            "batchId": batch_id,
-            "index": 0,
-            "total": 1,
-            "tweakId": tweak_id,
-            "status": "done",
-            "message": "Takes effect after a restart.",
-        }),
-    });
+    rt.state
+        .handle_bridge_event(BridgeEvent::ApplyProgress(ApplyProgress {
+            batch_id: batch_id.clone(),
+            index: 0,
+            total: 1,
+            tweak_id: tweak_id.to_owned(),
+            status: TweakStepStatus::Done,
+            message: Some("Takes effect after a restart.".to_owned()),
+        }));
     pump(&mut rt);
 
     assert_eq!(rt.state.apply_run.completed, 1);
@@ -695,18 +688,16 @@ fn review_apply_run_events_log_scroll_and_close_deferral() {
     let logs_after_done = rt.state.apply_run.log_lines.len();
 
     // 4. Finished event releases close deferral
-    rt.state.handle_bridge_event(RpcEvent {
-        event: "apply.finished".into(),
-        payload: json!({
-            "batchId": batch_id,
-            "journaled": true,
-            "restorePointError": serde_json::Value::Null,
-            "rebootRequired": true,
-            "error": serde_json::Value::Null,
-            "explorer": serde_json::Value::Null,
-            "recheck": [],
-        }),
-    });
+    rt.state
+        .handle_bridge_event(BridgeEvent::ApplyFinished(ApplyFinished {
+            batch_id,
+            journaled: true,
+            restore_point_error: None,
+            reboot_required: true,
+            error: None,
+            explorer: None,
+            recheck: Vec::new(),
+        }));
     pump(&mut rt);
 
     assert_eq!(rt.state.apply_run.stage, ApplyStage::Finished);
@@ -729,14 +720,14 @@ fn review_apply_run_events_log_scroll_and_close_deferral() {
 
 #[test]
 fn review_restore_point_failure_retry_and_skip() {
-    let transport = Arc::new(MockRpcClient::new(MockConfig {
+    let backend = Arc::new(MockBackend::new(MockConfig {
         elevated: true,
         simulate_restore_point_failure: true,
         simulate_apply_delay: Duration::ZERO,
         ..MockConfig::default()
     }));
-    let rx = transport.subscribe_events();
-    let mut rt = new_headless_runtime_with(transport, (1280.0, 820.0));
+    let rx = backend.subscribe_events();
+    let mut rt = new_headless_runtime_with(backend, (1280.0, 820.0));
 
     rt.state.toggle_tweak("display.mpo-on");
     rt.try_click("nav-review").expect("navigate to Review");
@@ -951,8 +942,8 @@ fn checklist_details_and_live_done_toggle() {
 
 #[test]
 fn unelevated_preview_mode_renders_cleanly_across_routes() {
-    let transport = Arc::new(MockRpcClient::new(MockConfig::unelevated()));
-    let mut rt = new_headless_runtime_with(transport, (1280.0, 820.0));
+    let backend = Arc::new(MockBackend::new(MockConfig::unelevated()));
+    let mut rt = new_headless_runtime_with(backend, (1280.0, 820.0));
 
     assert!(!rt.state.elevated);
     assert!(rt.find("preview-mode-banner").is_some());

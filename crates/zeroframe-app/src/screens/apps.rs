@@ -10,7 +10,7 @@ use crate::theme::{
 };
 use rune::tok::radius;
 use rune::{Color, El, InputMode, col, row, text, text_input, text_static};
-use zeroframe_rpc::contract::{AppEntry, AppRating, Tier, TweakState};
+use zeroframe_core::api::dto::{AppEntry, AppRating, Tier, TweakState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppGroup {

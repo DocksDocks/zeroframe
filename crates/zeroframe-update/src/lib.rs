@@ -1,4 +1,3 @@
-pub mod archive;
 pub mod cache;
 pub mod secure_dir;
 pub mod semver;
@@ -11,17 +10,18 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path};
 
-pub use archive::extract_verified_zip;
 pub use cache::{
     parse_newer_release, parse_sha256_digest, sanitize_release_notes, update_cache_dir,
 };
+pub use secure_dir::{create_secure_staging_dir, ensure_secure_data_dir, ensure_secure_dir};
 pub use semver::{SemVer, parse_semver};
 pub use swap::{
-    apply_staged_update, cleanup_old_binaries, spawn_relaunch_after_update, wait_for_pid_exit,
+    apply_staged_exe, cleanup_old_binaries, ensure_safe_install_dir, spawn_relaunch_after_update,
+    wait_for_pid_exit,
 };
 pub use winhttp::{
-    download_and_verify_zip, is_allowed_download_url, is_allowed_redirect_host,
-    is_allowed_release_url, parse_https_url,
+    download_and_verify_exe, is_allowed_download_url, is_allowed_redirect_host,
+    is_allowed_release_url, parse_https_url, verify_pe64_amd64,
 };
 
 pub const APP_RELEASES_API_HOST: &str = "api.github.com";
@@ -29,22 +29,12 @@ pub const APP_RELEASES_API_PATH: &str = "/repos/DocksDocks/zeroframe/releases/la
 pub const APP_RELEASES_URL_PREFIX: &str = "https://github.com/DocksDocks/zeroframe/releases/";
 pub const APP_DOWNLOAD_URL_PREFIX: &str =
     "https://github.com/DocksDocks/zeroframe/releases/download/";
-pub const APP_RELEASE_ASSET_NAME: &str = "Zeroframe-win-x64.zip";
-pub const MIN_UPDATE_ZIP_BYTES: u64 = 1024 * 1024;
-pub const MAX_UPDATE_ZIP_BYTES: u64 = 512 * 1024 * 1024;
+pub const APP_RELEASE_ASSET_NAME: &str = "Zeroframe.exe";
+pub const MIN_UPDATE_EXE_BYTES: u64 = 512 * 1024;
+pub const MAX_UPDATE_EXE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_METADATA_BYTES: usize = 256 * 1024;
 pub const MAX_REDIRECT_HOPS: usize = 5;
 pub const UPDATE_CACHE_TTL_SECS: u64 = 30 * 60;
-
-/// Required entries (exact canonical spelling, checked case-insensitively) that must exist
-/// and be non-empty in every Zeroframe release archive.
-pub const REQUIRED_ARCHIVE_ENTRIES: &[&str] = &[
-    "Zeroframe.App.exe",
-    "zeroframe.exe",
-    "LICENSE",
-    "THIRD_PARTY_NOTICES.md",
-    "licenses/INVENTORY.txt",
-];
 
 /// Metadata for a newer stable GitHub release of Zeroframe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +58,7 @@ impl AppUpdateInfo {
     }
 }
 
-/// Typed error returned while downloading, verifying, extracting, or applying an in-app update.
+/// Typed error returned while downloading, verifying, or applying an in-app update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateApplyError {
     Cancelled,

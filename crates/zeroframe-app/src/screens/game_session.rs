@@ -1,5 +1,5 @@
 use rune::{El, col, el, row, text, text_static};
-use zeroframe_rpc::contract::{GameProfile, SessionAction};
+use zeroframe_core::api::dto::{GameProfile, SessionAction};
 
 use crate::components::{
     BtnTone, badge_pill, callout_banner, card_container, empty_state, hairline, status_dot,
