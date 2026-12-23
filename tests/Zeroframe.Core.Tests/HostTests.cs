@@ -430,6 +430,8 @@ public class HostTests : HostTestBase
 
         Assert.Contains("export const ChecklistGame = Schema.Struct({\n  id: Schema.String,\n  name: Schema.String,\n  account: Schema.String,\n})\n", contract);
         Assert.Contains("export const ChecklistItem = Schema.Struct({\n  id: Schema.String,\n  section: Schema.String,\n", contract);
+        Assert.Contains("  tweak: Schema.NullOr(Schema.String),\n", contract);
+        Assert.DoesNotContain("tweak: Schema.optionalKey(", contract);
         Assert.Contains("  games: Schema.Array(ChecklistGame),\n", contract);
         Assert.DoesNotContain("ChecklistSection", contract);
         Assert.DoesNotContain("valorantAccount", contract);
@@ -483,6 +485,67 @@ public class HostTests : HostTestBase
             export type ContractFields = typeof ContractFields.Type
             """, contract);
         Assert.DoesNotContain("  name:", contract);
+    }
+
+    [Fact]
+    public void The_contract_omits_optionalKey_on_output_only_records_with_defaults()
+    {
+        const string expected = """
+            export const ContractFields = Schema.Struct({
+              wireName: Schema.String,
+              nullableText: Schema.NullOr(Schema.String),
+              nullableNumber: Schema.NullOr(Schema.Int),
+              flag: Schema.Boolean,
+              values: Schema.NullOr(Schema.Array(Schema.String)),
+            })
+            export type ContractFields = typeof ContractFields.Type
+            """;
+
+        var fromResult = TypeScriptContract.Generate([new("test.method", null, typeof(ContractFields))], []);
+        var fromEvent = TypeScriptContract.Generate([], [new("test.event", typeof(ContractFields))]);
+
+        foreach (var contract in new[] { fromResult, fromEvent })
+        {
+            Assert.Contains(expected, contract);
+            Assert.DoesNotContain("Schema.optionalKey(", contract);
+        }
+    }
+
+    [Fact]
+    public void The_contract_refuses_defaults_on_records_used_in_both_requests_and_responses()
+    {
+        var sameMethod = Assert.Throws<NotSupportedException>(() =>
+            TypeScriptContract.Generate([new("test.method", typeof(ContractFields), typeof(ContractFields))], []));
+        var withEvent = Assert.Throws<NotSupportedException>(() =>
+            TypeScriptContract.Generate([new("test.method", typeof(ContractFields), null)], [new("test.event", typeof(ContractFields))]));
+        var nested = Assert.Throws<NotSupportedException>(() =>
+            TypeScriptContract.Generate(
+                [new("test.method", typeof(IReadOnlyList<ContractFields>), typeof(IReadOnlyDictionary<string, ContractFields>))],
+                []));
+
+        foreach (var error in new[] { sameMethod, withEvent, nested })
+            Assert.Contains("ContractFields.flag has a default value on a type used in both requests and responses.", error.Message);
+    }
+
+    [Fact]
+    public void The_contract_omits_optionalKey_for_JsonRequired_properties_with_constructor_defaults()
+    {
+        const string expected = """
+            export const RequiredDefaultFields = Schema.Struct({
+              requiredFlag: Schema.Boolean,
+              optionalNote: Schema.optionalKey(Schema.NullOr(Schema.String)),
+            })
+            export type RequiredDefaultFields = typeof RequiredDefaultFields.Type
+            """;
+
+        var paramsOnly = TypeScriptContract.Generate([new("test.method", typeof(RequiredDefaultFields), null)], []);
+        Assert.Contains(expected, paramsOnly);
+        Assert.DoesNotContain("requiredFlag: Schema.optionalKey(", paramsOnly);
+
+        // A shared request+response record whose only default-valued property is [JsonRequired] is valid.
+        var shared = TypeScriptContract.Generate([new("test.shared", typeof(RequiredOnlyDefaultFields), typeof(RequiredOnlyDefaultFields))], []);
+        Assert.Contains("  requiredFlag: Schema.Boolean,\n", shared);
+        Assert.DoesNotContain("Schema.optionalKey(", shared);
     }
 
     [Fact]
@@ -627,6 +690,13 @@ public class HostTests : HostTestBase
         int? NullableNumber,
         bool Flag = false,
         IReadOnlyList<string>? Values = null);
+
+    private sealed record RequiredDefaultFields(
+        [property: JsonRequired] bool RequiredFlag = false,
+        string? OptionalNote = null);
+
+    private sealed record RequiredOnlyDefaultFields(
+        [property: JsonRequired] bool RequiredFlag = false);
 
     private sealed record ContractKeys(
         string Normal,
@@ -2111,6 +2181,40 @@ public class HostHistoryAndUndoTests : HostTestBase
         Assert.Equal(allError, Assert.Single(revertBatch.GetProperty("errors").EnumerateArray()).GetString());
         Assert.Equal(TweakState.Applied, State(host, Catalog.Find("services.maps-broker")!));
     }
+
+    [Fact]
+    public async Task Reverting_with_an_unreadable_saved_selection_still_completes_and_returns_summary()
+    {
+        using var host = new TestHost();
+        var batchId = (await host.Result("plan.apply", new { tweakIds = new[] { "shell.file-extensions" }, skipRestorePoint = true }))
+            .GetProperty("batchId").GetString()!;
+        await host.WhenFinished(batchId);
+        new SettingsStore(host.Data!.Database).Set(SettingsStore.SelectionKey, new[] { 1 });
+
+        var summary = await host.Result("history.revert", new { batchId, lastEntry = ConfirmedLastEntry(host, batchId), tweakIds = new[] { "shell.file-extensions" } });
+
+        Assert.True(summary.GetProperty("restored").GetInt32() > 0);
+        Assert.Empty(summary.GetProperty("errors").EnumerateArray());
+        Assert.Empty(summary.GetProperty("leftOut").EnumerateArray());
+        Assert.True(summary.GetProperty("explorer").GetProperty("restarted").GetBoolean());
+        Assert.Equal(TweakState.NotApplied, State(host, Catalog.Find("shell.file-extensions")!));
+        Assert.All(new SqliteJournalStore(host.Data.Database).Load(batchId)!.Entries, e => Assert.False(e.NeedsUndo));
+    }
+
+    [Fact]
+    public async Task Reverting_with_unrelated_tweakIds_absent_from_the_batch_leaves_saved_selection_unchanged()
+    {
+        using var host = new TestHost();
+        var batchId = ApplyDirect(host, Catalog.Find("telemetry.diagnostic-data")!);
+        new SettingsStore(host.Data!.Database).Set(SettingsStore.SelectionKey, new Selection { Include = ["apps.camera"] });
+
+        var summary = await host.Result("history.revert", new { batchId, lastEntry = ConfirmedLastEntry(host, batchId), tweakIds = new[] { "apps.camera" } });
+
+        Assert.Equal(0, summary.GetProperty("restored").GetInt32());
+        Assert.Empty(summary.GetProperty("leftOut").EnumerateArray());
+        Assert.Equal(["apps.camera"], host.SavedSelection!.Include);
+        Assert.Empty(host.SavedSelection.Exclude);
+    }
 }
 
 public class HostSetupAndPlanTests : HostTestBase
@@ -3294,6 +3398,36 @@ public class HostChecklistAndAppsTests : HostTestBase
         Assert.Equal([typed], undo.GetProperty("leftOut").EnumerateArray().Select(t => t.GetProperty("id").GetString()));
         Assert.Empty(host.SavedSelection!.Include);
         Assert.Equal([typed], host.SavedSelection.Exclude);
+    }
+
+    [Fact]
+    public async Task Undoing_a_batch_takes_back_package_picks_case_insensitively()
+    {
+        using var host = new TestHost();
+        host.Platform.Appx.Installed.Add(FakeAppx.Package("SpotifyAB.SpotifyMusic", displayName: "Spotify Music"));
+        const string id = "apps.package.SpotifyAB.SpotifyMusic", typed = "apps.package.spotifyab.spotifymusic";
+        var store = new SqliteJournalStore(host.Data!.Database);
+        var engine = new TweakEngine(host.Platform.Context, store);
+        var settings = new SettingsStore(host.Data.Database);
+        var other = FreshModerateTweak(host);
+
+        // Batch 1 journaled the package in lowercase while batch.Selection recorded Windows' casing.
+        var first = engine.Apply([Catalog.Find(typed)!, other], new ApplyOptions
+        {
+            CreateRestorePoint = false, Selection = new SelectionEdit([id, other.Id], []),
+        }).BatchId!;
+        settings.Set(SettingsStore.SelectionKey, new Selection { Include = [id, other.Id] });
+
+        // Undo the package from Batch 1, then re-apply it in Batch 2 under lowercase.
+        Assert.Empty(engine.Revert(store.Load(first)!, new RevertOptions { TweakIds = new HashSet<string>([typed], StringComparer.Ordinal) }).Errors);
+        var second = engine.Apply([Catalog.Find(typed)!], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
+        Assert.NotEqual(first, second);
+
+        // Reverting Batch 1 runs TakeBack: `typed` was undone before and applied since, so `id` stays while `other` is taken back.
+        await host.Result("history.revert", new { batchId = first, lastEntry = ConfirmedLastEntry(host, first) });
+
+        Assert.Equal([id], host.SavedSelection!.Include);
+        Assert.Empty(host.SavedSelection.Exclude);
     }
 
     [Fact]

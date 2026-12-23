@@ -6,20 +6,6 @@ namespace Zeroframe.Core.Platform.Windows;
 
 internal static class Wmi
 {
-    public static List<ManagementObject> Query(string scope, string query)
-    {
-        try
-        {
-            using var searcher = new ManagementObjectSearcher(new ManagementScope(scope), new ObjectQuery(query));
-            using var results = searcher.Get();
-            return results.Cast<ManagementObject>().ToList();
-        }
-        catch (ManagementException e) when (e.ErrorCode == ManagementStatus.AccessDenied)
-        {
-            throw new UnauthorizedAccessException(e.Message, e);
-        }
-    }
-
     public static List<T> Query<T>(string scope, string query, Func<ManagementObject, T> map) =>
         Query(scope, query, map, options: null);
 

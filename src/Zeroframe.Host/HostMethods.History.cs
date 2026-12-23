@@ -2,7 +2,6 @@ using System.Text.Json;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Engine;
 using Zeroframe.Core.Engine.Handlers;
-using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
 using Zeroframe.Core.Sessions;
 using Zeroframe.Core.Storage;
@@ -50,7 +49,7 @@ internal sealed partial class HostMethods
             var tweaks = (entries ?? [])
                 .GroupBy(e => e.TweakId, StringComparer.Ordinal)
                 .Select(g => new HistoryTweak(g.Key,
-                    catalog.Find(g.Key) is { } tweak ? Title(tweak, g) : g.First().Description,
+                    catalog.Find(g.Key) is { } tweak ? RevertSelection.Title(catalog, tweak, g) : g.First().Description,
                     g.Count(),
                     g.Count(e => e.NeedsUndo),
                     g.Count(e => e.Status == EntryStatus.RevertFailed),
@@ -93,12 +92,8 @@ internal sealed partial class HostMethods
 
     private IReadOnlyList<RevertDependent> Dependents(JournalBatch batch, IReadOnlyList<string> ids) =>
         [.. ids.Select(id => new RevertDependent(id,
-            Catalog.Find(id) is { } tweak ? Title(tweak, batch.Entries)
+            Catalog.Find(id) is { } tweak ? RevertSelection.Title(Catalog, tweak, batch.Entries)
                 : batch.Entries.First(e => e.TweakId == id).Description))];
-
-    /// <summary>A tweak's title in History: one that removed another app package names it as Windows did, which the undo snapshots keep.</summary>
-    private static string Title(Tweak tweak, IEnumerable<JournalEntry> entries) =>
-        AppPackages.Named(tweak, entries.Where(e => e.TweakId == tweak.Id).Select(AppPackages.RemovedName).FirstOrDefault(n => n is not null)).Title;
 
     private Task<RevertSummary> RevertBatch(RevertParams p)
     {
@@ -122,33 +117,26 @@ internal sealed partial class HostMethods
             // A concurrent apply may have appended entries before acquisition. Never restore beyond the confirmed
             // scope or continue under the old resource set; ordinary undo of existing entries may safely shrink it.
             batch = ConfirmedBatch(store, p.BatchId, p.LastEntry);
-            var undoneBefore = Undone(batch);
+            var undoneBefore = RevertSelection.Undone(batch);
             var result = ChangeEngine(platform, hold.Journal(store)).Revert(batch, new RevertOptions { TweakIds = only });
             // Undoing a tweak by name, or a batch of that one tweak, says the user doesn't want it: setup leaves it out rather than
             // make the change again. Undoing a run of several tweaks only rolls that run back, with what it added to the selection.
             // A tweak whose change stays for another account to undo is still in effect, so its place in the selection stays too.
-            var elsewhere = Elsewhere(result);
-            IReadOnlyCollection<string> undone = only ?? [.. batch.Entries.Where(e => e.Status != EntryStatus.RolledBack).Select(e => e.TweakId).Distinct()];
-            var leftOut = only is not null || undone.Count == 1 ? LeaveOut([.. undone.Where(id => !elsewhere.Contains(id))], batch) : [];
+            var elsewhere = RevertSelection.Elsewhere(result);
+            var batchTweaks = RevertSelection.BatchTweaks(batch);
+            List<string>? toLeaveOut = only is not null
+                ? [.. only.Where(id => batchTweaks.Contains(id) && !elsewhere.Contains(id))]
+                : batchTweaks.Count == 1
+                    ? [.. batchTweaks.Where(id => !elsewhere.Contains(id))]
+                    : null;
+            var leftOut = toLeaveOut is { Count: > 0 } ? LeaveOut(toLeaveOut, batch) : [];
             if (only is null)
-                TakeBack(store, batch, undoneBefore, elsewhere);
+                RevertSelection.TakeBack(Catalog, store, Settings, batch, undoneBefore, elsewhere);
             return new RevertSummary(result.Restored, [.. result.Errors.Select(hold.ExplainUndo)], leftOut,
                 result.RestartExplorer ? ExplorerRestart.Run(platform) : null, result.Kept, [.. result.OtherAccounts.Select(c => c.Text)], result.RebootNeeded,
                 Dependents(batch, result.SucceededDependents), Dependents(batch, result.FailedDependents));
         });
     }
-
-    /// <summary>Tweaks still in effect due to a different account or possible overlap with newer journal entries.</summary>
-    private static HashSet<string> Elsewhere(RevertResult result) =>
-        result.OtherAccounts.Select(c => c.TweakId).Concat(result.BlockedByNewerBatches).ToHashSet(StringComparer.Ordinal);
-
-    /// <summary>The batch's tweaks whose every change was undone already; read before the next undo changes that.</summary>
-    private static HashSet<string> Undone(JournalBatch batch) =>
-        batch.Entries.Where(e => e.Status != EntryStatus.RolledBack)
-            .GroupBy(e => e.TweakId, StringComparer.Ordinal)
-            .Where(g => g.All(e => e.Status == EntryStatus.Reverted))
-            .Select(g => g.Key)
-            .ToHashSet(StringComparer.Ordinal);
 
     /// <summary>Preflights the entire current active set under one global lease before restoring any snapshot.</summary>
     private Task<RevertSummary> RevertAll(RevertAllParams p)
@@ -207,9 +195,9 @@ internal sealed partial class HostMethods
             // List already orders newest first. Restore only these prevalidated loaded snapshots.
             foreach (var batch in batches)
             {
-                var undoneBefore = Undone(batch);
+                var undoneBefore = RevertSelection.Undone(batch);
                 var result = engine.Revert(batch, options);
-                TakeBack(store, batch, undoneBefore, Elsewhere(result));
+                RevertSelection.TakeBack(Catalog, store, Settings, batch, undoneBefore, RevertSelection.Elsewhere(result));
                 restored += result.Restored;
                 errors.AddRange(result.Errors.Select(hold.ExplainUndo));
                 kept.AddRange(result.Kept);

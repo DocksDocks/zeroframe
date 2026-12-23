@@ -102,7 +102,7 @@ internal sealed partial class HostMethods
         var (fixes, unlisted) = await Run(() =>
         {
             var platform = _services.Platform();
-            var engine = new TweakEngine(platform, ReadOnlyJournal.Instance, time: _services.Time, catalog: Catalog);
+            var engine = new TweakEngine(platform, ReadOnlyJournal.Empty, time: _services.Time, catalog: Catalog);
             return (SelectionResolver.SetupFixes(Catalog, selection, resolved, ScanFixes(platform)).Select(engine.Evaluate).ToList(),
                 // Picked app packages the evaluation didn't list, such as one removed since.
                 resolved.Tweaks.Where(t => !reports.ContainsKey(t.Id)).ToDictionary(t => t.Id, engine.Evaluate, StringComparer.Ordinal));

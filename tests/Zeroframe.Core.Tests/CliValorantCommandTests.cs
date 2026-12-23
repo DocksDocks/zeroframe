@@ -10,7 +10,6 @@ namespace Zeroframe.Core.Tests;
 /// "zeroframe valorant", its capture and its diff, and a second game's by its id, run through the command path on a fake
 /// PC. The account's %LOCALAPPDATA% is a temp folder: nothing reads or writes the real profile.
 /// </summary>
-[Collection(CliConsole.Collection)]
 public sealed class CliValorantCommandTests : IDisposable
 {
     private const string Account = @"e5d3f550-ae5f-5dc7-a1fa-6e5b477dc420-br\Windows\RiotUserSettings.ini";
@@ -46,7 +45,7 @@ public sealed class CliValorantCommandTests : IDisposable
             GameSettingsFolders = games,
             CaptureFolder = Path.Combine(_localAppData.Root, "Zeroframe"),
         };
-        var (code, output, error) = CliConsole.Run(() => Commands.Run(CommandLine.Parse(args), session));
+        var (code, output, error) = CliConsole.Run((outWriter, errWriter) => Commands.Run(CommandLine.Parse(args), session, outWriter, errWriter));
         return (code, output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries), error.Trim());
     }
 

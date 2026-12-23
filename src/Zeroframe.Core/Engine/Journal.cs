@@ -94,6 +94,31 @@ public interface IJournalStore
     bool CanRead => true;
 }
 
+/// <summary>
+/// A journal that refuses writes. Wraps <paramref name="store"/> to preserve <see cref="CanRead"/> (for checks such as
+/// <see cref="TweakEngine.MadeElsewhere"/>) without risking mutations; <see cref="Empty"/> has no backing store.
+/// </summary>
+public sealed class ReadOnlyJournal(IJournalStore? store = null) : IJournalStore
+{
+    public static readonly ReadOnlyJournal Empty = new();
+
+    public void CreateBatch(JournalBatch batch) => throw new InvalidOperationException("This engine only reads state.");
+
+    public void SaveEntry(string batchId, JournalEntry entry) => throw new InvalidOperationException("This engine only reads state.");
+
+    public JournalBatch? Load(string id) => store?.Load(id);
+
+    public IReadOnlyList<BatchSummary> List() => store?.List() ?? [];
+
+    public IReadOnlyList<BatchSummary> ListOf(BatchKind kind, string? sessionId = null) => store?.ListOf(kind, sessionId) ?? [];
+
+    public IReadOnlySet<string> SessionClaims() => store?.SessionClaims() ?? EmptyClaims;
+
+    public bool CanRead => store?.CanRead ?? false;
+
+    private static readonly HashSet<string> EmptyClaims = new(StringComparer.Ordinal);
+}
+
 /// <summary>A tweak with changes still in effect.</summary>
 /// <param name="Batches">The batches holding them, newest first.</param>
 /// <param name="Entries">The changes, newest batch first.</param>

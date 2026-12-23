@@ -2,39 +2,33 @@ using Zeroframe.Cli;
 
 namespace Zeroframe.Core.Tests;
 
-/// <summary>
-/// The console the CLI's command tests capture. It is one per process, so every class that redirects it joins
-/// <see cref="Collection"/>, whose tests run one at a time.
-/// </summary>
+/// <summary>Captures CLI command output through per-call writers without touching process-global console streams.</summary>
 internal static class CliConsole
 {
-    public const string Collection = "CLI console";
-
-    /// <summary>Runs a command with what it writes to the console; a usage error ends it as Program does, with exit code 2.</summary>
-    public static (int Code, string Out, string Error) Run(Func<int> command)
+    /// <summary>Runs a command with isolated output and error writers; a usage error ends it as Program does, with exit code 2.</summary>
+    public static (int Code, string Out, string Error) Run(Func<TextWriter, TextWriter, int> command)
     {
-        var (output, error) = (new StringWriter(), new StringWriter());
-        var (previousOut, previousError) = (Console.Out, Console.Error);
-        Console.SetOut(output);
-        Console.SetError(error);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        int code;
         try
         {
-            int code;
-            try
-            {
-                code = command();
-            }
-            catch (UsageException e)
-            {
-                Console.Error.WriteLine(e.Message);
-                code = 2;
-            }
-            return (code, output.ToString(), error.ToString());
+            code = command(output, error);
         }
-        finally
+        catch (UsageException e)
         {
-            Console.SetOut(previousOut);
-            Console.SetError(previousError);
+            using var errorWriter = new PrintableWriter(error);
+            if (e.Lines is { Count: > 0 } lines)
+            {
+                foreach (var line in lines)
+                    errorWriter.WriteLine(line);
+            }
+            else
+            {
+                errorWriter.WriteLine(e.Message);
+            }
+            code = 2;
         }
+        return (code, output.ToString(), error.ToString());
     }
 }

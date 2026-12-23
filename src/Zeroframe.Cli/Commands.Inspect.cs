@@ -19,41 +19,41 @@ internal static partial class Commands
     {
         line.Allow();
         var s = SessionOrDefault(session);
-        Console.WriteLine("Zeroframe");
-        Console.WriteLine($"  Admin:      {(s.IsElevated ? "yes" : "no")}");
+        CliOutput.Out.WriteLine("Zeroframe");
+        CliOutput.Out.WriteLine($"  Admin:      {(s.IsElevated ? "yes" : "no")}");
         try
         {
-            Console.WriteLine($"  This PC:    {string.Join(", ", s.Platform.Facts.Order(StringComparer.Ordinal))}");
+            CliOutput.Out.WriteLine($"  This PC:    {string.Join(", ", s.Platform.Facts.Order(StringComparer.Ordinal))}");
         }
         catch (UnauthorizedAccessException)
         {
-            Console.WriteLine("  This PC:    hardware information unavailable (access denied)");
+            CliOutput.Out.WriteLine("  This PC:    hardware information unavailable (access denied)");
         }
         try
         {
             foreach (var d in s.ScanSources().Displays())
             {
                 var hz = d.RefreshHz.ToString("0.00", CultureInfo.InvariantCulture);
-                Console.WriteLine($"  Display:    {d.Name}, {d.Width}x{d.Height} at {hz} Hz over {d.Connection} (top rate {d.MaxRefreshHz} Hz)");
+                CliOutput.Out.WriteLine($"  Display:    {d.Name}, {d.Width}x{d.Height} at {hz} Hz over {d.Connection} (top rate {d.MaxRefreshHz} Hz)");
             }
         }
         catch (Win32Exception e)
         {
-            Console.WriteLine($"  Display:    can't read ({e.Message})");
+            CliOutput.Out.WriteLine($"  Display:    can't read ({e.Message})");
         }
-        Console.WriteLine($"  Catalog:    {s.Catalog.Tweaks.Count} tweaks");
+        CliOutput.Out.WriteLine($"  Catalog:    {s.Catalog.Tweaks.Count} tweaks");
         if (!s.IsElevated)
         {
-            Console.WriteLine("  Run as admin to see your saved selection and undo history.");
+            CliOutput.Out.WriteLine("  Run as admin to see your saved selection and undo history.");
             return 0;
         }
 
-        Console.WriteLine($"  Data:       {s.Database.FilePath} (schema {ZeroframeDatabase.SchemaVersion})");
+        CliOutput.Out.WriteLine($"  Data:       {s.Database.FilePath} (schema {ZeroframeDatabase.SchemaVersion})");
         var (selection, source) = s.LoadSelection();
         PrintSelection(selection, source);
         var batches = new SqliteJournalStore(s.Database).List();
         var active = batches.Sum(b => b.Active);
-        Console.WriteLine(batches.Count == 0
+        CliOutput.Out.WriteLine(batches.Count == 0
             ? "  History:    no changes yet"
             : $"  History:    {batches.Count} batches, {active} changes in effect, latest {batches[0].Id}");
         return 0;
@@ -79,15 +79,15 @@ internal static partial class Commands
 
         foreach (var group in tweaks.GroupBy(x => x.Category))
         {
-            Console.WriteLine(group.Key);
+            CliOutput.Out.WriteLine(group.Key);
             foreach (var x in group)
             {
                 var mark = chosen.Contains(x.Id) ? "*" : " ";
-                Console.WriteLine($"  {mark} {x.Id,-42} {Lower(x.Tier),-9}{Lower(x.Evidence),-13}{x.Title}");
+                CliOutput.Out.WriteLine($"  {mark} {x.Id,-42} {Lower(x.Tier),-9}{Lower(x.Evidence),-13}{x.Title}");
             }
         }
-        Console.WriteLine();
-        Console.WriteLine($"* = in your selection ({source}). Details: zeroframe show <id>");
+        CliOutput.Out.WriteLine();
+        CliOutput.Out.WriteLine($"* = in your selection ({source}). Details: zeroframe show <id>");
         return 0;
     }
 
@@ -97,32 +97,32 @@ internal static partial class Commands
         line.ExpectPositional(1, "show <id>");
         var s = SessionOrDefault(session);
         var tweak = Find(s.Catalog, line.Positional[0]);
-        var report = s.Engine(journaled: false).Evaluate(tweak);
+        var report = s.ReadEngine().Evaluate(tweak);
 
-        Console.WriteLine($"{tweak.Id}: {tweak.Title}");
-        Console.WriteLine($"  {tweak.Description}");
-        Console.WriteLine($"  Tier {Lower(tweak.Tier)}, evidence {Lower(tweak.Evidence)}, Vanguard {Lower(tweak.Vanguard)}, scope {Lower(tweak.Scope)}"
+        CliOutput.Out.WriteLine($"{tweak.Id}: {tweak.Title}");
+        CliOutput.Out.WriteLine($"  {tweak.Description}");
+        CliOutput.Out.WriteLine($"  Tier {Lower(tweak.Tier)}, evidence {Lower(tweak.Evidence)}, Vanguard {Lower(tweak.Vanguard)}, scope {Lower(tweak.Scope)}"
             + (tweak.RequiresReboot ? ", needs a restart" : ""));
         if (tweak.Profiles.Length > 0)
-            Console.WriteLine($"  Profiles: {string.Join(", ", tweak.Profiles)}");
+            CliOutput.Out.WriteLine($"  Profiles: {string.Join(", ", tweak.Profiles)}");
         if (tweak.AppliesWhen.Length > 0)
-            Console.WriteLine($"  Applies when: {string.Join(", ", tweak.AppliesWhen)}");
+            CliOutput.Out.WriteLine($"  Applies when: {string.Join(", ", tweak.AppliesWhen)}");
         if (tweak.DependsOn.Length > 0)
-            Console.WriteLine($"  Depends on: {string.Join(", ", tweak.DependsOn)}");
+            CliOutput.Out.WriteLine($"  Depends on: {string.Join(", ", tweak.DependsOn)}");
         if (tweak.AskInSetup)
-            Console.WriteLine($"  Setup asks first. You lose: {tweak.Loses}");
-        Console.WriteLine($"  Evidence: {tweak.EvidenceNote}");
-        Console.WriteLine($"  Undo: {tweak.UndoNote}");
-        Console.WriteLine();
-        Console.WriteLine($"State: {StateText(report.State)}" + (report.Reason is null ? "" : $" ({report.Reason})"));
+            CliOutput.Out.WriteLine($"  Setup asks first. You lose: {tweak.Loses}");
+        CliOutput.Out.WriteLine($"  Evidence: {tweak.EvidenceNote}");
+        CliOutput.Out.WriteLine($"  Undo: {tweak.UndoNote}");
+        CliOutput.Out.WriteLine();
+        CliOutput.Out.WriteLine($"State: {StateText(report.State)}" + (report.Reason is null ? "" : $" ({report.Reason})"));
         foreach (var op in report.Ops)
         {
             var e = op.Evaluation;
-            Console.WriteLine($"  [{Lower(e.Status)}] {op.Description}");
+            CliOutput.Out.WriteLine($"  [{Lower(e.Status)}] {op.Description}");
             if (e.Status is OpStatus.Pending or OpStatus.Satisfied)
-                Console.WriteLine($"      now {e.Current}, target {e.Target}");
+                CliOutput.Out.WriteLine($"      now {e.Current}, target {e.Target}");
             if (e.Note is not null)
-                Console.WriteLine($"      {e.Note}");
+                CliOutput.Out.WriteLine($"      {e.Note}");
         }
         IReadOnlyList<LeftInEffect> leftovers = [];
         if (s.IsElevated)
@@ -133,23 +133,23 @@ internal static partial class Commands
         if (leftovers.FirstOrDefault(l => l.TweakId == tweak.Id) is { } left)
         {
             if (!left.Selected)
-                Console.WriteLine($"Zeroframe's changes are still in effect, but {(left.NoLongerApplies ? "this tweak no longer applies to this PC" : "your selection no longer includes this tweak")}. To undo them: zeroframe revert --all --tweak {tweak.Id}");
+                CliOutput.Out.WriteLine($"Zeroframe's changes are still in effect, but {(left.NoLongerApplies ? "this tweak no longer applies to this PC" : "your selection no longer includes this tweak")}. To undo them: zeroframe revert --all --tweak {tweak.Id}");
             else
             {
                 var one = left.Changes.Count == 1;
-                Console.WriteLine($"Still in effect from an earlier version of this tweak, which no longer makes {(one ? "this change" : "these changes")}:");
+                CliOutput.Out.WriteLine($"Still in effect from an earlier version of this tweak, which no longer makes {(one ? "this change" : "these changes")}:");
                 foreach (var e in left.Changes)
-                    Console.WriteLine($"  {e.Description}");
-                Console.WriteLine($"  To undo {(one ? "it" : "them")}: zeroframe revert --all --tweak {tweak.Id}, then zeroframe setup to make the current changes again.");
+                    CliOutput.Out.WriteLine($"  {e.Description}");
+                CliOutput.Out.WriteLine($"  To undo {(one ? "it" : "them")}: zeroframe revert --all --tweak {tweak.Id}, then zeroframe setup to make the current changes again.");
             }
             PrintFailedUndo(left, "  ");
         }
         if (tweak.Sources.Length > 0)
         {
-            Console.WriteLine();
-            Console.WriteLine("Sources:");
+            CliOutput.Out.WriteLine();
+            CliOutput.Out.WriteLine("Sources:");
             foreach (var src in tweak.Sources)
-                Console.WriteLine($"  {src.Label}: {src.Url}");
+                CliOutput.Out.WriteLine($"  {src.Label}: {src.Url}");
         }
         return 0;
     }
@@ -168,13 +168,14 @@ internal static partial class Commands
         {
             inEffect = new SqliteJournalStore(s.Database).InEffect(out var unreadable);
             foreach (var id in unreadable)
-                Console.Error.WriteLine($"Can't read batch {id} of the undo journal: another Zeroframe version may have written it. Its changes aren't listed.");
+                CliOutput.Error.WriteLine($"Can't read batch {id} of the undo journal: another Zeroframe version may have written it. Its changes aren't listed.");
         }
         else
         {
-            Console.Error.WriteLine("Only the catalog's changes: run as admin to add the ones your undo history holds.");
+            CliOutput.Error.WriteLine("Only the catalog's changes: run as admin to add the ones your undo history holds.");
         }
-        Console.WriteLine(JsonSerializer.Serialize(OperationRows(s.Catalog, inEffect), ZeroframeJson.Options));
+        foreach (var jsonLine in JsonSerializer.Serialize(OperationRows(s.Catalog, inEffect), ZeroframeJson.Options).Split('\n'))
+            CliOutput.Out.WriteLine(jsonLine.TrimEnd('\r'));
         return 0;
     }
 
@@ -195,27 +196,27 @@ internal static partial class Commands
     {
         line.Allow();
         var s = SessionOrDefault(session);
-        Console.WriteLine("Reading drivers...");
+        CliOutput.Out.WriteLine("Reading drivers...");
         var report = DriverAudit.Run(s.ScanSources());
         var loaded = report.Drivers.Where(d => d.Origin != DriverOrigin.Leftover && d.Driver.Running).ToList();
         var idle = report.Drivers.Where(d => d.Origin != DriverOrigin.Leftover && !d.Driver.Running).ToList();
         var leftovers = report.Drivers.Where(d => d.Origin == DriverOrigin.Leftover).ToList();
 
-        Console.WriteLine();
-        Console.WriteLine($"Drivers that didn't come with Windows: {loaded.Count} loaded, {idle.Count} installed but not loaded, {leftovers.Count} left behind.");
+        CliOutput.Out.WriteLine();
+        CliOutput.Out.WriteLine($"Drivers that didn't come with Windows: {loaded.Count} loaded, {idle.Count} installed but not loaded, {leftovers.Count} left behind.");
         PrintDrivers("Loaded", loaded);
         PrintDrivers("Installed, not loaded (no matching device, or started on demand)", idle);
         PrintDrivers("Left behind", leftovers);
 
-        Console.WriteLine();
-        Console.WriteLine("Filters on mouse, keyboard and USB devices");
+        CliOutput.Out.WriteLine();
+        CliOutput.Out.WriteLine("Filters on mouse, keyboard and USB devices");
         if (report.InputFilters.Count == 0)
-            Console.WriteLine("  none from outside Windows");
+            CliOutput.Out.WriteLine("  none from outside Windows");
         foreach (var f in report.InputFilters)
         {
             var state = f.Driver is null ? "its driver is missing, so the device can't start" : f.Driver.Driver.Running ? "loaded" : "not loaded";
             var company = f.Driver?.Driver.Company is { } c ? $" ({c})" : "";
-            Console.WriteLine($"  {f.Filter.Service}{company}: {(f.Filter.Upper ? "upper" : "lower")} filter on {f.Filter.Device}, {state}");
+            CliOutput.Out.WriteLine($"  {f.Filter.Service}{company}: {(f.Filter.Upper ? "upper" : "lower")} filter on {f.Filter.Device}, {state}");
         }
 
         PrintNetwork(s);
@@ -225,7 +226,7 @@ internal static partial class Commands
 
     private static void PrintNetwork(Session session)
     {
-        Console.WriteLine();
+        CliOutput.Out.WriteLine();
         NetworkReport network;
         try
         {
@@ -233,31 +234,31 @@ internal static partial class Commands
         }
         catch (Exception e) when (e is UnauthorizedAccessException or InvalidOperationException or TimeoutException)
         {
-            Console.WriteLine("Network filters and protocols");
-            Console.WriteLine($"  can't read them: {e.Message}");
+            CliOutput.Out.WriteLine("Network filters and protocols");
+            CliOutput.Out.WriteLine($"  can't read them: {e.Message}");
             return;
         }
         if (network.Adapter is not { } adapter)
         {
-            Console.WriteLine("Network filters and protocols");
-            Console.WriteLine("  no adapter carries internet traffic");
+            CliOutput.Out.WriteLine("Network filters and protocols");
+            CliOutput.Out.WriteLine("  no adapter carries internet traffic");
             return;
         }
-        Console.WriteLine($"Network filters and protocols on {adapter.Name} ({adapter.Description}), which carries internet traffic");
+        CliOutput.Out.WriteLine($"Network filters and protocols on {adapter.Name} ({adapter.Description}), which carries internet traffic");
         if (network.Bindings.Count == 0)
-            Console.WriteLine("  none from outside Windows");
+            CliOutput.Out.WriteLine("  none from outside Windows");
         foreach (var b in network.Bindings)
         {
             var kind = b.Binding.Kind == "Transport" ? "protocol" : b.Binding.Kind.ToLowerInvariant();
             var origin = b.Component is { Inf: { } inf } ? $", {inf}" : ", not among the installed components";
-            Console.WriteLine($"  {b.Binding.DisplayName} ({b.Binding.ComponentId}, {kind}{origin}){(b.Binding.Enabled ? "" : ", turned off")}");
+            CliOutput.Out.WriteLine($"  {b.Binding.DisplayName} ({b.Binding.ComponentId}, {kind}{origin}){(b.Binding.Enabled ? "" : ", turned off")}");
         }
     }
 
     private static void PrintInterrupts(Session session)
     {
-        Console.WriteLine();
-        Console.WriteLine("Interrupts of PCI devices");
+        CliOutput.Out.WriteLine();
+        CliOutput.Out.WriteLine("Interrupts of PCI devices");
         IReadOnlyList<AuditedInterrupt> devices;
         try
         {
@@ -265,30 +266,30 @@ internal static partial class Commands
         }
         catch (Exception e) when (e is UnauthorizedAccessException or InvalidOperationException)
         {
-            Console.WriteLine($"  can't read them: {e.Message}");
+            CliOutput.Out.WriteLine($"  can't read them: {e.Message}");
             return;
         }
         var lineBased = devices.Count(a => a.Device.Lines.Length > 0);
-        Console.WriteLine($"  {devices.Count(a => a.Device.Messages > 0)} use message-signaled interrupts (MSI), {lineBased} a line-based one.");
+        CliOutput.Out.WriteLine($"  {devices.Count(a => a.Device.Messages > 0)} use message-signaled interrupts (MSI), {lineBased} a line-based one.");
         foreach (var a in devices.Where(a => a.Device.Lines.Length > 0 || a.Device.Problem is not null || a.Status == MsiStatus.Switchable))
         {
             var now = a.Device.Lines.Length > 0 ? "line " + string.Join(",", a.Device.Lines) : a.Device.Messages > 0 ? "MSI" : "no interrupt";
             var shared = a.SharesLineWith.Count > 0 ? $", shared with {string.Join(", ", a.SharesLineWith)}" : "";
-            Console.WriteLine($"  {a.Device.Name} ({now}{shared})");
-            Console.WriteLine($"      {InterruptAudit.Verdict(a)}");
+            CliOutput.Out.WriteLine($"  {a.Device.Name} ({now}{shared})");
+            CliOutput.Out.WriteLine($"      {InterruptAudit.Verdict(a)}");
         }
         if (!devices.Any(a => a.Status == MsiStatus.Switchable))
-            Console.WriteLine("  Nothing for Zeroframe to switch.");
+            CliOutput.Out.WriteLine("  Nothing for Zeroframe to switch.");
         // The saved selection needs admin; it may leave the tweak out because a device stopped working with MSI.
         else if (!session.IsElevated)
-            Console.WriteLine("  devices.msi-mode switches them. Run zeroframe drivers as admin to see whether your selection leaves it out.");
+            CliOutput.Out.WriteLine("  devices.msi-mode switches them. Run zeroframe drivers as admin to see whether your selection leaves it out.");
         // Left out, say after a device stopped working with MSI: including it again would switch that device again.
         else if (session.LoadSelection().Selection.Exclude.Contains("devices.msi-mode", StringComparer.Ordinal))
-            Console.WriteLine("  devices.msi-mode is left out of your selection, so setup leaves them as they are.");
+            CliOutput.Out.WriteLine("  devices.msi-mode is left out of your selection, so setup leaves them as they are.");
         else
         {
-            Console.WriteLine("  To switch them: zeroframe setup --include devices.msi-mode, then restart. Not if one stopped working with MSI before.");
-            Console.WriteLine("  Then run zeroframe drivers again: a device whose driver can't handle MSI shows up here as not working.");
+            CliOutput.Out.WriteLine("  To switch them: zeroframe setup --include devices.msi-mode, then restart. Not if one stopped working with MSI before.");
+            CliOutput.Out.WriteLine("  Then run zeroframe drivers again: a device whose driver can't handle MSI shows up here as not working.");
         }
     }
 
@@ -296,8 +297,8 @@ internal static partial class Commands
     {
         if (drivers.Count == 0)
             return;
-        Console.WriteLine();
-        Console.WriteLine(title);
+        CliOutput.Out.WriteLine();
+        CliOutput.Out.WriteLine(title);
         foreach (var a in drivers)
         {
             var d = a.Driver;
@@ -307,17 +308,17 @@ internal static partial class Commands
                 DriverOrigin.App => "installed by a program",
                 _ => a.Why,
             };
-            Console.WriteLine($"  {d.Name,-22} {d.Company ?? "no company name",-31} {d.Version ?? "",-16} {origin}");
+            CliOutput.Out.WriteLine($"  {d.Name,-22} {d.Company ?? "no company name",-31} {d.Version ?? "",-16} {origin}");
             if (a.Known is { } known)
             {
-                Console.WriteLine($"      ! {known.Issue}");
-                Console.WriteLine($"      To fix: {known.FixFor(d)}");
+                CliOutput.Out.WriteLine($"      ! {known.Issue}");
+                CliOutput.Out.WriteLine($"      To fix: {known.FixFor(d)}");
                 foreach (var s in known.Sources)
-                    Console.WriteLine($"      Source: {s.Url}");
+                    CliOutput.Out.WriteLine($"      Source: {s.Url}");
             }
             else if (a.Origin == DriverOrigin.Leftover)
             {
-                Console.WriteLine(d.Owners.Any(o => o.Installed)
+                CliOutput.Out.WriteLine(d.Owners.Any(o => o.Installed)
                     ? $"      Reinstall or uninstall the software it belongs to ({string.Join(", ", d.Owners.Select(o => o.Inf))})."
                     : $"      To remove: in an admin terminal run sc.exe delete {d.Name}, then restart" + (d.FileExists ? $" and delete {d.File}." : "."));
             }
@@ -336,13 +337,13 @@ internal static partial class Commands
         // As export-profile does, it refuses an existing file before it reads anything.
         var nip = line.Value("nip") is { } file ? NewFile(file, line) : null;
         var s = SessionOrDefault(session);
-        Console.WriteLine("Reading the NVIDIA driver settings (nothing changes)...");
+        CliOutput.Out.WriteLine("Reading the NVIDIA driver settings (nothing changes)...");
         var nvidia = s.Nvidia;
         if (!nvidia.IsAvailable())
         {
-            Console.WriteLine("No NVIDIA driver answered on this PC.");
+            CliOutput.Out.WriteLine("No NVIDIA driver answered on this PC.");
             if (nip is not null)
-                Console.WriteLine(NothingToSave(nip));
+                CliOutput.Out.WriteLine(NothingToSave(nip));
             return 0;
         }
 
@@ -360,10 +361,10 @@ internal static partial class Commands
             servicesUnread = e.Message;
         }
         var report = NvidiaAudit.Report(snapshot, s.Platform.Facts, services, s.Catalog.Tweaks,
-            EngineEvaluation(s.Engine(journaled: false), s.Catalog.Tweaks));
+            EngineEvaluation(s.ReadEngine(readJournal: false), s.Catalog.Tweaks));
         // Names and text values from the driver and from Windows stay on their line and send the terminal no command.
         foreach (var text in NvidiaLines(report, servicesUnread))
-            Console.WriteLine(NvidiaAudit.Printable(text));
+            CliOutput.Out.WriteLine(NvidiaAudit.Printable(text));
         if (nip is not null)
             SaveNip(NvidiaNip.From(snapshot.Customized), nip, overwrite: line.Has("yes"));
         return 0;
@@ -549,32 +550,32 @@ internal static partial class Commands
     /// <param name="overwrite">--yes: the file replaces an existing one. Without it, the save refuses a file that came after the check.</param>
     private static void SaveNip(NvidiaNip nip, string path, bool overwrite)
     {
-        Console.WriteLine();
-        Console.WriteLine("NVIDIA Profile Inspector file");
+        CliOutput.Out.WriteLine();
+        CliOutput.Out.WriteLine("NVIDIA Profile Inspector file");
         if (nip.LeftOut.Count > 0)
         {
-            Console.WriteLine("  The file does not hold these profiles, because it cannot hold all of their data:");
+            CliOutput.Out.WriteLine("  The file does not hold these profiles, because it cannot hold all of their data:");
             foreach (var left in nip.LeftOut)
-                Console.WriteLine($"    {NvidiaAudit.Printable(left.Profile)}: {NvidiaAudit.Printable(left.Reason)}");
+                CliOutput.Out.WriteLine($"    {NvidiaAudit.Printable(left.Profile)}: {NvidiaAudit.Printable(left.Reason)}");
         }
         if (nip.Saved.Count == 0)
         {
             if (nip.LeftOut.Count == 0)
-                Console.WriteLine("  No profile has a user value, and a user added no profile or program.");
-            Console.WriteLine("  " + NothingToSave(path));
+                CliOutput.Out.WriteLine("  No profile has a user value, and a user added no profile or program.");
+            CliOutput.Out.WriteLine("  " + NothingToSave(path));
             return;
         }
 
         SaveFile(path, nip.Content(), overwrite);
-        Console.WriteLine($"  Saved {path} with {(nip.Saved.Count == 1 ? "1 profile" : $"{nip.Saved.Count} profiles")}:");
+        CliOutput.Out.WriteLine($"  Saved {path} with {(nip.Saved.Count == 1 ? "1 profile" : $"{nip.Saved.Count} profiles")}:");
         foreach (var profile in nip.Saved)
-            Console.WriteLine($"    {NvidiaAudit.Printable(profile.Name)}");
+            CliOutput.Out.WriteLine($"    {NvidiaAudit.Printable(profile.Name)}");
         if (nip.DropsFriendlyNames)
-            Console.WriteLine("  The file does not keep the friendly names of programs. A friendly name is only a label: it does not change the program that the driver finds.");
-        Console.WriteLine("  The result of an import depends on NVIDIA Profile Inspector and on the driver that gets the file. Examples:");
-        Console.WriteLine("    A program that the profile lists already keeps its own find file.");
-        Console.WriteLine("    A value that is the same as the NVIDIA value comes back as the NVIDIA value.");
-        Console.WriteLine("    The driver skips a setting that it does not know.");
+            CliOutput.Out.WriteLine("  The file does not keep the friendly names of programs. A friendly name is only a label: it does not change the program that the driver finds.");
+        CliOutput.Out.WriteLine("  The result of an import depends on NVIDIA Profile Inspector and on the driver that gets the file. Examples:");
+        CliOutput.Out.WriteLine("    A program that the profile lists already keeps its own find file.");
+        CliOutput.Out.WriteLine("    A value that is the same as the NVIDIA value comes back as the NVIDIA value.");
+        CliOutput.Out.WriteLine("    The driver skips a setting that it does not know.");
     }
 
     private static string NothingToSave(string path) => $"There is nothing to save, so Zeroframe did not write {path}.";
@@ -606,7 +607,7 @@ internal static partial class Commands
                     throw new UsageException(e.Message);
                 }
                 foreach (var text in lines)
-                    Console.WriteLine(text);
+                    CliOutput.Out.WriteLine(text);
                 return 0;
             case ["capture"]:
             {
@@ -616,11 +617,11 @@ internal static partial class Commands
                 if (capture.Files.Count == 0)
                     throw new UsageException(report.NoSettings(s.OtherAccount, $"{command} capture"));
                 if (s.OtherAccount is { } capturedAs)
-                    Console.WriteLine(capturedAs.GameSettingsHeading(game.Name));
+                    CliOutput.Out.WriteLine(capturedAs.GameSettingsHeading(game.Name));
                 Directory.CreateDirectory(Path.GetDirectoryName(capturePath)!);
                 File.WriteAllText(capturePath, JsonSerializer.Serialize(capture, ZeroframeJson.Options));
-                Console.WriteLine($"Saved {capture.Files.Count} settings files.");
-                Console.WriteLine(report.AfterCapture($"{command} diff"));
+                CliOutput.Out.WriteLine($"Saved {capture.Files.Count} settings files.");
+                CliOutput.Out.WriteLine(report.AfterCapture($"{command} diff"));
                 return 0;
             }
             case ["diff"]:
@@ -628,19 +629,19 @@ internal static partial class Commands
                 var s = SessionOrDefault(session);
                 var capturePath = s.CaptureFile(game);
                 if (s.OtherAccount is { } diffedAs)
-                    Console.WriteLine(diffedAs.GameSettingsHeading(game.Name));
+                    CliOutput.Out.WriteLine(diffedAs.GameSettingsHeading(game.Name));
                 if (!File.Exists(capturePath))
                     throw new UsageException($"Run \"{command} capture\" first.");
                 var before = JsonSerializer.Deserialize<GameCapture>(File.ReadAllText(capturePath), ZeroframeJson.Options)
                     ?? throw new UsageException($"{capturePath} is empty. Run \"{command} capture\" again.");
                 var changes = GameCapture.Diff(before, report.Capture(root));
                 var since = before.Taken.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
-                Console.WriteLine(changes.Count == 0 ? $"No changes since {since}." : $"{changes.Count} changes since {since}:");
+                CliOutput.Out.WriteLine(changes.Count == 0 ? $"No changes since {since}." : $"{changes.Count} changes since {since}:");
                 foreach (var group in changes.GroupBy(c => c.File))
                 {
-                    Console.WriteLine(group.Key);
+                    CliOutput.Out.WriteLine(group.Key);
                     foreach (var c in group)
-                        Console.WriteLine($"  {c.Entry}: {c.Before ?? "(none)"} -> {c.After ?? "(removed)"}");
+                        CliOutput.Out.WriteLine($"  {c.Entry}: {c.Before ?? "(none)"} -> {c.After ?? "(removed)"}");
                 }
                 return 0;
             }
@@ -661,7 +662,7 @@ internal static partial class Commands
         var saved = s.IsElevated ? s.Settings.Get<string[]>(SettingsStore.ChecklistKey) : null;
         var done = new HashSet<string>(saved ?? [], StringComparer.Ordinal);
 
-        Console.WriteLine("Reading the PC (nothing changes)...");
+        CliOutput.Out.WriteLine("Reading the PC (nothing changes)...");
         // As another account, Setup leaves the user's own settings out, and the game settings here aren't the player's.
         var report = new ChecklistBuilder(s.Platform, s.ChecklistSources(), ChecklistCatalog.LoadEmbedded(),
             s.GameSettingsFolders) { OtherAccount = s.OtherAccount }.Build(done);
@@ -680,16 +681,16 @@ internal static partial class Commands
         }
 
         foreach (var text in ChecklistLines(report, Environment.MachineName, s.IsElevated))
-            Console.WriteLine(text);
+            CliOutput.Out.WriteLine(text);
         if (html is not null)
         {
             var path = Path.GetFullPath(html);
             SaveFile(path, Encoding.UTF8.GetBytes(ChecklistHtml.Render(report, Environment.MachineName)), overwrite: true);
-            Console.WriteLine($"Saved {path}.");
+            CliOutput.Out.WriteLine($"Saved {path}.");
         }
         else
         {
-            Console.WriteLine("Steps, menu paths and sources for every item: zeroframe checklist --html checklist.html");
+            CliOutput.Out.WriteLine("Steps, menu paths and sources for every item: zeroframe checklist --html checklist.html");
         }
         return 0;
     }

@@ -270,25 +270,6 @@ internal sealed partial class HostMethods
         return Resolve(new Selection { Profiles = [], Include = [.. ids.Distinct(StringComparer.Ordinal)] });
     }
 
-    /// <summary>
-    /// Reading tweaks writes no journal. It reads the database's when that opens, so a report can say what no change in it made
-    /// (<see cref="TweakEngine.MadeElsewhere"/>); when it won't, the tweaks still read, without that.
-    /// </summary>
-    private sealed class ReadOnlyJournal(IJournalStore? store = null) : IJournalStore
-    {
-        public static readonly ReadOnlyJournal Instance = new();
-
-        public void CreateBatch(JournalBatch batch) => throw new InvalidOperationException("This engine only reads state.");
-
-        public void SaveEntry(string batchId, JournalEntry entry) => throw new InvalidOperationException("This engine only reads state.");
-
-        public JournalBatch? Load(string id) => store?.Load(id);
-
-        public IReadOnlyList<BatchSummary> List() => store?.List() ?? [];
-
-        public bool CanRead => store is not null;
-    }
-
     /// <summary>The journal to read tweaks with: the database's, or none when it won't open.</summary>
     private ReadOnlyJournal ReadJournal()
     {
@@ -298,7 +279,7 @@ internal sealed partial class HostMethods
         }
         catch (Exception e) when (e is RpcException or SqliteException)
         {
-            return ReadOnlyJournal.Instance;
+            return ReadOnlyJournal.Empty;
         }
     }
 }

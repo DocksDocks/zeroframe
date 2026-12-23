@@ -434,6 +434,30 @@ public static class SelectionEditor
         }
         return found;
     }
+
+    /// <summary>
+    /// Applies <paramref name="include"/> and <paramref name="exclude"/> to <paramref name="saved"/>: excluding a tweak also
+    /// leaves out the selected tweaks that need it, each with those of them it needs (<see cref="Selection.BackWith"/>), and
+    /// including a tweak brings back those that leaving it out had left out (<see cref="Back"/>). Callers validate
+    /// <see cref="SelectionResolver.Resolve"/> before saving.
+    /// </summary>
+    public static (Selection Updated, OrderedDictionary<string, string[]> LeftOut, IReadOnlyList<string> Back) Choose(
+        Selection saved, TweakCatalog catalog, IReadOnlyCollection<string> include, IReadOnlyCollection<string> exclude)
+    {
+        var leftOut = new OrderedDictionary<string, string[]>(StringComparer.Ordinal);
+        if (exclude.Count > 0)
+        {
+            var resolved = SelectionResolver.Resolve(catalog, saved);
+            foreach (var need in exclude)
+            {
+                foreach (var dependent in Dependents(resolved, need).Except(exclude))
+                    leftOut[dependent] = leftOut.TryGetValue(dependent, out var needs) ? [.. needs, need] : [need];
+            }
+        }
+        var back = Back(saved, include);
+        var updated = Modify(saved, catalog, [.. include, .. back], exclude, leftOut: leftOut);
+        return (updated, leftOut, back);
+    }
 }
 
 /// <summary>What a run added to the saved selection, so undoing the whole run takes it back.</summary>

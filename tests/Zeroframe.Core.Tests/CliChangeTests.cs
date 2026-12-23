@@ -4,6 +4,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Microsoft.Win32.SafeHandles;
 using Zeroframe.Cli;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Engine;
@@ -22,15 +23,63 @@ namespace Zeroframe.Core.Tests;
 /// </summary>
 internal sealed class NtfsOrRefsTheoryAttribute : TheoryAttribute
 {
+    private static readonly Lazy<bool> TempIsNtfsOrRefs = new(() => IsNtfsOrRefs(Path.GetTempPath()));
+
     public NtfsOrRefsTheoryAttribute()
     {
-        if (new DriveInfo(Path.GetTempPath()).DriveFormat is not ("NTFS" or "ReFS"))
+        if (!TempIsNtfsOrRefs.Value)
             Skip = "Needs hard links or access control lists: runs only where the temporary folder is on NTFS or ReFS.";
     }
+
+    internal static bool IsNtfsOrRefs(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(path);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        var openPath = fullPath;
+        if (openPath.Length >= 248 && !openPath.StartsWith(@"\\?\", StringComparison.Ordinal) && !openPath.StartsWith(@"\\.\", StringComparison.Ordinal))
+        {
+            openPath = openPath.StartsWith(@"\\", StringComparison.Ordinal)
+                ? @"\\?\UNC\" + openPath[2..]
+                : @"\\?\" + openPath;
+        }
+
+        const uint fileShareAll = 0x1 | 0x2 | 0x4;
+        const uint openExisting = 3;
+        const uint fileFlagBackupSemantics = 0x02000000;
+        using var handle = CreateFileW(openPath, 0, fileShareAll, 0, openExisting, fileFlagBackupSemantics, 0);
+        if (handle.IsInvalid)
+            return false;
+
+        var fsNameBuffer = new char[64];
+        if (!GetVolumeInformationByHandleW(handle, null, 0, out _, out _, out _, fsNameBuffer, (uint)fsNameBuffer.Length))
+            return false;
+        var fsEnd = Array.IndexOf(fsNameBuffer, '\0');
+        var fsName = fsEnd >= 0 ? new string(fsNameBuffer, 0, fsEnd) : new string(fsNameBuffer);
+        return fsName.Equals("NTFS", StringComparison.OrdinalIgnoreCase) || fsName.Equals("ReFS", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, nint lpSecurityAttributes,
+        uint dwCreationDisposition, uint dwFlagsAndAttributes, nint hTemplateFile);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetVolumeInformationByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetVolumeInformationByHandleW(SafeFileHandle hFile, [Out] char[]? lpVolumeNameBuffer, uint nVolumeNameSize,
+        out uint lpVolumeSerialNumber, out uint lpMaximumComponentLength, out uint lpFileSystemFlags, [Out] char[] lpFileSystemNameBuffer,
+        uint nFileSystemNameSize);
 }
 
 /// <summary>The CLI's commands that change the undo journal, on a freshly installed fake PC.</summary>
-[Collection(CliConsole.Collection)]
 public sealed class CliChangeTests : IDisposable
 {
     private static readonly TweakCatalog Catalog = TweakCatalog.LoadEmbedded();
@@ -68,37 +117,24 @@ public sealed class CliChangeTests : IDisposable
 
     private (int Code, string Out, string Error) Run(params string[] args) => RunOn(() => _platform.Context, args);
 
-    /// <summary>
-    /// Runs a command, with what it writes to the console. The console is the <see cref="CliConsole.Collection"/>'s, whose
-    /// tests run one at a time.
-    /// </summary>
+    /// <summary>Runs a command with isolated output and error writers.</summary>
     /// <param name="platform">Called when the command first needs the PC.</param>
     private (int Code, string Out, string Error) RunOn(Func<PlatformContext> platform, params string[] args) => RunOn(platform, null, args);
 
     private (int Code, string Out, string Error) RunOn(Func<PlatformContext> platform, Action<string>? observe, params string[] args)
     {
-        var (output, error) = (new ObservedOutput(observe), new StringWriter());
-        var (previousOut, previousError) = (Console.Out, Console.Error);
-        Console.SetOut(output);
-        Console.SetError(error);
-        try
-        {
-            // The checklist reads fakes too, and no game's settings: nothing reads this PC or its profile.
-            var code = Commands.Run(CommandLine.Parse(args),
-                new Session(platform, _elevated, () => _db.Database, () => _sources, new FakeBootInfo(), () => _otherAccount,
-                    changeLogFactory: unavailable => _changeLog.Writer(ChangeProcess.Cli, lockTimeout: TimeSpan.Zero, unavailable: unavailable))
-                {
-                    ChecklistSources = () => new FakeChecklistSources(),
-                    PciDevices = () => _platform.PciDevices,
-                    GameSettingsFolders = [],
-                });
-            return (code, output.ToString(), error.ToString());
-        }
-        finally
-        {
-            Console.SetOut(previousOut);
-            Console.SetError(previousError);
-        }
+        using var output = new ObservedOutput(observe);
+        using var error = new StringWriter();
+        // The checklist reads fakes too, and no game's settings: nothing reads this PC or its profile.
+        var code = Commands.Run(CommandLine.Parse(args),
+            new Session(platform, _elevated, () => _db.Database, () => _sources, new FakeBootInfo(), () => _otherAccount,
+                changeLogFactory: unavailable => _changeLog.Writer(ChangeProcess.Cli, lockTimeout: TimeSpan.Zero, unavailable: unavailable))
+            {
+                ChecklistSources = () => new FakeChecklistSources(),
+                PciDevices = () => _platform.PciDevices,
+                GameSettingsFolders = [],
+            }, output, error);
+        return (code, output.ToString(), error.ToString());
     }
 
     private static readonly string[] HelpAliases = ["--help", "-h", "/?"];
@@ -147,7 +183,7 @@ public sealed class CliChangeTests : IDisposable
     {
         foreach (var alias in HelpAliases)
         {
-            var (code, output, error) = CliConsole.Run(() => Commands.Run(CommandLine.Parse([alias]), session: null));
+            var (code, output, error) = CliConsole.Run((outWriter, errWriter) => Commands.Run(CommandLine.Parse([alias]), session: null, outWriter, errWriter));
             Assert.Equal((0, ""), (code, error));
             Assert.Contains("Usage: zeroframe <command> [options]", output, StringComparison.Ordinal);
         }
@@ -1915,11 +1951,450 @@ public sealed class CliChangeTests : IDisposable
             GameSettingsFolders = [],
         };
 
-        var (code, output, error) = CliConsole.Run(() => Commands.Run(CommandLine.Parse(["nvidia"]), session));
+        var (code, output, error) = CliConsole.Run((outWriter, errWriter) => Commands.Run(CommandLine.Parse(["nvidia"]), session, outWriter, errWriter));
 
         Assert.Equal(0, code);
         Assert.Equal("", error);
         Assert.Contains("No NVIDIA driver answered on this PC.", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Saved_journal_errors_stay_single_line_and_rune_escaped_across_show_plan_apply_and_revert()
+    {
+        const string payload = "\u001B[2J\nInjected\r\u202E\U000E0020\uD800 \uDC00";
+        const string expectedInMemory = @"\u001B[2J\u000AInjected\u000D\u202E\U000E0020\uD800 \uDC00";
+        // SQLite TEXT stores UTF-8, which replaces unpaired UTF-16 surrogates with U+FFFD on round-trip.
+        const string expectedFromSqlite = "\\u001B[2J\\u000AInjected\\u000D\\u202E\\U000E0020\uFFFD \uFFFD";
+
+        Assert.Equal(0, Apply("nvidia.valorant-max-power").Code);
+        var batchId = Assert.Single(Journal.List()).Id;
+        new SettingsStore(_db.Database).Set(SettingsStore.SelectionKey, new Selection { Profiles = [] });
+
+        _platform.Nvidia.SessionOpening = () => throw new InvalidOperationException($"Driver said {payload}");
+        var reverted = Run("revert", batchId, "--yes");
+        _platform.Nvidia.SessionOpening = null;
+
+        Assert.Equal(3, reverted.Code);
+        var show = Run("show", "nvidia.valorant-max-power");
+        var plan = Run("plan");
+        var apply = Run("apply", "--dry-run");
+        Assert.Equal((0, 0, 0), (show.Code, plan.Code, apply.Code));
+
+        var revertedLines = Lines(reverted.Out);
+        Assert.All(revertedLines, NvidiaAuditTests.AssertOneLine);
+        Assert.DoesNotContain(revertedLines, l => l.StartsWith("Injected", StringComparison.Ordinal));
+        Assert.Contains(revertedLines, l => l.Contains(expectedInMemory, StringComparison.Ordinal));
+
+        foreach (var output in new[] { show.Out, plan.Out, apply.Out })
+        {
+            var lines = Lines(output);
+            Assert.All(lines, NvidiaAuditTests.AssertOneLine);
+            Assert.DoesNotContain(lines, l => l.StartsWith("Injected", StringComparison.Ordinal));
+            Assert.Contains(lines, l => l.Contains(expectedFromSqlite, StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void PrintableWriter_handles_surrogates_control_characters_and_non_owning_disposal()
+    {
+        using var inner = new StringWriter();
+        using (var writer = new PrintableWriter(inner))
+        {
+            // Printable supplementary rune split across two Write(char) calls stays verbatim.
+            writer.Write('\uD83C');
+            writer.Write('\uDFAE');
+            // Supplementary Cf rune (U+E0020) split across two Write(char) calls becomes \U000E0020.
+            writer.Write('\uDB40');
+            writer.Write('\uDC20');
+            // Control characters CR, LF, and TAB are escaped when written via Write.
+            writer.Write("a\r\nb\tc");
+            // Unpaired high surrogate followed by normal char becomes \uXXXX then the char.
+            writer.Write('\uD800');
+            writer.Write('x');
+            // Unpaired low surrogate becomes \uXXXX.
+            writer.Write('\uDC00');
+            // Trailing lone high surrogate flushed by WriteLine().
+            writer.Write('\uD801');
+            writer.WriteLine();
+            // Trailing lone high surrogate flushed by Flush().
+            writer.Write('\uD802');
+            writer.Flush();
+            writer.WriteLine();
+            // Trailing lone high surrogate flushed by Dispose().
+            writer.Write('\uD803');
+        }
+
+        // Disposing PrintableWriter must not dispose its inner writer.
+        inner.Write("|after");
+
+        var lines = Lines(inner.ToString());
+        Assert.Equal("🎮\\U000E0020a\\u000D\\u000Ab\\u0009c\\uD800x\\uDC00\\uD801", lines[0]);
+        Assert.Equal("\\uD802", lines[1]);
+        Assert.Equal("\\uD803|after", lines[2]);
+    }
+
+    [NtfsOrRefsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Staged_file_created_by_SaveFile_has_protected_current_user_only_dacl(bool existingTarget)
+    {
+        var path = existingTarget ? _folder.Write("target.txt", "before") : _folder.Track("target.txt");
+        string? expectedExistingSddl = null;
+        if (existingTarget)
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var targetSecurity = new FileSecurity();
+            targetSecurity.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            targetSecurity.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.FullControl, AccessControlType.Allow));
+            new FileInfo(path).SetAccessControl(targetSecurity);
+            expectedExistingSddl = new FileInfo(path).GetAccessControl(AccessControlSections.Access)
+                .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+        }
+        var inspected = false;
+
+        Commands.SaveFile(path, "after"u8.ToArray(), overwrite: existingTarget, replace: (src, dst, bak) =>
+        {
+            AssertCurrentUserOnlyDacl(src);
+            inspected = true;
+            File.Replace(src, dst, bak);
+        });
+
+        if (existingTarget)
+        {
+            Assert.True(inspected);
+            Assert.Equal(expectedExistingSddl, new FileInfo(path).GetAccessControl(AccessControlSections.Access)
+                .GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+        }
+        else
+        {
+            var finalAcl = new FileInfo(path).GetAccessControl(AccessControlSections.Access);
+            Assert.False(finalAcl.AreAccessRulesProtected);
+            var rules = finalAcl.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>()
+                .ToList();
+            Assert.DoesNotContain(rules, r => !r.IsInherited);
+        }
+        Assert.Equal("after", File.ReadAllText(path));
+        Assert.Equal(new[] { path }, Directory.GetFiles(_folder.Root));
+    }
+
+    [Fact]
+    public void SaveFile_succeeds_when_post_commit_backup_delete_fails()
+    {
+        var path = _folder.Write("target.txt", "original");
+        FileStream? lockedBackup = null;
+        string? backupPath = null;
+        try
+        {
+            Commands.SaveFile(path, "after"u8.ToArray(), overwrite: true, replace: (src, dst, bak) =>
+            {
+                File.Replace(src, dst, bak);
+                backupPath = bak;
+                lockedBackup = new FileStream(bak, FileMode.Open, FileAccess.Read, FileShare.Read);
+            });
+
+            Assert.Equal("after", File.ReadAllText(path));
+            Assert.NotNull(backupPath);
+            Assert.True(File.Exists(backupPath));
+        }
+        finally
+        {
+            lockedBackup?.Dispose();
+            if (backupPath is not null && File.Exists(backupPath))
+                File.Delete(backupPath);
+        }
+    }
+
+    [Fact]
+    public void SaveFile_falls_back_to_move_when_target_disappears_before_replace()
+    {
+        var path = _folder.Write("target.txt", "original");
+
+        Commands.SaveFile(path, "after"u8.ToArray(), overwrite: true, replace: (src, dst, bak) =>
+        {
+            File.Delete(dst);
+            File.Replace(src, dst, bak);
+        });
+
+        Assert.Equal("after", File.ReadAllText(path));
+        Assert.Equal(new[] { path }, Directory.GetFiles(_folder.Root));
+    }
+
+    private static void AssertCurrentUserOnlyDacl(string filePath)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var acl = new FileInfo(filePath).GetAccessControl(AccessControlSections.Access);
+        Assert.True(acl.AreAccessRulesProtected);
+        var rules = acl.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>()
+            .ToList();
+        var rule = Assert.Single(rules);
+        Assert.Equal(identity.User, rule.IdentityReference);
+        Assert.Equal(AccessControlType.Allow, rule.AccessControlType);
+        Assert.Equal(FileSystemRights.FullControl, rule.FileSystemRights);
+        Assert.False(rule.IsInherited);
+    }
+
+    [Theory]
+    [InlineData(unchecked((int)0x80070498))] // ERROR_UNABLE_TO_MOVE_REPLACEMENT (1176)
+    [InlineData(unchecked((int)0x80070499))] // ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 (1177)
+    public void SaveFile_restores_original_file_when_replace_fails_with_1176_or_1177(int hresult)
+    {
+        var path = _folder.Write("target.txt", "original");
+
+        var error = Assert.Throws<IOException>(() => Commands.SaveFile(path, "replacement"u8.ToArray(), overwrite: true,
+            replace: (_, dst, bak) =>
+            {
+                File.Move(dst, bak);
+                throw new IOException("Simulated replace failure", hresult);
+            }));
+
+        Assert.Equal(hresult, error.HResult);
+        Assert.Equal("original", File.ReadAllText(path));
+        Assert.Equal(new[] { path }, Directory.GetFiles(_folder.Root));
+    }
+
+    [Fact]
+    public void SaveFile_cleans_up_backup_and_temp_on_generic_replace_failure_when_destination_exists()
+    {
+        var path = _folder.Write("target.txt", "original");
+
+        Assert.Throws<IOException>(() => Commands.SaveFile(path, "replacement"u8.ToArray(), overwrite: true,
+            replace: (_, _, bak) =>
+            {
+                File.WriteAllText(bak, "backup");
+                throw new IOException("Generic failure", unchecked((int)0x80070005));
+            }));
+
+        Assert.Equal("original", File.ReadAllText(path));
+        Assert.Equal(new[] { path }, Directory.GetFiles(_folder.Root));
+    }
+
+    [Fact]
+    public void NtfsOrRefsTheoryAttribute_resolves_volume_safely_without_throwing()
+    {
+        Assert.False(NtfsOrRefsTheoryAttribute.IsNtfsOrRefs(@"\\localhost\nonexistent-share\tmp"));
+        Assert.False(NtfsOrRefsTheoryAttribute.IsNtfsOrRefs(""));
+        Assert.Equal(NtfsOrRefsTheoryAttribute.IsNtfsOrRefs(Path.GetTempPath()), NtfsOrRefsTheoryAttribute.IsNtfsOrRefs(_folder.Root));
+    }
+
+    [Fact]
+    public void ExportProfile_and_NeedsAdmin_omit_copy_paste_command_when_path_or_arg_is_not_printable()
+    {
+        var nonPrintable = _folder.Track("profile\u200E.json");
+        var exported = Run("export-profile", nonPrintable);
+
+        Assert.Equal(0, exported.Code);
+        Assert.True(File.Exists(nonPrintable));
+        Assert.Contains("On another PC, pass this file to: zeroframe apply --profile <file>", exported.Out, StringComparison.Ordinal);
+        Assert.DoesNotContain("zeroframe apply --profile " + nonPrintable, exported.Out, StringComparison.Ordinal);
+        Assert.DoesNotContain(@"zeroframe apply --profile " + Path.GetDirectoryName(nonPrintable), exported.Out, StringComparison.Ordinal);
+
+        using var error = new StringWriter();
+        var code = Program.Run(["apply", "--profile", "p\u200E.json"], error, _ => throw new NeedsAdminException());
+
+        Assert.Equal(1, code);
+        Assert.Equal("This needs admin rights. Open Terminal as administrator and run the same command again." + Environment.NewLine, error.ToString());
+    }
+
+    [Fact]
+    public void Show_reports_MadeElsewhere_when_elevated_and_omits_it_when_unelevated()
+    {
+        var catalog = LegacyPowerTweaks.With(Catalog);
+        var fake = FakePlatform.FreshInstall(catalog);
+        // Add the Zeroframe power plan outside the journal.
+        fake.Power.AddScheme(LegacyPowerTweaks.Scheme);
+
+        string RunShow(bool elevated)
+        {
+            var session = new Session(() => fake.Context, elevated, () => _db.Database, () => _sources, new FakeBootInfo(), () => null,
+                catalog: catalog)
+            {
+                GameSettingsFolders = [],
+            };
+            var (code, output, error) = CliConsole.Run((outWriter, errWriter) =>
+                Commands.Run(CommandLine.Parse(["show", LegacyPowerTweaks.PlanId]), session, outWriter, errWriter));
+            Assert.Equal((0, ""), (code, error));
+            return output;
+        }
+
+        Assert.Contains(TweakEngine.MadeElsewhere, RunShow(elevated: true), StringComparison.Ordinal);
+        Assert.DoesNotContain(TweakEngine.MadeElsewhere, RunShow(elevated: false), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Revert_updates_saved_selection_matching_host()
+    {
+        var telemetry = Catalog.Find("telemetry.diagnostic-data")!;
+        var camera = Catalog.Find("apps.camera")!;
+        var settings = new SettingsStore(_db.Database);
+        var engine = new TweakEngine(_platform.Context, Journal);
+
+        // 1. Single-tweak batch revert leaves the tweak out of setup.
+        settings.Set(SettingsStore.SelectionKey, new Selection());
+        var singleBatch = engine.Apply([telemetry], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
+        var singleRevert = Run("revert", singleBatch, "--yes");
+        Assert.Equal(0, singleRevert.Code);
+        Assert.Contains(telemetry.Id, SavedSelection!.Exclude);
+        Assert.Contains($"  Left out of setup: {telemetry.Title}", singleRevert.Out, StringComparison.Ordinal);
+
+        // 2. Multi-tweak batch revert takes back batch.Selection without leaving other tweaks out.
+        settings.Set(SettingsStore.SelectionKey, new Selection { Include = [camera.Id] });
+        var multiBatch = engine.Apply([telemetry, camera], new ApplyOptions
+        {
+            CreateRestorePoint = false, Selection = new SelectionEdit([camera.Id], []),
+        }).BatchId!;
+        var multiRevert = Run("revert", multiBatch, "--yes");
+        Assert.Equal(0, multiRevert.Code);
+        Assert.DoesNotContain(camera.Id, SavedSelection!.Include);
+        Assert.DoesNotContain(telemetry.Id, SavedSelection!.Exclude);
+
+        // 3. revert --all takes back batch.Selection without leaving other tweaks out.
+        settings.Set(SettingsStore.SelectionKey, new Selection { Include = [camera.Id] });
+        engine.Apply([telemetry, camera], new ApplyOptions
+        {
+            CreateRestorePoint = false, Selection = new SelectionEdit([camera.Id], []),
+        });
+        var allRevert = Run("revert", "--all", "--yes");
+        Assert.Equal(0, allRevert.Code);
+        Assert.DoesNotContain(camera.Id, SavedSelection!.Include);
+        Assert.DoesNotContain(telemetry.Id, SavedSelection!.Exclude);
+
+        // 4. revert --all --tweak <id> leaves that tweak out and does not take back batch.Selection.
+        settings.Set(SettingsStore.SelectionKey, new Selection { Include = [camera.Id] });
+        engine.Apply([telemetry, camera], new ApplyOptions
+        {
+            CreateRestorePoint = false, Selection = new SelectionEdit([camera.Id], []),
+        });
+        var targetedAllRevert = Run("revert", "--all", "--tweak", telemetry.Id, "--yes");
+        Assert.Equal(0, targetedAllRevert.Code);
+        Assert.Contains(telemetry.Id, SavedSelection!.Exclude);
+        Assert.Contains(camera.Id, SavedSelection!.Include);
+    }
+
+    [Fact]
+    public void Revert_all_targeted_keeps_selection_when_newer_batch_leaves_tweak_for_another_account()
+    {
+        var tweak = Catalog.Find("ads.windows-suggestions")!;
+        var firstOp = tweak with { Operations = [tweak.Operations[0]] };
+        var secondOp = tweak with { Operations = [tweak.Operations[1]] };
+        var settings = new SettingsStore(_db.Database);
+        settings.Set(SettingsStore.SelectionKey, new Selection());
+        var engine = new TweakEngine(_platform.Context, Journal);
+
+        // Older batch belongs to this account; newer batch touches a non-overlapping op under another account's SID.
+        engine.Apply([firstOp], new ApplyOptions { CreateRestorePoint = false });
+        engine.Apply([secondOp], new ApplyOptions { CreateRestorePoint = false, UserSid = "S-1-5-21-1-2-3-1001" });
+
+        var result = Run("revert", "--all", "--tweak", tweak.Id, "--yes");
+
+        Assert.Equal(3, result.Code);
+        Assert.Contains("Restored 1 changes.", result.Out, StringComparison.Ordinal);
+        Assert.Contains("  Left: ", result.Out, StringComparison.Ordinal);
+        Assert.DoesNotContain("Left out of setup:", result.Out, StringComparison.Ordinal);
+        Assert.DoesNotContain(tweak.Id, SavedSelection!.Exclude);
+    }
+
+    [Fact]
+    public void Revert_all_targeted_across_two_batches_omits_stale_BackWith_hint()
+    {
+        var settings = new SettingsStore(_db.Database);
+        settings.Set(SettingsStore.SelectionKey, new Selection());
+        var engine = new TweakEngine(_platform.Context, Journal);
+
+        // Older batch has the dependent; newer batch has the prerequisite so newest-first order reverts MapsApp first.
+        engine.Apply([Catalog.Find(MapsService)!], new ApplyOptions { CreateRestorePoint = false });
+        engine.Apply([Catalog.Find(MapsApp)!], new ApplyOptions { CreateRestorePoint = false });
+
+        var result = Run("revert", "--all", "--tweak", $"{MapsApp},{MapsService}", "--yes");
+
+        Assert.Equal(0, result.Code);
+        Assert.Contains(MapsApp, SavedSelection!.Exclude);
+        Assert.Contains(MapsService, SavedSelection.Exclude);
+        Assert.Empty(SavedSelection.BackWith);
+        Assert.DoesNotContain("comes back with", result.Out, StringComparison.Ordinal);
+        Assert.Contains($"  Left out of setup: {Catalog.Find(MapsApp)!.Title} (re-add with zeroframe select --include {MapsApp})",
+            result.Out, StringComparison.Ordinal);
+        Assert.Contains($"  Left out of setup: {Catalog.Find(MapsService)!.Title} (re-add with zeroframe select --include {MapsService})",
+            result.Out, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Revert_batch_targeted_leaves_out_already_undone_prerequisite_and_active_dependent()
+    {
+        var settings = new SettingsStore(_db.Database);
+        settings.Set(SettingsStore.SelectionKey, new Selection());
+        var engine = new TweakEngine(_platform.Context, Journal);
+        var batchId = engine.Apply([Catalog.Find(MapsApp)!, Catalog.Find(MapsService)!], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
+        var batch = Journal.Load(batchId)!;
+        var handlers = HandlerSet.CreateDefault(_platform.Context);
+        foreach (var entry in batch.Entries.Where(e => e.TweakId == MapsApp).Reverse())
+        {
+            var handler = handlers.For(entry.Operation);
+            if (handler is IRecordingHandler recording)
+                recording.Restore(entry.Operation, entry.Snapshot, default);
+            else
+                handler.Restore(entry.Operation, entry.Snapshot);
+            entry.Status = EntryStatus.Reverted;
+            Journal.SaveEntry(batchId, entry);
+        }
+
+        var result = Run("revert", batchId, "--tweak", MapsApp, "--yes");
+
+        Assert.Equal(0, result.Code);
+        Assert.Contains(MapsApp, SavedSelection!.Exclude);
+        Assert.Contains(MapsService, SavedSelection.Exclude);
+        Assert.Equal([MapsApp], SavedSelection.BackWith[MapsService]);
+        Assert.Contains($"  Left out of setup: {Catalog.Find(MapsApp)!.Title}", result.Out, StringComparison.Ordinal);
+        Assert.Contains($"  Left out of setup: {Catalog.Find(MapsService)!.Title} (comes back with zeroframe select --include {MapsApp})",
+            result.Out, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Program_Run_forwards_errorOutput_to_CliOutput_Error()
+    {
+        var batch = new JournalBatch
+        {
+            Id = TweakEngine.NewBatchId(TimeProvider.System), CreatedAt = DateTimeOffset.UtcNow, Machine = Environment.MachineName,
+            User = Environment.UserName, Kind = BatchKind.Session, SessionId = "s1",
+        };
+        Journal.CreateBatch(batch);
+        var session = new Session(() => _platform.Context, elevated: true, () => _db.Database, () => _sources, new FakeBootInfo(), () => null)
+        {
+            GameSettingsFolders = [],
+        };
+        using var error = new StringWriter();
+
+        var code = Program.Run(["revert", batch.Id, "--yes"], error, session: session);
+
+        Assert.Equal(1, code);
+        Assert.Equal(TweakEngine.RevertRefusal(batch), error.ToString().Trim());
+    }
+
+    [Fact]
+    public void Elevated_nvidia_does_not_open_database()
+    {
+        foreach (var available in new[] { false, true })
+        {
+            var fake = FakePlatform.FreshInstall(Catalog);
+            fake.Nvidia.Available = available;
+            var session = new Session(
+                () => fake.Context,
+                elevated: true,
+                () => throw new InvalidOperationException("Elevated nvidia must not open SQLite."),
+                () => _sources,
+                new FakeBootInfo(),
+                () => null,
+                nvidia: fake.Nvidia)
+            {
+                GameSettingsFolders = [],
+            };
+
+            var (code, _, error) = CliConsole.Run((outWriter, errWriter) =>
+                Commands.Run(CommandLine.Parse(["nvidia"]), session, outWriter, errWriter));
+
+            Assert.Equal((0, ""), (code, error));
+        }
     }
 
     [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]

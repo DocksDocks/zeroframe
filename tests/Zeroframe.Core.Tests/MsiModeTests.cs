@@ -284,8 +284,8 @@ public sealed class MsiModeIntegrationTests
         if (physical)
             Assert.Contains(devices, d => d.Messages > 0 || d.Lines.Length > 0);
         // A virtual PCI display can expose its identity without interrupt resources or MSI settings.
-        var displays = Wmi.Query(@"root\cimv2", "SELECT PNPDeviceID FROM Win32_VideoController")
-            .Select(o => o["PNPDeviceID"] as string)
+        var displays = Wmi.Query(@"root\cimv2", "SELECT PNPDeviceID FROM Win32_VideoController",
+                static o => o["PNPDeviceID"] as string)
             .OfType<string>()
             .Where(id => id.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase));
         foreach (var id in displays)
@@ -296,8 +296,9 @@ public sealed class MsiModeIntegrationTests
         }
         Assert.All(InterruptAudit.Run(devices), a => Assert.True(a.Status is MsiStatus.On or MsiStatus.Switchable || a.Why is not null));
         // Device Manager's problem codes, as WMI reports them (0 = working).
-        var codes = Wmi.Query(@"root\cimv2", @"SELECT DeviceID, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE DeviceID LIKE 'PCI\\%'")
-            .ToDictionary(o => (string)o["DeviceID"], o => Convert.ToUInt32(o["ConfigManagerErrorCode"]), StringComparer.OrdinalIgnoreCase);
+        var codes = Wmi.Query(@"root\cimv2", @"SELECT DeviceID, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE DeviceID LIKE 'PCI\\%'",
+                static o => (Id: (string)o["DeviceID"], Code: Convert.ToUInt32(o["ConfigManagerErrorCode"])))
+            .ToDictionary(row => row.Id, row => row.Code, StringComparer.OrdinalIgnoreCase);
         Assert.All(devices, d => Assert.Equal(codes[d.InstanceId] is 0 ? (uint?)null : codes[d.InstanceId], d.Problem));
         // The single-device read (which also reaches unplugged devices) agrees with the listing, and dates the key.
         var withValue = devices.FirstOrDefault(d => d.MsiSupported is not null);
