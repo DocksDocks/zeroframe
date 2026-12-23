@@ -26,12 +26,17 @@
 .PARAMETER SkipUiBuild
     Skips installing UI packages and building the UI, reusing an existing ui\dist\index.html instead. Fails if
     ui\dist\index.html does not exist.
+
+.PARAMETER NoCompress
+    Disables compression of assemblies embedded inside the single-file executables
+    (by default publish.ps1 passes -p:EnableCompressionInSingleFile=true).
 #>
 [CmdletBinding()]
 param(
     [string]$Output,
     [switch]$VerifyBundledRuntime,
-    [switch]$SkipUiBuild
+    [switch]$SkipUiBuild,
+    [switch]$NoCompress
 )
 
 $ErrorActionPreference = 'Stop'
@@ -152,17 +157,56 @@ try {
     }
 
     # DebugType=embedded keeps the symbols inside the assemblies, so no .pdb files sit next to the exes; nor do the
-    # packages' XML API docs.
+    # packages' XML API docs. Single-file compression is enabled by default unless -NoCompress is passed.
     $publish = @('-c', 'Release', '-r', 'win-x64', '--self-contained', '-p:DebugType=embedded', '-p:PublishDocumentationFiles=false',
         '-o', $staging, '--nologo')
+    if (-not $NoCompress) {
+        $publish += '-p:EnableCompressionInSingleFile=true'
+    }
     Invoke-PublishStep 'Publishing Zeroframe.App.exe' { & $dotnetExe publish (Join-Path $root 'src\Zeroframe.App\Zeroframe.App.csproj') @publish }
     Invoke-PublishStep 'Publishing zeroframe.exe' { & $dotnetExe publish (Join-Path $root 'src\Zeroframe.Cli\Zeroframe.Cli.csproj') @publish }
-    Copy-PublishNotices $root $staging
 
-    foreach ($file in 'Zeroframe.App.exe', 'zeroframe.exe', 'WebView2Loader.dll', 'ui\index.html', 'ui\THIRD_PARTY_LICENSES.md') {
+    $sdkVersion = $null
+    $gitSha = $null
+    $prevErrorPref = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = $null
+        $sdkLines = @(& $dotnetExe --version 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+        if ($LASTEXITCODE -eq 0 -and $sdkLines.Count -gt 0) {
+            $sdkVersion = $sdkLines[$sdkLines.Count - 1]
+        }
+    }
+    catch {
+        $sdkVersion = $null
+    }
+    try {
+        $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = $null
+        $gitLines = @(& git -C $root rev-parse HEAD 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+        if ($LASTEXITCODE -eq 0 -and $gitLines.Count -gt 0) {
+            $gitSha = $gitLines[$gitLines.Count - 1]
+        }
+    }
+    catch {
+        $gitSha = $null
+    }
+    finally {
+        $ErrorActionPreference = $prevErrorPref
+    }
+
+    Copy-PublishNotices $root $staging
+    Copy-PublishDependencyNotices -Root $root -Staging $staging -SdkVersion $sdkVersion -GitSha $gitSha
+
+    foreach ($file in 'Zeroframe.App.exe', 'zeroframe.exe', 'WebView2Loader.dll', 'ui\index.html', 'ui\THIRD_PARTY_LICENSES.md',
+        'licenses\INVENTORY.txt', 'licenses\dotnet\DOTNET_WINDOWS_DISTRIBUTION_TERMS.txt') {
         if (-not (Get-PublishFile $staging $file)) {
             throw "The publish has no $file."
         }
+    }
+    $uiLicensesText = [IO.File]::ReadAllText((Join-Path $staging 'ui\THIRD_PARTY_LICENSES.md'), [Text.UTF8Encoding]::new($false))
+    if (-not $uiLicensesText.Contains('lucide-react') -or -not $uiLicensesText.Contains('Feather')) {
+        throw 'ui\THIRD_PARTY_LICENSES.md is missing required lucide-react / Feather attribution.'
     }
     # Zeroframe's own assemblies belong inside the exes.
     $loose = @(Get-ChildItem -LiteralPath $staging -Filter 'Zeroframe*.dll')
