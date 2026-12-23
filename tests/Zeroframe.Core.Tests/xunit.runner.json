@@ -1,4 +1,0 @@
-{
-  "parallelizeTestCollections": true,
-  "longRunningTestSeconds": 5
-}

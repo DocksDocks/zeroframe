@@ -1,12 +1,5 @@
-# Shared by gates.ps1, land.ps1, publish.ps1 and the verify skill's scripts (.agents/skills/verify/scripts, through JobLauncher.ps1):
-# finds dotnet, cargo and rustc, prepares the local Rust GNU toolchain environment when needed, and runs a native command as one named step.
-
-function Find-Dotnet {
-    $path = Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path
-    if (-not $path) { $path = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe' }
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'The .NET SDK is missing: install the .NET 10 SDK from https://dotnet.microsoft.com/download.' }
-    $path
-}
+# Shared by gates.ps1, land.ps1, publish.ps1, update-rust-notices.ps1 and the verify skill's scripts:
+# finds cargo and rustc, prepares the local Rust GNU toolchain environment when needed, and runs a native command as one named step.
 
 function Find-Cargo {
     $path = Get-Command cargo -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path
@@ -127,7 +120,7 @@ function Invoke-Step([string]$Title, [scriptblock]$Command, [string]$Hint = '') 
     $global:LASTEXITCODE = $null
     & $Command
     $code = $global:LASTEXITCODE
-    $script:StepTimes += , ('{0,-26} {1,6:N1} s' -f $Title, $watch.Elapsed.TotalSeconds)
+    $script:StepTimes += , ('{0,-28} {1,6:N1} s' -f $Title, $watch.Elapsed.TotalSeconds)
     if ($null -eq $code) {
         throw "$Title did not start a native command.$(if ($Hint) { " $Hint" })"
     }
@@ -137,8 +130,7 @@ function Invoke-Step([string]$Title, [scriptblock]$Command, [string]$Hint = '') 
 }
 
 # Idle priority for this process and, since Windows hands it on, every process it starts: builds and tests yield to
-# whatever else runs, such as a game. Build servers left from an earlier build run at their own priority, so callers
-# also pass --disable-build-servers.
+# whatever else runs, such as a game.
 function Set-LowPriority {
     [Diagnostics.Process]::GetCurrentProcess().PriorityClass = [Diagnostics.ProcessPriorityClass]::Idle
 }

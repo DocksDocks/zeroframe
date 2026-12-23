@@ -138,6 +138,6 @@ function Invoke-NvidiaNip([string]$Root, [string]$Cli, [string]$ExpectProfile) {
 if ($MyInvocation.InvocationName -ne '.') {
     Assert-NotElevated 'nvidia nip'
     $root = Get-RepoRoot
-    $cli = Join-Path $root 'src\Zeroframe.Cli\bin\Debug\net10.0-windows\zeroframe.exe'
+    $cli = Join-Path $root 'target\debug\Zeroframe.exe'
     exit (Invoke-NvidiaNip $root $cli $ExpectProfile)
 }

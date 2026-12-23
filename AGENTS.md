@@ -1,12 +1,12 @@
 # Zeroframe
 
-A Windows 11 debloat and latency optimizer, with VALORANT as the first supported game: C# .NET 10 (`src/Zeroframe.Core`,
-`Host`, `Cli`) and a Rust 1.99.1 / Rune desktop app (`crates/zeroframe-app`, `zeroframe-rpc`, `zeroframe-update`). Read
-before changing code:
+A Windows 11 debloat and latency optimizer, with VALORANT as the first supported game: a pure Rust `1.99.1` / Rune
+single portable `Zeroframe.exe` (`crates/zeroframe-core`, `zeroframe-win`, `zeroframe-cli`, `zeroframe-update`,
+`zeroframe-app`; `requireAdministrator` in Release, `asInvoker` in Debug). Read before changing code:
 
 - `README.md`, Development section: requirements, layout, run, publish, CI.
 - `docs/architecture.md`: where things are and how a change flows through them.
-- `.agents/skills/tweak-catalog/SKILL.md`, before touching a tweak, an operation kind, a handler or `Guardrails.cs`.
+- `.agents/skills/tweak-catalog/SKILL.md`, before touching a tweak, an operation kind, a handler or `guardrails.rs`.
 
 Pointers here name concepts, not coordinates — if a path or symbol moved,
 trust the stated purpose and re-locate it (grep the symbol) before acting.
@@ -37,29 +37,29 @@ trust the stated purpose and re-locate it (grep the symbol) before acting.
 ```powershell
 # Every check CI runs, in CI's order; a full pass on a clean checkout records its tree for land.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gates.ps1
-# While iterating: one half, one configuration, a test filter
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gates.ps1 -Dotnet -Configuration Debug -Filter "FullyQualifiedName~Engine"
-# Merge a locally checked branch into main, push, rebuild the Release app (no GitHub Actions)
+# While iterating: one configuration, package, or test filter
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gates.ps1 -Configuration Debug -Package zeroframe-core -Filter engine
+# Merge a locally checked branch into main, push, rebuild the Release exe (no GitHub Actions)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\land.ps1 -Branch <branch> -MessageFile <file>
 ```
 
-- `scripts\gates.ps1` runs the Rust (`cargo fmt`, `cargo clippy` lint, `cargo test`, `cargo build`) and .NET (`dotnet build`,
-  `dotnet test`) checks in CI's order.
-- The scripts find `dotnet` (else `C:\Program Files\dotnet\dotnet.exe`) and `cargo` / `rustc` via `scripts/tools.ps1`
-  (including automatic local GNU linker handling when MSVC build tools are not installed).
-- `-LowPriority` on either script runs at Idle CPU priority without build servers.
-- After changing `src/Zeroframe.Host/Contract.cs`, regenerate `crates/zeroframe-rpc/src/contract.rs` from
-  `src/Zeroframe.Host/RustContract.cs` with `ZEROFRAME_WRITE_CONTRACT=1` (README, Build and test). The desktop app
-  communicates with `zeroframe host --stdio` over NDJSON JSON-RPC.
-- End to end, the way a user runs Zeroframe: `.agents/skills/verify/SKILL.md` builds it and drives the CLI, the desktop
-  app in `--demo` mode and its `--smoke` run without changing this PC; its folder map says which commands a change needs.
+- `scripts\gates.ps1` runs the Rust checks in CI's order: formatting (`cargo fmt`), lint (`cargo clippy`), embedded
+  notices check (`scripts\update-rust-notices.ps1 -Check`), test (`cargo test`), and build (`cargo build`).
+- The scripts find `cargo` / `rustc` via `scripts/tools.ps1` (including automatic local GNU linker handling when MSVC
+  build tools are not installed).
+- `-LowPriority` on `gates.ps1` or `land.ps1` runs at Idle CPU priority.
+- After changing dependencies in `Cargo.lock`, regenerate `assets/licenses/RUST_NOTICES.txt` with
+  `scripts\update-rust-notices.ps1` (`-Check` verifies exact UTF-8/LF parity).
+- End to end, the way a user runs Zeroframe: `.agents/skills/verify/SKILL.md` builds `target/debug/Zeroframe.exe` and
+  drives its CLI, `--demo` mode and `--smoke` run without changing this PC; its folder map says which commands a change
+  needs.
 
 ## Workflow
 
 - One branch per task, in a worktree at `<data>/agent-worktrees/<repository>/<name>` (`<data>` is `$XDG_DATA_HOME`,
   else `.local/share` in the home directory). Nothing is committed straight to main.
-- Narrow to broad: the tests you touch while iterating (`-Filter`), then one full `gates.ps1` before landing. Run it again
-  only after an edit.
+- Narrow to broad: the tests you touch while iterating (`cargo test -p <crate> <filter>`), then one full `gates.ps1`
+  before landing. Run it again only after an edit.
 - To land: merge main into the branch, run `gates.ps1` on that merge commit, then `land.ps1` from the main checkout. It
   refuses a tree `gates.ps1` didn't pass and checks main ends on exactly that tree. Push only when the user asked for it;
   otherwise `-NoPush`.
@@ -84,7 +84,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\land.ps1 -Branch <br
 - `Set-Content` writes the ANSI code page: write files with `[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))`.
 - Cargo and git write progress to stderr, which becomes an error under `$ErrorActionPreference = 'Stop'` when output is
   redirected: judge native commands by `$LASTEXITCODE`.
-- Names ignore case: `$dotnet = …` in a script with a `-Dotnet` switch assigns to the switch. `$args` is automatic.
+- Names ignore case: `$check = …` in a script with a `-Check` switch assigns to the switch. `$args` is automatic.
 - More than a few commands belong in a `.ps1` file, not a one-liner.
 - Text is LF in the repository (`.gitattributes`). Keep edited files UTF-8 without BOM and LF.
 
@@ -129,7 +129,7 @@ done
   git checkout -- .claude/skills/<name>
   ```
 
-  `AgentSkillLinkTests` fails on a `.claude/skills` entry that is neither that link nor its plain-file form, and on a
+  `agent_skill_links` (`crates/zeroframe-win/tests/repo_invariants.rs`) fails on a `.claude/skills` entry that is neither that link nor its plain-file form, and on a
   skill without its entry.
 - Where git makes no symlinks (`git config core.symlinks` prints `false`, as Git for Windows does without Developer Mode
   or the symlink privilege), each `.claude/skills/<name>` is a plain file holding its target and Claude Code lists no

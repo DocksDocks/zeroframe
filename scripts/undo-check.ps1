@@ -1,18 +1,18 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Checks what "zeroframe revert --all" puts back.
+    Checks what "Zeroframe.exe revert --all" puts back.
 
 .DESCRIPTION
-    Reads the state Zeroframe's changes touch, runs "zeroframe revert --all" (which says what it undoes and asks
-    first), reads the same state again and lists every difference with the tweaks that touch it. The script itself
-    only reads; run it in an admin terminal.
+    Reads the state Zeroframe's changes touch, runs "Zeroframe.exe revert --all" (which says what it undoes and asks
+    first unless -Yes is passed), reads the same state again and lists every difference with the tweaks that touch it.
+    The script itself only reads; run it in an admin terminal.
 
-    What to read comes from "zeroframe operations": the catalog's changes and the ones the undo history holds.
+    What to read comes from "Zeroframe.exe operations": the catalog's changes and the ones the undo history holds.
     It reads each registry value they name outside the Default user's profile (with Settings' page visibility, the
-    DirectX user settings and each service's start type), every power plan and its settings (powercfg /list and /qh), installed and provisioned app
-    packages and their Deprovisioned markers, scheduled tasks and optional features. The report ends with the kinds
-    of change it can't read, and their tweaks.
+    DirectX user settings and each service's start type), every power plan and its settings (powercfg /list and /qh),
+    installed and provisioned app packages and their Deprovisioned markers, scheduled tasks and optional features.
+    The report ends with the kinds of change it can't read, and their tweaks.
 
     Take a snapshot with -SnapshotOnly before Zeroframe changes anything, and pass it as -Baseline later: the report
     then also lists whatever still differs from the PC as it was.
@@ -24,7 +24,7 @@
     powercfg /qh isn't on that page: it is /query with the hidden settings too, and takes the same arguments.
 
 .PARAMETER Zeroframe
-    zeroframe.exe to use. Default: publish\Zeroframe\zeroframe.exe, else the Debug build.
+    Zeroframe.exe to use. Default: publish\Zeroframe\Zeroframe.exe, else target\debug\Zeroframe.exe.
 
 .PARAMETER OutDir
     Where the snapshots and report.txt go. Default: a new folder in %TEMP%.
@@ -35,23 +35,36 @@
 .PARAMETER Baseline
     A snapshot.json from before Zeroframe changed anything, to compare the end state with.
 
+.PARAMETER Yes
+    Passes --yes to "Zeroframe.exe revert --all" so undo runs without interactive prompts (for CI).
+
+.PARAMETER FailOnDiff
+    Throws (exits non-zero) after writing report.txt if revert exits non-zero, any Incomplete observation exists,
+    or any residual difference from -Baseline remains.
+
 .EXAMPLE
     .\scripts\undo-check.ps1
 
 .EXAMPLE
     .\scripts\undo-check.ps1 -SnapshotOnly -OutDir C:\zeroframe-baseline
-    zeroframe setup
-    .\scripts\undo-check.ps1 -Baseline C:\zeroframe-baseline\snapshot.json
+    Zeroframe.exe setup --yes --no-restore-point
+    .\scripts\undo-check.ps1 -Baseline C:\zeroframe-baseline\snapshot.json -Yes -FailOnDiff
 #>
 [CmdletBinding()]
 param(
     [string]$Zeroframe,
     [string]$OutDir,
     [switch]$SnapshotOnly,
-    [string]$Baseline
+    [string]$Baseline,
+    [switch]$Yes,
+    [switch]$FailOnDiff
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ($SnapshotOnly -and $FailOnDiff) {
+    throw '-FailOnDiff cannot be used with -SnapshotOnly.'
+}
 
 # A supplied baseline is a precondition, not an optional report input after undo has already run.
 # Reject missing, malformed and different-computer baselines even before resolving the executable.
@@ -60,6 +73,7 @@ if ($PSBoundParameters.ContainsKey('Baseline')) {
     if ($SnapshotOnly -or [string]::IsNullOrWhiteSpace($Baseline)) {
         throw '-Baseline requires a snapshot file and cannot be used with -SnapshotOnly.'
     }
+    $Baseline = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Baseline))
     $baselineJson = Get-Content -LiteralPath $Baseline -Raw -Encoding UTF8
     if (-not $baselineJson -or -not $baselineJson.TrimStart().StartsWith('{', [StringComparison]::Ordinal)) {
         throw 'The baseline is not a JSON snapshot object.'
@@ -85,39 +99,133 @@ if ($PSBoundParameters.ContainsKey('Baseline')) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-if (-not $Zeroframe) {
-    $Zeroframe = @(
-        (Join-Path $root 'publish\Zeroframe\zeroframe.exe'),
-        (Join-Path $root 'src\Zeroframe.Cli\bin\Debug\net10.0-windows\zeroframe.exe')
-    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if (-not $Zeroframe) {
-        throw 'No zeroframe.exe: run scripts\publish.ps1 or build the solution, or pass -Zeroframe <path>.'
-    }
+if ($Zeroframe) {
+    $Zeroframe = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Zeroframe))
 }
-if (-not $OutDir) {
-    $OutDir = Join-Path ([IO.Path]::GetTempPath()) ('zeroframe-undo-check-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+else {
+    $Zeroframe = @(
+        (Join-Path $root 'publish\Zeroframe\Zeroframe.exe'),
+        (Join-Path $root 'target\debug\Zeroframe.exe')
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $Zeroframe) {
+        throw 'No Zeroframe.exe: run scripts\publish.ps1 or build target\debug\Zeroframe.exe, or pass -Zeroframe <path>.'
+    }
+    $Zeroframe = [IO.Path]::GetFullPath($Zeroframe)
+}
+if ($OutDir) {
+    $OutDir = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir))
+}
+else {
+    $OutDir = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ('zeroframe-undo-check-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))))
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-# zeroframe writes UTF-8.
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 # Kinds whose state this script reads; the report names the others.
 $covered = 'registry', 'registryFlags', 'settingsPageVisibility', 'directxGlobalSetting', 'service', 'scheduledTask',
     'appxRemove', 'optionalFeature', 'powerPlan', 'powerSetting', 'powerActive'
 
 # Whether this script reads what the change touches. The Default user's profile is loaded only while Zeroframe uses
-# it (DefaultUserHive.cs), so its values are reported as not read rather than read as missing.
+# it, so its values are reported as not read rather than read as missing.
 function Test-Read($Op) { $covered -contains $Op.kind -and $Op.hive -ne 'DefaultUser' }
-# The fixed values two handlers merge into (SettingsPageVisibilityHandler.cs, MergeHandlers.cs).
+# The fixed values two handlers merge into (SettingsPageVisibility, DirectXUserGlobalSettings).
 $settingsPages = 'HKLM', 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer', 'SettingsPageVisibility'
 $directX = 'HKCU', 'Software\Microsoft\DirectX\UserGpuPreferences', 'DirectXUserGlobalSettings'
 $deprovisioned = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Deprovisioned'
 . (Join-Path $PSScriptRoot 'undo-check-comparison.ps1')
 
-function Invoke-Zeroframe {
-    # Its notes go to stderr; with 'Stop', Windows PowerShell can turn those into errors.
-    $ErrorActionPreference = 'Continue'
-    & $Zeroframe @args
+# Launch Zeroframe.exe via [Diagnostics.Process] so PowerShell reliably blocks on a windows_subsystem = "windows"
+# binary and captures its true ExitCode and UTF-8 output. Falls back to PowerShell invocation only for .ps1 test stubs.
+function Invoke-ZeroframeCapture([string]$Arguments) {
+    if ($Zeroframe -like '*.ps1') {
+        $prevPref = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $global:LASTEXITCODE = $null
+            $parts = @($Arguments -split '\s+' | Where-Object { $_ })
+            $lines = @(& $Zeroframe @parts)
+            return [ordered]@{
+                ExitCode = $LASTEXITCODE
+                StdOut   = ($lines -join "`n")
+                StdErr   = ''
+            }
+        }
+        finally {
+            $ErrorActionPreference = $prevPref
+        }
+    }
+
+    $proc = [Diagnostics.Process]::new()
+    try {
+        $proc.StartInfo.FileName = $Zeroframe
+        $proc.StartInfo.Arguments = $Arguments
+        $proc.StartInfo.UseShellExecute = $false
+        $proc.StartInfo.RedirectStandardOutput = $true
+        $proc.StartInfo.RedirectStandardError = $true
+        $proc.StartInfo.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $proc.StartInfo.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+        [void]$proc.Start()
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        $proc.WaitForExit()
+        return [ordered]@{
+            ExitCode = $proc.ExitCode
+            StdOut   = $stdoutTask.GetAwaiter().GetResult()
+            StdErr   = $stderrTask.GetAwaiter().GetResult()
+        }
+    }
+    finally {
+        $proc.Dispose()
+    }
+}
+
+function Invoke-ZeroframeRevert([switch]$AssumeYes) {
+    $revertArgs = if ($AssumeYes) { 'revert --all --yes' } else { 'revert --all' }
+    if ($Zeroframe -like '*.ps1') {
+        $prevPref = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $global:LASTEXITCODE = $null
+            $parts = @($revertArgs -split '\s+' | Where-Object { $_ })
+            & $Zeroframe @parts
+            return $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $prevPref
+        }
+    }
+
+    $proc = [Diagnostics.Process]::new()
+    try {
+        $proc.StartInfo.FileName = $Zeroframe
+        $proc.StartInfo.Arguments = $revertArgs
+        $proc.StartInfo.UseShellExecute = $false
+        if ($AssumeYes) {
+            # Non-interactive CI mode: pipe stdout/stderr cleanly and echo them to the log.
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            $proc.StartInfo.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $proc.StartInfo.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+            [void]$proc.Start()
+            $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+            $stderrTask = $proc.StandardError.ReadToEndAsync()
+            $proc.WaitForExit()
+            $outText = $stdoutTask.GetAwaiter().GetResult()
+            $errText = $stderrTask.GetAwaiter().GetResult()
+            if ($outText) { Write-Host $outText.TrimEnd() }
+            if ($errText) { Write-Host $errText.TrimEnd() }
+            return $proc.ExitCode
+        }
+        else {
+            # Interactive mode: leave console handles unredirected so the confirmation prompt works in this terminal,
+            # while WaitForExit() reliably waits on the windows_subsystem = "windows" executable.
+            [void]$proc.Start()
+            $proc.WaitForExit()
+            return $proc.ExitCode
+        }
+    }
+    finally {
+        $proc.Dispose()
+    }
 }
 
 function Open-RegistryKey([string]$Hive, [string]$Path) {
@@ -266,7 +374,8 @@ function Get-Snapshot($Rows) {
 function Save-Snapshot($Values, [string]$Path) {
     $entries = @($Values.GetEnumerator() | Sort-Object Key | ForEach-Object { [pscustomobject]@{ key = $_.Key; value = $_.Value } })
     $snapshot = [pscustomobject]@{ taken = (Get-Date).ToString('o'); computer = $env:COMPUTERNAME; values = $entries }
-    ConvertTo-Json -Depth 3 -InputObject $snapshot | Set-Content -LiteralPath $Path -Encoding UTF8
+    $jsonText = (ConvertTo-Json -Depth 3 -InputObject $snapshot) -replace "`r`n", "`n"
+    [IO.File]::WriteAllText($Path, ($jsonText + "`n"), [Text.UTF8Encoding]::new($false))
 }
 
 # The tweaks behind each key: exact, or by a power setting's scheme\subgroup\setting.
@@ -302,86 +411,132 @@ function Format-Differences($Differences, [string]$Was, [string]$Now) {
     }
 }
 
-Write-Host "Using $Zeroframe"
-Write-Host 'Reading what Zeroframe changes...'
-$json = Invoke-Zeroframe operations
-if ($LASTEXITCODE -ne 0) { throw "zeroframe operations failed (exit code $LASTEXITCODE)." }
-# Windows PowerShell's ConvertFrom-Json returns a JSON array as one object, not through the pipeline.
-$rows = ConvertFrom-Json -InputObject ($json -join "`n")
-$owners = Get-Owners $rows
-
-Write-Host 'Taking the first snapshot...'
-$before = Get-Snapshot $rows
-if ($SnapshotOnly) {
-    $path = Join-Path $OutDir 'snapshot.json'
-    Save-Snapshot $before $path
-    Write-Host "Saved $($before.Count) values to $path. Pass it as -Baseline after Zeroframe made its changes."
-    return
+# Zeroframe writes UTF-8. Skip when output is redirected or no console is attached, and restore on exit.
+$previousOutputEncoding = $null
+$changedOutputEncoding = $false
+try {
+    if (-not [Console]::IsOutputRedirected) {
+        $previousOutputEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
+        $changedOutputEncoding = $true
+    }
 }
-Save-Snapshot $before (Join-Path $OutDir 'before.json')
-
-Write-Host ''
-# Not captured, so its question shows and its answer comes from this terminal.
-& $Zeroframe revert --all
-$revertCode = $LASTEXITCODE
-Write-Host ''
-
-Write-Host 'Taking the second snapshot...'
-$after = Get-Snapshot $rows
-Save-Snapshot $after (Join-Path $OutDir 'after.json')
-
-$comparison = @(Compare-Snapshot $before $after $owners)
-$changed = @($comparison | Where-Object { -not $_.Incomplete })
-$gaps = @($comparison | Where-Object { $_.Incomplete })
-$report = New-Object System.Collections.Generic.List[string]
-$report.Add("Zeroframe undo check on $env:COMPUTERNAME, $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
-$report.Add("zeroframe revert --all ended with exit code $revertCode$(if ($revertCode -eq 3) { ': some undos failed, and zeroframe listed them above' }).")
-$report.Add("Read $($after.Count) values.")
-$report.Add('')
-if ($changed.Count -eq 0) {
-    $report.Add('No differences were found among comparable observations before and after undo.')
-}
-else {
-    $report.Add("Changed by the undo ($($changed.Count)):")
-    Format-Differences $changed 'before' 'after' | ForEach-Object { $report.Add($_) }
+catch [System.IO.IOException] {
+    # Output is redirected or no console handle is attached; keep current encoding.
 }
 
-if ($gaps.Count -gt 0) {
-    $report.Add("Could not compare before and after undo ($($gaps.Count)):")
-    Format-Differences $gaps 'before' 'after' | ForEach-Object { $report.Add($_) }
-}
+try {
+    Write-Host "Using $Zeroframe"
+    Write-Host 'Reading what Zeroframe changes...'
+    $opsResult = Invoke-ZeroframeCapture 'operations'
+    if ($opsResult.StdErr) { Write-Host $opsResult.StdErr.TrimEnd() }
+    if ($opsResult.ExitCode -ne 0) { throw "Zeroframe operations failed (exit code $($opsResult.ExitCode))." }
+    # Windows PowerShell's ConvertFrom-Json returns a JSON array as one object, not through the pipeline.
+    $rows = ConvertFrom-Json -InputObject $opsResult.StdOut
+    $owners = Get-Owners $rows
 
-if ($null -ne $baselineValues) {
-    $comparison = @(Compare-Snapshot $baselineValues $after $owners)
-    $left = @($comparison | Where-Object { -not $_.Incomplete })
-    $gaps = @($comparison | Where-Object { $_.Incomplete })
+    Write-Host 'Taking the first snapshot...'
+    $before = Get-Snapshot $rows
+    if ($SnapshotOnly) {
+        $path = Join-Path $OutDir 'snapshot.json'
+        Save-Snapshot $before $path
+        Write-Host "Saved $($before.Count) values to $path. Pass it as -Baseline after Zeroframe made its changes."
+        return
+    }
+    Save-Snapshot $before (Join-Path $OutDir 'before.json')
+
+    Write-Host ''
+    $revertCode = Invoke-ZeroframeRevert -AssumeYes:$Yes
+    Write-Host ''
+
+    Write-Host 'Taking the second snapshot...'
+    $after = Get-Snapshot $rows
+    Save-Snapshot $after (Join-Path $OutDir 'after.json')
+
+    $comparison = @(Compare-Snapshot $before $after $owners)
+    $changed = @($comparison | Where-Object { -not $_.Incomplete })
+    $undoGaps = @($comparison | Where-Object { $_.Incomplete })
+    $report = New-Object System.Collections.Generic.List[string]
+    $report.Add("Zeroframe undo check on $env:COMPUTERNAME, $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
+    $report.Add("Zeroframe revert --all ended with exit code $revertCode$(if ($revertCode -eq 3) { ': some undos failed, and Zeroframe listed them above' }).")
+    $report.Add("Read $($after.Count) values.")
     $report.Add('')
-    if ($gaps.Count -gt 0) {
-        $report.Add("Baseline comparison incomplete ($($gaps.Count) observations could not be compared):")
-        Format-Differences $gaps 'baseline' 'now' | ForEach-Object { $report.Add($_) }
+    if ($changed.Count -eq 0) {
+        $report.Add('No differences were found among comparable observations before and after undo.')
     }
-    if ($left.Count -eq 0 -and $gaps.Count -eq 0) {
-        $report.Add("Everything read matches the baseline from $($baselineSnapshot.taken).")
+    else {
+        $report.Add("Changed by the undo ($($changed.Count)):")
+        Format-Differences $changed 'before' 'after' | ForEach-Object { $report.Add($_) }
     }
-    elseif ($left.Count -gt 0) {
-        $report.Add("Still different from the baseline from $($baselineSnapshot.taken) ($($left.Count)):")
-        Format-Differences $left 'baseline' 'now' | ForEach-Object { $report.Add($_) }
+
+    if ($undoGaps.Count -gt 0) {
+        $report.Add("Could not compare before and after undo ($($undoGaps.Count)):")
+        Format-Differences $undoGaps 'before' 'after' | ForEach-Object { $report.Add($_) }
+    }
+
+    $baselineLeft = @()
+    $baselineGaps = @()
+    if ($null -ne $baselineValues) {
+        $baselineComparison = @(Compare-Snapshot $baselineValues $after $owners)
+        $baselineLeft = @($baselineComparison | Where-Object { -not $_.Incomplete })
+        $baselineGaps = @($baselineComparison | Where-Object { $_.Incomplete })
+        $report.Add('')
+        if ($baselineGaps.Count -gt 0) {
+            $report.Add("Baseline comparison incomplete ($($baselineGaps.Count) observations could not be compared):")
+            Format-Differences $baselineGaps 'baseline' 'now' | ForEach-Object { $report.Add($_) }
+        }
+        if ($baselineLeft.Count -eq 0 -and $baselineGaps.Count -eq 0) {
+            $report.Add("Everything read matches the baseline from $($baselineSnapshot.taken).")
+        }
+        elseif ($baselineLeft.Count -gt 0) {
+            $report.Add("Still different from the baseline from $($baselineSnapshot.taken) ($($baselineLeft.Count)):")
+            Format-Differences $baselineLeft 'baseline' 'now' | ForEach-Object { $report.Add($_) }
+        }
+    }
+
+    $unread = @($rows | Where-Object { -not (Test-Read $_.operation) } |
+        Group-Object { if ($_.operation.hive -eq 'DefaultUser') { "$($_.operation.kind) (Default user)" } else { $_.operation.kind } } |
+        Sort-Object Name)
+    if ($unread.Count -gt 0) {
+        $report.Add('')
+        $report.Add('Not read, so not checked here:')
+        foreach ($group in $unread) {
+            $report.Add("  $($group.Name): $(@($group.Group | ForEach-Object { $_.tweak } | Select-Object -Unique) -join ', ')")
+        }
+    }
+
+    $reportPath = Join-Path $OutDir 'report.txt'
+    [IO.File]::WriteAllText($reportPath, (($report -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+    $report | ForEach-Object { Write-Host $_ }
+    Write-Host ''
+    Write-Host "Saved the report and both snapshots in $OutDir"
+
+    if ($FailOnDiff) {
+        $failures = New-Object System.Collections.Generic.List[string]
+        if ($revertCode -ne 0) {
+            $failures.Add("revert --all exited with code $revertCode.")
+        }
+        if ($undoGaps.Count -gt 0) {
+            $failures.Add("$($undoGaps.Count) observation(s) could not be compared before and after undo.")
+        }
+        if ($baselineGaps.Count -gt 0) {
+            $failures.Add("$($baselineGaps.Count) baseline observation(s) could not be compared.")
+        }
+        if ($baselineLeft.Count -gt 0) {
+            $failures.Add("$($baselineLeft.Count) difference(s) still remain compared to baseline.")
+        }
+        if ($failures.Count -gt 0) {
+            throw ("Undo check failed (-FailOnDiff): " + ($failures -join ' '))
+        }
     }
 }
-
-$unread = @($rows | Where-Object { -not (Test-Read $_.operation) } |
-    Group-Object { if ($_.operation.hive -eq 'DefaultUser') { "$($_.operation.kind) (Default user)" } else { $_.operation.kind } } |
-    Sort-Object Name)
-if ($unread.Count -gt 0) {
-    $report.Add('')
-    $report.Add('Not read, so not checked here:')
-    foreach ($group in $unread) {
-        $report.Add("  $($group.Name): $(@($group.Group | ForEach-Object { $_.tweak } | Select-Object -Unique) -join ', ')")
+finally {
+    if ($changedOutputEncoding -and $null -ne $previousOutputEncoding) {
+        try {
+            [Console]::OutputEncoding = $previousOutputEncoding
+        }
+        catch [System.IO.IOException] {
+            # Ignore console handle errors during cleanup.
+        }
     }
 }
-
-$reportPath = Join-Path $OutDir 'report.txt'
-$report | Set-Content -LiteralPath $reportPath -Encoding UTF8
-$report | ForEach-Object { Write-Host $_ }
-Write-Host ''
-Write-Host "Saved the report and both snapshots in $OutDir"

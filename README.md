@@ -5,9 +5,10 @@ and use History to undo supported changes. VALORANT is the first optional game m
 Optional NVIDIA profiles appear on supported hardware; they change driver settings, not hardware clocks or voltage.
 Zeroframe does not overclock or undervolt hardware.
 
-Use the Windows x64 ZIP from [Releases](https://github.com/DocksDocks/zeroframe/releases) when available.
-Extract the entire ZIP, then start `Zeroframe.App.exe`. The desktop app is a native Rust + Rune executable with no
-WebView2 Runtime dependency. See [build and verification instructions](#development) to build from source.
+Download the single portable `Zeroframe.exe` (Windows x64) from
+[Releases](https://github.com/DocksDocks/zeroframe/releases) when available. No installer, ZIP archive, .NET runtime,
+or WebView2 Runtime is required. Start `Zeroframe.exe` to open the native Rust + Rune desktop app, or pass a command
+in a terminal to use the CLI. See [build and verification instructions](#development) to build from source.
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
@@ -18,8 +19,10 @@ game's settings with competitive ones, and shows checklist items only when it ca
 
 The checklist does not assess whether driver packages are current or recommend router changes. Setup still checks the AMD security processor driver for its known security fix. The checklist reports past Windows port exhaustion events separately. These events do not count as tasks or prove a current connection problem.
 
-It comes as a native desktop window, `Zeroframe.App.exe` (Rust + Rune, talking to `zeroframe.exe host --stdio` over
-NDJSON JSON-RPC), and a command line, `zeroframe.exe` (.NET 10). Both run the same engine.
+Everything ships inside one native Rust + Rune executable, `Zeroframe.exe`: opening it directly launches the desktop
+window backed by an in-process Rust engine, and invoking it with a verb (`Zeroframe.exe plan`, `Zeroframe.exe setup`,
+and so on) runs the CLI on that same engine. Open **Settings → Third-party licenses** in the app or run
+`Zeroframe.exe licenses` in a terminal to view the embedded MIT license and third-party notices.
 
 ## Safety
 
@@ -66,7 +69,7 @@ NDJSON JSON-RPC), and a command line, `zeroframe.exe` (.NET 10). Both run the sa
   Store, Microsoft Edge, WebView2 and its updater stay. Two moderate tweaks add to Defender and the firewall instead:
   an exclusion for the `Riot Games` folder that holds VALORANT, and a firewall rule of Zeroframe's own, named
   `Zeroframe-…`, that blocks DiagTrack's outbound traffic. Windows' own rules and exclusions stay as they are.
-- **Drivers.** Zeroframe installs only the drivers on its list (`Catalog/DriverUpdates.cs`) that fix a published
+- **Drivers.** Zeroframe installs only the drivers on its list (`crates/zeroframe-core/src/catalog/driver_updates.rs`) that fix a published
   security flaw, each entry naming the CVE and the vendor's security bulletin, for the one device each names: never
   storage, firmware, the TPM or the BIOS. Each comes from Windows Update, or, if Windows Update doesn't
   offer it, from the one Microsoft Update Catalog package the list pins: downloaded over https from Microsoft's
@@ -85,30 +88,33 @@ NDJSON JSON-RPC), and a command line, `zeroframe.exe` (.NET 10). Both run the sa
   remaining lease follows its normal expiry policy. In production, the file has a protected Administrators/SYSTEM-only
   ACL; unsafe existing files are refused, not repaired in place.
 
-The guards live in [Guardrails.cs](src/Zeroframe.Core/Catalog/Guardrails.cs). The catalog validator and the engine
+The guards live in [guardrails.rs](crates/zeroframe-core/src/catalog/guardrails.rs). The catalog validator and the engine
 check every change against them, whatever a catalog entry or a profile file says.
 
 ## Using it
 
-Zeroframe needs an administrator to change anything. In an admin terminal, in the folder with `zeroframe.exe`:
+Zeroframe needs an administrator to change anything. In an admin terminal, in the folder with `Zeroframe.exe`:
 
 ```powershell
-.\zeroframe status    # admin rights, detected hardware, history
-.\zeroframe plan      # what setup would change; works without admin
-.\zeroframe setup     # restore point, then your selection and the scan's fixes
-.\zeroframe checklist # settings detected on this PC and local network history
+.\Zeroframe.exe status    # admin rights, detected hardware, history
+.\Zeroframe.exe plan      # what setup would change; works without admin
+.\Zeroframe.exe setup     # restore point, then your selection and the scan's fixes
+.\Zeroframe.exe checklist # settings detected on this PC and local network history
+.\Zeroframe.exe licenses  # embedded license and third-party notices
 ```
 
-Or start `Zeroframe.App.exe`, which asks for admin. For a new PC, see [Fresh install](docs/fresh-install.md).
+Or double-click `Zeroframe.exe` to open the desktop window (Release builds always embed `requireAdministrator` and ask
+for admin on launch). In the desktop app, open **Settings → Third-party licenses** to read the embedded license and
+third-party notices. For a new PC, see [Fresh install](docs/fresh-install.md).
 
 ### Commands
 
-`zeroframe help` prints:
+`Zeroframe.exe help` prints:
 
 ```
 Zeroframe: Windows 11 debloat and latency tuning. Every change can be undone.
 
-Usage: zeroframe <command> [options]
+Usage: Zeroframe.exe <command> [options]
 
   setup                   Apply your selection and the scan's fixes, after a restore point
     --include a,b         Add tweaks to your selection and save it
@@ -144,7 +150,8 @@ Usage: zeroframe <command> [options]
   revert --all            Undo everything Zeroframe changed
   export-profile <file>   Save your selection to use on another PC
   status                  Admin rights, detected hardware and history
-  host --stdio            Run the NDJSON RPC host over standard I/O
+  version                 Print Zeroframe's version (--version, -V)
+  licenses                Print third-party open-source license notices
 
 Another installed app is apps.package.<name>, with its name as Get-AppxPackage shows it.
 --yes skips the question before changing anything. --no-restore-point skips the restore point.
@@ -188,7 +195,6 @@ the SQLite journal and History, not these diagnostics, are the authoritative und
 ### Requirements
 
 - Windows 11 x64
-- [.NET 10 SDK](https://dotnet.microsoft.com/download). `global.json` selects the latest installed stable 10.0 SDK, not .NET 11 or a preview.
 - [Rust](https://www.rust-lang.org/tools/install) `1.99.1` (pinned in `rust-toolchain.toml`, with `clippy` and `rustfmt`).
   `scripts/tools.ps1` locates `cargo` and `rustc` and configures the local GNU linker automatically when MSVC build tools
   are not installed.
@@ -197,80 +203,83 @@ the SQLite journal and History, not these diagnostics, are the authoritative und
 
 | Path | What it is |
 | --- | --- |
-| `src/Zeroframe.Core` | The catalog (`Catalog/*.json`), the engine and its handlers, the undo journal, the scanner, the checklist and the game modules (`Games/`) |
-| `src/Zeroframe.Host` | The RPC methods the desktop UI calls (`HostMethods*.cs`, `RpcDispatcher.cs`), the shared contract (`Contract.cs`), and `RustContract.cs`, which generates `crates/zeroframe-rpc/src/contract.rs` |
-| `src/Zeroframe.Cli` | `zeroframe.exe`, including `HostStdioCommand.cs` (`zeroframe host --stdio`) |
-| `crates/zeroframe-app` | The native Rust + Rune desktop app (`Zeroframe.App.exe`): `ShareCordBR`-style frameless chrome (`chrome.rs`), screens (`screens/`), pure-Rust COFF `.rsrc` embedding (`build.rs`, `coff_rsrc.rs`), Win32 platform integration (`platform.rs`), `--demo` and `--smoke` modes (`smoke.rs`), and headless UI tests (`tests/ui_headless.rs`) |
-| `crates/zeroframe-rpc` | Multiplexed NDJSON JSON-RPC client (`client.rs`), trusted sibling `zeroframe.exe` spawner (`spawn.rs`), generated contract (`contract.rs`), and in-memory mock (`mock.rs`) |
-| `crates/zeroframe-update` | Verified GitHub Releases updater (`winhttp.rs`, `cache.rs`, `archive.rs`, `swap.rs`, `semver.rs`) |
-| `tests/Zeroframe.Core.Tests` | xUnit tests for `Zeroframe.Core`, `Zeroframe.Host` (including `RustContract` parity), and `Zeroframe.Cli` (including `HostStdioTests`) |
-| `scripts` | `gates.ps1` (the checks CI runs), `land.ps1` (merge a checked branch), `publish.ps1`, `bench-publish.ps1` (read-only publish size and startup benchmark), `undo-check.ps1`, `agent-first-check.sh` (the agent-first check CI runs in Git Bash), and `tools.ps1`, which the others share |
+| `crates/zeroframe-core` | Pure-Rust (`#![forbid(unsafe_code)]`) catalog (`data/catalog/*.json`), checklist (`data/checklist/*.json`), game modules (`src/games/`, `data/games/<id>/`), engine & handlers, guardrails, scanner, SQLite journal/storage logic, drift & session support, and in-process `Backend` trait (`LiveBackend`, `MockBackend`, `EventHub`) |
+| `crates/zeroframe-win` | Windows platform adapters (`WindowsPlatform`): Win32 registry/services/tasks/power/devices/displays/firewall/Defender/OneDrive/Appx, NVAPI DRS, Windows Update & Update Catalog verification, dynamic `System32\winsqlite3.dll` loader, admin-only ACLs, and integration/roundtrip/machine tests |
+| `crates/zeroframe-cli` | Pure-Rust (`#![forbid(unsafe_code)]`) command-line parser, verb handlers (`setup`, `plan`, `apply`, `scan`, `nvidia`, `drivers`, `checklist`, `history`, `revert`, `licenses`, etc.), printable output rules, and atomic file saves |
+| `crates/zeroframe-update` | Verified GitHub Releases single-exe (`Zeroframe.exe`) updater (`winhttp.rs`, `cache.rs`, `secure_dir.rs`, `swap.rs`, `semver.rs`) |
+| `crates/zeroframe-app` | Single portable `Zeroframe.exe` entry point (`main.rs` dispatches GUI vs CLI and attaches parent console for CLI verbs) and native Rust + Rune desktop app: `ShareCordBR`-style frameless chrome (`chrome.rs`, embedding `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `assets/licenses/RUST_NOTICES.txt`), screens (`screens/`), pure-Rust COFF `.rsrc` embedding (`build.rs`, `coff_rsrc.rs`), Win32 platform integration (`platform.rs`), `--demo` and `--smoke` modes (`smoke.rs`), and headless UI tests (`tests/ui_headless.rs`) |
+| `assets` | Application icon (`assets/zeroframe.ico`) and consolidated Rust crate notices (`assets/licenses/RUST_NOTICES.txt`) embedded into `Zeroframe.exe` |
+| `scripts` | `gates.ps1` (the checks CI runs), `land.ps1` (merge a checked branch), `publish.ps1`, `update-rust-notices.ps1` (generate/check `assets/licenses/RUST_NOTICES.txt`), `bench-publish.ps1` (read-only publish size and startup benchmark), `undo-check.ps1`, `agent-first-check.sh` (the agent-first check CI runs in Git Bash), and `tools.ps1`, which the others share |
 | `docs` | [architecture.md](docs/architecture.md), a map of the code and how a change flows through it; [fresh-install.md](docs/fresh-install.md), fresh-PC walkthrough; [release-dependency-notices.md](docs/release-dependency-notices.md), release license and notice checklist |
 
 Before changing a tweak, a handler or the guards, read
 [the tweak-catalog skill](.agents/skills/tweak-catalog/SKILL.md): it has the entry schema, the evidence and tier rules,
-the Vanguard rules and the undo rules. A game's support is a module: its code and data in
-`src/Zeroframe.Core/Games/<Game>/` and one line in `GameModules.All`; the skill's Game modules section says what a module
-holds and which game policy stays in core. [AGENTS.md](AGENTS.md) has the rules and the workflow for agents, and the
-GitHub issues are the backlog: the pinned `roadmap` issue lists them all.
+the Vanguard rules and the undo rules. A game's support is a module: its code in `crates/zeroframe-core/src/games/`, its
+embedded data in `crates/zeroframe-core/data/games/<id>/`, and one line in `GameModules::all`; the skill's Game modules
+section says what a module holds and which game policy stays in core. [AGENTS.md](AGENTS.md) has the rules and the
+workflow for agents, and the GitHub issues are the backlog: the pinned `roadmap` issue lists them all.
 
 ### Build and test
 
-Run the local Rust and .NET gates, in CI's order, stopping at the first that fails:
+Run the local Rust gates, in CI's order, stopping at the first that fails:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gates.ps1
 ```
 
-`-Ui` or `-Dotnet` runs one half, `-Configuration Debug` one build, `-Filter "FullyQualifiedName~Engine"` some of the
-.NET tests, and `-LowPriority` everything at Idle CPU priority without build servers. A full run on a checkout with
-nothing uncommitted records the commit's tree; `scripts\land.ps1 -Branch <branch> -MessageFile <file>` then merges
-that branch into `main` only if its tree is the one recorded, pushes and rebuilds the Release app without starting or waiting for GitHub Actions.
+`-Configuration Debug` runs one build configuration, `-Package zeroframe-core` / `-Filter engine` narrow the test run,
+and `-LowPriority` runs at Idle CPU priority. A full run on a checkout with nothing uncommitted records the commit's
+tree; `scripts\land.ps1 -Branch <branch> -MessageFile <file>` then merges that branch into `main` only if its tree is
+the one recorded, pushes and rebuilds the Release `Zeroframe.exe` without starting or waiting for GitHub Actions.
 
 The steps one at a time:
 
 ```powershell
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-dotnet build Zeroframe.slnx
-dotnet test Zeroframe.slnx
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-rust-notices.ps1 -Check
+cargo test --locked --workspace
+cargo build --locked -p zeroframe-app --bin Zeroframe
+cargo build --locked --release -p zeroframe-app --bin Zeroframe
 ```
 
-Some .NET tests read this PC's drivers, devices, displays and NVIDIA profiles; none of them change anything. The Rust
-workspace tests (`cargo test --workspace`) include headless Rune UI tests (`crates/zeroframe-app/tests/ui_headless.rs`),
-pure-Rust COFF `.rsrc` resource tests (`coff_rsrc.rs`), stdio RPC framing and spawner tests (`zeroframe-rpc`), and
-verified GitHub Releases updater tests (`zeroframe-update`), all running without modifying this PC.
+Some tests in `zeroframe-win` read this PC's drivers, devices, displays and NVIDIA profiles; none of them change
+anything. The workspace tests (`cargo test --locked --workspace`) include whole-catalog Apply → SQLite reload → Revert
+round-trips (`crates/zeroframe-win/tests/engine_roundtrip.rs`), repository security and skill-link invariants
+(`crates/zeroframe-win/tests/repo_invariants.rs`), CLI tests (`crates/zeroframe-cli/tests/cli_tests.rs`), verified
+GitHub Releases updater tests (`zeroframe-update`), COFF `.rsrc` resource tests (`coff_rsrc.rs`), and headless Rune UI
+tests (`crates/zeroframe-app/tests/ui_headless.rs`), all running without modifying this PC.
 
-`src/Zeroframe.Host/RustContract.cs` generates serde-compatible Rust types and method/event constants in
-`crates/zeroframe-rpc/src/contract.rs` from `src/Zeroframe.Host/Contract.cs`. When you change a record in `Contract.cs`,
-`HostTests` fails until the generated `contract.rs` matches. Regenerate it with:
+`assets/licenses/RUST_NOTICES.txt` is embedded directly into `Zeroframe.exe` and verified by
+`scripts\update-rust-notices.ps1 -Check`. Whenever you add, remove or update a runtime crate in `Cargo.lock`, regenerate
+it with:
 
 ```powershell
-$env:ZEROFRAME_WRITE_CONTRACT = '1'; dotnet test Zeroframe.slnx; Remove-Item Env:ZEROFRAME_WRITE_CONTRACT
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-rust-notices.ps1
 ```
 
-`crates/zeroframe-rpc/src/mock.rs` (`MockRpcClient`) provides fictional hardware and realistic catalog, scanner, history
-and checklist fixtures so the desktop UI can be previewed (`--demo`) and tested headlessly without spawning
-`zeroframe.exe` or touching the host PC.
+`crates/zeroframe-core/src/api/mock.rs` (`MockBackend`) provides fictional hardware and realistic catalog, scanner,
+history and checklist fixtures so the desktop UI can be previewed (`--demo`) and tested headlessly without touching the
+host PC.
 
 ### Run
 
-- **Demo mode (fictional PC, no admin required).** Build the desktop app with `cargo build -p zeroframe-app` and run
-  `target\debug\zeroframe-app.exe --demo`. It renders the full native desktop UI on `MockRpcClient::demo()` without
-  spawning `zeroframe.exe` or reading this PC.
-- **Debug against the live host.** Build both `dotnet build Zeroframe.slnx -c Debug` and `cargo build -p zeroframe-app`,
-  then run `target\debug\zeroframe-app.exe`. A Debug build runs as you, without admin, so it refuses changes. When not
-  elevated, `spawn_trusted_host` in `crates/zeroframe-rpc/src/spawn.rs` resolves the sibling `zeroframe.exe` with a
-  Debug-only fallback to `src\Zeroframe.Cli\bin\Debug\net10.0-windows\zeroframe.exe` and starts `zeroframe.exe host --stdio`.
-- **Smoke verification.** Run `target\debug\zeroframe-app.exe --smoke` (with Debug `zeroframe.exe` built). It hydrates
-  the UI, exercises the read-only RPC endpoints against `zeroframe.exe host --stdio`, cycles through the screens, and
-  writes `smoke.log` next to `app.log` ending in `Result: 0 (passed)` or `Result: 1 (failed)`.
-- **Release.** `scripts\publish.ps1` builds the Release desktop binary (`cargo build -p zeroframe-app --release`,
-  embedding `manifests/app.manifest` with `requireAdministrator`, icon frames and `VS_VERSION_INFO` via pure-Rust COFF
-  `.rsrc` in `build.rs` / `coff_rsrc.rs`) and stages it as `Zeroframe.App.exe` beside the self-contained `zeroframe.exe`.
-  Release `Zeroframe.App.exe` asks for admin and resolves only the sibling `zeroframe.exe` in its own directory.
-- **The command line**: `src\Zeroframe.Cli\bin\Debug\net10.0-windows\zeroframe.exe`.
+- **Demo mode (fictional PC, no admin required).** Build the Debug binary with
+  `cargo build -p zeroframe-app --bin Zeroframe` and run `target\debug\Zeroframe.exe --demo`. It renders the full native
+  desktop UI on `MockBackend::demo()` in-process without reading or changing this PC.
+- **Debug live UI.** Run `target\debug\Zeroframe.exe`. A Debug build embeds `manifests/app.debug.manifest` (`asInvoker`)
+  and runs without admin, so it reads live hardware and catalog state while refusing changes.
+- **Smoke verification.** Run `target\debug\Zeroframe.exe --smoke`. It hydrates the UI against the in-process
+  `LiveBackend`, exercises the read-only endpoints, cycles through the screens, and writes `smoke.log` next to `app.log`
+  ending in `Result: 0 (passed)` or `Result: 1 (failed)`.
+- **Release.** `scripts\publish.ps1` builds the Release `Zeroframe.exe`
+  (`cargo build --locked --release -p zeroframe-app --bin Zeroframe`, embedding `manifests/app.manifest` with
+  `requireAdministrator`, icon frames and `VS_VERSION_INFO` via pure-Rust COFF `.rsrc` in `build.rs` / `coff_rsrc.rs`,
+  plus `LICENSE`, `THIRD_PARTY_NOTICES.md` and `assets/licenses/RUST_NOTICES.txt`) and stages it at
+  `publish\Zeroframe\Zeroframe.exe`.
+- **The command line:** `target\debug\Zeroframe.exe <command>` (or `publish\Zeroframe\Zeroframe.exe <command>`). Release
+  builds use the Windows GUI subsystem and attach to the parent console when invoked with a CLI verb, preserving
+  redirected stdout/stderr handles.
 
 The separate startup/debug `AppLog` (`crates/zeroframe-app/src/platform.rs`) writes `app.log` in
 `C:\ProgramData\Zeroframe\logs` when Zeroframe runs as administrator, and in `%LOCALAPPDATA%\Zeroframe\logs` otherwise.
@@ -279,49 +288,44 @@ This is not the private `changes.jsonl` diagnostic log.
 ### Publish
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -Zip publish\Zeroframe-win-x64.zip
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 ```
 
-`scripts\publish.ps1` builds both binaries for win-x64 into `publish\Zeroframe`: `Zeroframe.App.exe` (native Rust + Rune
-desktop app, no WebView2 or `ui/` payload) and `zeroframe.exe` (self-contained .NET 10 single-file executable, with
-`-p:EnableCompressionInSingleFile=true` by default; `-NoCompress` disables it). Passing `-Zip <path>` (for example,
-`-Zip publish\Zeroframe-win-x64.zip`) also creates a portable ZIP archive matching the verified updater's asset format
-(`crates/zeroframe-update/src/lib.rs`) and prints its size and SHA-256 digest.
+`scripts\publish.ps1` runs `scripts\update-rust-notices.ps1 -Check`, builds the single portable win-x64 Release binary
+`Zeroframe.exe` (no ZIP archive, no .NET runtime, no WebView2 or loose DLL payload; notices are embedded inside the
+executable), validates the staged binary with read-only `Zeroframe.exe status` and `Zeroframe.exe licenses`, and moves
+it into `publish\Zeroframe\Zeroframe.exe` with its size and SHA-256 digest.
 
-It stages `LICENSE`, `THIRD_PARTY_NOTICES.md`, and third-party dependency notices automatically under `licenses\`
-(`INVENTORY.txt` plus `.NET` and Rust dependency notices), failing closed on unmapped licenses. It validates the staged
-payload and runs the read-only `zeroframe.exe status` in a staging folder before replacing the previous publish.
 `-Output <folder>` selects a new or empty folder, or an earlier publish. A republish only replaces files listed in the
-previous `.zeroframe-publish` manifest; it refuses a collision with an unlisted file. Close the app before republishing.
-If an install move fails the script tries to restore the previous files and reports the backup location if restoration
-also fails. After a forced termination, check for the sibling staging and lock files before retrying.
+previous `.zeroframe-publish` manifest; it refuses a collision with an unlisted file. Close Zeroframe before
+republishing. If an install move fails the script tries to restore the previous file and reports the backup location if
+restoration also fails. After a forced termination, check for the sibling staging and lock files before retrying.
 `-ExecutionPolicy Bypass` lasts only for that PowerShell process.
 
-To benchmark packaging size and `zeroframe.exe` `status` / `plan` startup latency across compression and ReadyToRun
-variants in an isolated temporary folder (making no system changes; builds still write `src\*\obj`, `bin` and `target`):
+To benchmark Release binary size and `Zeroframe.exe status` / `plan` startup latency in an isolated temporary folder
+(making no system changes; builds still write `target`):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-publish.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-publish.ps1 -IncludeReadyToRun
 ```
 
-### Prepare a public Windows ZIP
+### Prepare a public Windows release
 
-Build from the exact public revision you intend to tag with
-`scripts\publish.ps1 -Zip publish\Zeroframe-win-x64.zip`, using a new output folder. The
-publisher stages Zeroframe's `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `licenses\` (`INVENTORY.txt` and dependency
-notices). Automated staging does not replace final
-[release dependency inventory and notice checks](docs/release-dependency-notices.md): review `licenses/INVENTORY.txt`
-and keep the applicable license and notice texts for the versions actually shipped with the release payload.
+Build from the exact public revision you intend to tag with `scripts\publish.ps1`, using a new output folder. Because
+Zeroframe ships as a single portable `Zeroframe.exe` with its notices embedded, run
+`scripts\update-rust-notices.ps1 -Check` and follow the
+[release dependency inventory and notice checks](docs/release-dependency-notices.md) to verify `Cargo.lock`,
+`THIRD_PARTY_NOTICES.md`, and `assets/licenses/RUST_NOTICES.txt`.
 
-Extract the final ZIP to a new folder on a disposable Windows 11 x64 machine without a separate .NET installation.
-Check the license and notice files in the extracted copy, run `zeroframe.exe status`, and open `Zeroframe.App.exe`
-(no WebView2 Runtime is required). Treat this as a separate check from Apply → History → Undo. Do not publish an old
-build, a republish folder containing personal files, or an archive that has not passed those release checks.
+Copy the final `Zeroframe.exe` to a new folder on a disposable Windows 11 x64 machine. Run `Zeroframe.exe status` and
+`Zeroframe.exe licenses`, then open `Zeroframe.exe` to verify the desktop UI and **Settings → Third-party licenses** (no
+.NET installation or WebView2 Runtime is required). Treat this as a separate check from Apply → History → Undo. Do not
+publish an old build, a republish folder containing personal files, or an executable that has not passed those release
+checks.
 
 ### Check the undo
 
-`scripts\undo-check.ps1` reads the state that Zeroframe's changes touch, runs `zeroframe revert --all` (which says
+`scripts\undo-check.ps1` reads the state that Zeroframe's changes touch, runs `Zeroframe.exe revert --all` (which says
 what it undoes and asks first), reads it again and reports every difference with the tweaks behind it. Run it in an
 admin terminal, on a PC where you mean to undo everything:
 
@@ -333,7 +337,7 @@ To compare with the PC as it was before Zeroframe, take a snapshot first and pas
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\undo-check.ps1 -SnapshotOnly -OutDir C:\zeroframe-baseline
-.\zeroframe setup
+.\Zeroframe.exe setup
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\undo-check.ps1 -Baseline C:\zeroframe-baseline\snapshot.json
 ```
 
@@ -342,29 +346,23 @@ game files and the Default user's profile, so check those by hand.
 
 ### CI
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) runs `scripts\gates.ps1` (Rust and .NET checks) on `windows-latest`
-only when explicitly started using **Actions → CI → Run workflow**. Pushes and pull requests do not start CI. These
-gates are shared with local runs: they run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace`, `cargo build`, then the Debug and Release .NET builds with warnings as errors, and the .NET
-tests. Each action it uses is pinned to a commit.
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs on `windows-latest` only when explicitly started using
+**Actions → CI → Run workflow**. Pushes and pull requests do not start CI. Each action it uses is pinned to a commit.
 
-Before the gates, CI checks the repository out with real symlinks (`core.symlinks true` on the elevated runner) and runs
-`scripts/agent-first-check.sh` in Git Bash: the agent-first check of `AGENTS.md`, the `.claude/skills` links into
-`.agents/skills`, the verify skill and the pull-request template. A `FAIL` or `ERROR` line fails the job. On a checkout
-without symlinks, such as Git for Windows without Developer Mode, the links are plain files and the check fails there.
-
-After the gates, CI runs `scripts\publish.ps1 -Output "$env:RUNNER_TEMP\Zeroframe" -VerifyBundledRuntime -SkipUiBuild`
-in Windows PowerShell (reusing the Release `target\release\zeroframe-app.exe` built during the UI gate). A publish
-failure fails the job, including missing `Zeroframe.App.exe`, `zeroframe.exe` or notices, loose `Zeroframe*.dll` files,
-or a failed read-only `zeroframe.exe status`. It also verifies that the published CLI uses its bundled CoreCLR. Its
-elapsed time is recorded in the log and job summary. CI never runs `setup` or `apply` through the packaged app or CLI.
-
-CI then runs the Debug desktop app's `--smoke` check against `zeroframe.exe host --stdio` (no WebView2 Runtime is
-required), followed by launching the packaged Release `Zeroframe.App.exe` and verifying clean startup and bundled
-CoreCLR host usage for the child `zeroframe.exe` process. Traces are not uploaded. This proves startup, RPC hydration,
-and bundled runtime resolution; it is not a clean Windows 11 acceptance test or an Apply/History/Undo test.
+1. **Build, gates, and smoke (`build` job):** checks the repository out with real symlinks (`core.symlinks true` on the
+   elevated runner), runs `scripts/agent-first-check.sh` in Git Bash (the agent-first check of `AGENTS.md`, the
+   `.claude/skills` links into `.agents/skills`, the verify skill and the pull-request template; a `FAIL` or `ERROR`
+   line fails the job), then runs `scripts\gates.ps1` with `ZEROFRAME_MACHINE_TESTS=1` (`cargo fmt --all -- --check`,
+   `cargo clippy --locked --workspace --all-targets -- -D warnings`, `scripts\update-rust-notices.ps1 -Check`,
+   `cargo test --locked --workspace`, and Debug + Release `Zeroframe.exe` builds). Next it publishes the single portable
+   `Zeroframe.exe` via `scripts\publish.ps1` (verifying read-only `status` and `licenses`), runs Debug
+   `Zeroframe.exe --smoke`, and launches the published Release `Zeroframe.exe` to verify clean startup and shutdown.
+2. **Throwaway-VM Apply & Undo (`vm-apply-undo` job):** runs on a separate disposable `windows-latest` runner to
+   exercise real elevated Apply → History → Undo end-to-end against Windows itself (taking a baseline snapshot, applying
+   tweaks with `Zeroframe.exe`, verifying History, reverting, and checking the post-undo diff), isolated from the main
+   build job so live OS mutations never leak into unit or packaging checks.
 
 Public releases are built and published by [.github/workflows/release.yml](.github/workflows/release.yml) when an
-annotated `v*.*.*` tag matching `Cargo.toml` and `Directory.Build.props` is pushed on a commit reachable from `main`:
-it runs the full Rust and .NET verification gates, builds and verifies `Zeroframe-win-x64.zip` via `scripts\publish.ps1`,
-and publishes a verified GitHub Release with the archive's SHA-256 digest.
+annotated `v*.*.*` tag matching `Cargo.toml` is pushed on a commit reachable from `main`: it runs the full pure-Rust
+verification gates (including `scripts\update-rust-notices.ps1 -Check`), builds and verifies the single portable
+`Zeroframe.exe` via `scripts\publish.ps1`, and publishes a verified GitHub Release with the executable's SHA-256 digest.

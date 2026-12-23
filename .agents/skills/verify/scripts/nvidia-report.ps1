@@ -18,7 +18,7 @@ $ErrorActionPreference = 'Stop'
 Assert-NotElevated 'nvidia report'
 
 $root = Get-RepoRoot
-$cli = Join-Path $root 'src\Zeroframe.Cli\bin\Debug\net10.0-windows\zeroframe.exe'
+$cli = Join-Path $root 'target\debug\Zeroframe.exe'
 if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
     Write-Host "nvidia report: no Debug CLI at $cli; build it first (B1)"
     exit 1

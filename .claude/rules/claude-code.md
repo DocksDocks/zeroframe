@@ -2,10 +2,10 @@
 
 ## Commands
 
-- `.claude/settings.json` lets the Bash and PowerShell tools run the reading `git` and `gh` commands, the builds, tests,
-  UI checks and `gates.ps1` without asking. `land.ps1`, `publish.ps1`, `undo-check.ps1` and anything that writes still
-  ask. Add allow rules only: on Windows with Git Bash, a Bash deny rule also turns the PowerShell tool off. Personal
-  rules go in `.claude/settings.local.json`, which git ignores.
+- `.claude/settings.json` lets the Bash and PowerShell tools run the reading `git` and `gh` commands, the Rust builds,
+  tests, lint checks and `gates.ps1` without asking. `land.ps1`, `publish.ps1`, `undo-check.ps1` and anything that
+  writes still ask. Add allow rules only: on Windows with Git Bash, a Bash deny rule also turns the PowerShell tool off.
+  Personal rules go in `.claude/settings.local.json`, which git ignores.
 
 ## Worktrees
 

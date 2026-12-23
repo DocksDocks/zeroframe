@@ -4,70 +4,90 @@ Where things are and how a change flows through them. Names are files or types; 
 README's Development section has the commands, and the
 [tweak-catalog skill](../.agents/skills/tweak-catalog/SKILL.md) the rules for tweaks, operations and handlers.
 
-Zeroframe ships as two binaries that share the same .NET engine: `Zeroframe.App.exe` is a native Rust + Rune desktop
-app (`crates/zeroframe-app`, with pure-Rust COFF `.rsrc` embedding, `ShareCordBR`-style chrome and a verified GitHub
-Releases updater in `crates/zeroframe-update`), and `zeroframe.exe` (`src/Zeroframe.Cli`) is the .NET 10 CLI that also
-serves `zeroframe host --stdio` over NDJSON JSON-RPC (`crates/zeroframe-rpc`). The service, automatic game sessions,
-and temporary display layout planning are not part of the portable release.
+Zeroframe is a pure-Rust single portable executable (`Zeroframe.exe`) split across five workspace crates:
+`zeroframe-core` (`#![forbid(unsafe_code)]`), `zeroframe-win` (Win32 / COM / NVAPI / `winsqlite3.dll`),
+`zeroframe-cli` (`#![forbid(unsafe_code)]`), `zeroframe-update` (verified GitHub Releases single-exe updater), and
+`zeroframe-app` (native Rust + Rune desktop UI, pure-Rust COFF `.rsrc` embedding, and unified `Zeroframe.exe` entry
+point). The GUI calls the engine directly in-process through the `Backend` trait (`crates/zeroframe-core/src/api/backend.rs`)—there
+is no child host process, no stdio RPC bridge, and no .NET or WebView2 Runtime dependency. Background service hosting,
+automatic game sessions, and temporary display layout planning remain deferred.
 
 ## How a change flows
 
-1. **Entry.** `zeroframe.exe` (`src/Zeroframe.Cli`: `Program.cs` → `CommandLine.cs` parses → `Commands*.cs` runs; `Session.cs`
-   creates what a command needs on first use) or the native desktop window (`crates/zeroframe-app`: `main.rs` → `lib.rs`
-   starts the trusted sibling `zeroframe.exe host --stdio` through `zeroframe_rpc::spawn::spawn_trusted_host`, exchanges
-   multiplexed NDJSON messages via `StdioRpcClient`, and `HostStdioCommand` in `src/Zeroframe.Cli/HostStdioCommand.cs`
-   redirects `Console.Out` to `Console.Error` and dispatches each request to `RpcDispatcher` in `src/Zeroframe.Host`).
-2. **What to change.** `TweakCatalog` loads and validates `Catalog/*.json` at startup and refuses to run on any error.
-   `SelectionResolver` (`Catalog/Selection.cs`) turns the saved selection into tweaks, and lists leftovers: changes in
-   effect that the selection no longer asks for.
-3. **The engine.** `TweakEngine` evaluates each operation, then for each change: Capture (exact prior state) → journal
-   entry saved as pending → Apply → entry saved as applied. Undo restores the snapshot, newest first by journal insertion.
-   An older snapshot of a fixed software registry value or Windows control-set value cannot overwrite an active newer
-   journal entry on that value. Those changes stay in effect until the newer entry is undone. An unreadable newer active
-   batch blocks older undo because its changes cannot be checked. Dynamic provider identities aren't inferred by this
-   check. One handler per
-   operation kind (`Engine/Handlers/*`), registered in `HandlerSet.CreateDefault` (`Engine/OperationHandler.cs`).
-   Before a tweaks batch's first change, after the restore point, `RegistryBackup` reads the registry values the run will
-   change and keeps them in memory; when the run ends, the engine writes the prior value of each registry write still in
-   effect (`RegistryWrites`: each target a change wrote, as a handler implementing `IReportsRegistryWrites` names them,
-   and no rollback put back) to a `.reg` file (`RegFile`) in the batch's admin-only folder (`IRegistryBackups`,
-   `%ProgramData%\Zeroframe\backups\<batch>`), elevated runs only. The file exists only after a run ends: after an
-   interrupted run, undo uses the journal and Windows' restore point. It goes once nothing of the batch is in effect,
-   unless a block is marked as what undo can't put back exactly (`RegistryBackup.Unresolved`: a rolled-back change's
-   leftovers, or a write `RegistryWrites.Inexact` names), whose only record it then is. Each marked block names its change
-   and write; after every undo the engine takes out the marked blocks whose write that undo put back, and after a full undo
-   everything unmarked (`RegistryBackup.AfterUndo`, `IRegistryBackups.Replace`), or deletes the file when it can't. It
-   deletes no key: keys the batch made are only named in notes, while they are there when the run ends. Session and probe
-   batches get none, and nothing imports it: undo runs from the journal.
-4. **The PC.** Handlers reach Windows only through `PlatformContext` (`Platform/Abstractions.cs`): `WindowsPlatform.Create`
-   builds the real one from `Platform/Windows/*`, and tests use `FakePlatform` (`tests/.../Fakes/FakePlatform.cs`).
-   `Guardrails.Check` (`Catalog/Guardrails.cs`) refuses operations that would break Vanguard, updates or Windows itself.
-5. **The journal.** `SqliteJournalStore` in `%ProgramData%\Zeroframe\zeroframe.db` (`Storage/ZeroframeDatabase.cs`,
-   Windows' own winsqlite3.dll, migrations keyed on `user_version`). Batches have a kind: tweaks (History, Undo
-   everything), session (a game session's changes) or probe (the Windows Update pause test). Every run that changes the
-   journal holds the change lease (`Storage/ChangeLease.cs`); the CLI and the app take it through `Sessions/LeaseHold.cs`,
-   which renews it, refuses with "Close the game first" or "Another Zeroframe change is running", and leaves alone what an
-   open game session holds. Session and Probe batches stay outside ordinary History/CLI undo.
+1. **Entry.** `crates/zeroframe-app/src/main.rs` hardens DLL search order (`platform::harden_dll_search_order()`) and
+   inspects the arguments with `zeroframe_app::is_gui_invocation`:
+   - **Desktop UI** (no arguments, or GUI/Rune flags such as `--demo`, `--smoke`, `--wait-pid`, `--cleanup-old`):
+     `zeroframe_app::run_gui()` opens the native Rune window backed in-process by `Arc<dyn Backend>`—`LiveBackend`
+     (`crates/zeroframe-core/src/api/live.rs`) wired to `WindowsPlatform::create()` in normal and `--smoke` runs, or
+     `MockBackend::demo()` (`crates/zeroframe-core/src/api/mock.rs`) in `--demo` mode. Push events (`ApplyRestorePoint`,
+     `ApplyProgress`, `ApplyFinished`, `ChangeError`) fan out via `EventHub` (`crates/zeroframe-core/src/api/backend.rs`).
+   - **CLI** (any CLI verb such as `plan`, `setup`, `apply`, `scan`, `nvidia`, `checklist`, `history`, `revert`,
+     `licenses`, or an unknown option): `main.rs` attaches to the parent console while preserving redirected
+     stdin/stdout/stderr handles and UTF-8 output code page, then calls `zeroframe_cli::run_live`
+     (`crates/zeroframe-cli/src/lib.rs` → `command_line.rs` parses → `commands/*.rs` runs; `session.rs` creates what a
+     command needs on first use).
+   - Release builds compile with `windows_subsystem = "windows"` and embed `manifests/app.manifest`
+     (`requireAdministrator`); Debug builds embed `manifests/app.debug.manifest` (`asInvoker`).
+2. **What to change.** `TweakCatalog` (`crates/zeroframe-core/src/catalog/tweak_catalog.rs`) loads and validates the
+   embedded `data/catalog/*.json` and `data/games/<id>/<id>.tweaks.json` files at startup and refuses to run on any
+   error. `SelectionResolver` (`crates/zeroframe-core/src/catalog/selection.rs`) turns the saved selection into tweaks,
+   and lists leftovers: changes in effect that the selection no longer asks for.
+3. **The engine.** `TweakEngine` (`crates/zeroframe-core/src/engine/tweak_engine.rs`) evaluates each operation, then for
+   each change: Capture (exact prior state) → journal entry saved as pending → Apply → entry saved as applied. Undo
+   restores the snapshot, newest first by journal insertion. An older snapshot of a fixed software registry value or
+   Windows control-set value cannot overwrite an active newer journal entry on that value
+   (`crates/zeroframe-core/src/engine/active_undo_history.rs`). Those changes stay in effect until the newer entry is
+   undone. An unreadable newer active batch blocks older undo because its changes cannot be checked. Dynamic provider
+   identities aren't inferred by this check. One handler per operation kind (`crates/zeroframe-core/src/engine/handlers/*`),
+   registered in `HandlerSet::create_default` (`crates/zeroframe-core/src/engine/handler.rs`).
+   Before a tweaks batch's first change, after the restore point, `RegistryBackup`
+   (`crates/zeroframe-core/src/engine/registry_backup.rs`) reads the registry values the run will change and keeps them
+   in memory; when the run ends, the engine writes the prior value of each registry write still in effect
+   (`RegistryWrites`: each target a change wrote and no rollback put back) to a `.reg` file (`reg_file.rs`) in the
+   batch's admin-only folder (`RegistryBackups`, `%ProgramData%\Zeroframe\backups\<batch>`), elevated runs only. The
+   file exists only after a run ends: after an interrupted run, undo uses the journal and Windows' restore point. It
+   goes once nothing of the batch is in effect, unless a block is marked as what undo can't put back exactly
+   (`Unresolved`: a rolled-back change's leftovers, or an inexact write), whose only record it then is. Each marked
+   block names its change and write; after every undo the engine takes out the marked blocks whose write that undo put
+   back, and after a full undo everything unmarked (`after_undo`, `RegistryBackups::replace`), or deletes the file when
+   it can't. It deletes no key: keys the batch made are only named in notes, while they are there when the run ends.
+   Session and probe batches get none, and nothing imports it: undo runs from the journal.
+4. **The PC.** Handlers reach Windows only through `PlatformContext` (`crates/zeroframe-core/src/platform/mod.rs`):
+   `WindowsPlatform::create` (`crates/zeroframe-win/src/windows_platform.rs`) builds the real one from
+   `crates/zeroframe-win/src/*`, and tests use `FakePlatform` (`crates/zeroframe-core/src/platform/fake.rs`).
+   `Guardrails::check` (`crates/zeroframe-core/src/catalog/guardrails.rs`) refuses operations that would break Vanguard,
+   updates or Windows itself.
+5. **The journal.** `SqliteJournalStore` (`crates/zeroframe-core/src/storage/journal_store.rs`) in
+   `%ProgramData%\Zeroframe\zeroframe.db` (`crates/zeroframe-core/src/storage/database.rs`, migrations keyed on
+   `user_version`), backed on Windows by `WinSqliteBackend` (`crates/zeroframe-win/src/winsqlite3.rs`), which
+   dynamically loads Windows' built-in `System32\winsqlite3.dll` with `LOAD_LIBRARY_SEARCH_SYSTEM32` (no bundled C
+   SQLite build). Batches have a kind: tweaks (History, Undo everything), session (a game session's changes) or probe
+   (the Windows Update pause test). Every run that changes the journal holds the change lease
+   (`crates/zeroframe-core/src/storage/change_lease.rs`); the CLI and the app take it through
+   `LeaseHold` (`crates/zeroframe-core/src/sessions/lease_hold.rs`), which renews it, refuses with "Close the game
+   first" or "Another Zeroframe change is running", and leaves alone what an open game session holds. Session and Probe
+   batches stay outside ordinary History/CLI undo.
 
-For targeted Tweaks undo, `TweakEngine.DependentUndoIds` follows transitive catalog dependencies, even through
-intermediate tweaks without pending entries, and adds only same-batch dependents still needing undo. Callers expand
-the target before `LeaseHold.Revert` so its resource keys cover them too. The engine restores dependents before
-prerequisites; a prerequisite remains undoable, with a reason, while any selected dependent entry still needs undo.
-`RevertResult.SucceededDependents` and `FailedDependents` separate completed attempts from incomplete ones, including
-partial failures, session holds, account skips and deadlines. Completion means no selected entry needs undo, not
-that intentionally kept changes were restored; `Kept` and `OtherAccounts` remain separate. Whole-batch, Session and
-Probe undo keep their existing restoration rules, with no cross-batch dependent expansion.
+For targeted Tweaks undo, `revert_selection::dependent_undo_ids` (`crates/zeroframe-core/src/engine/revert_selection.rs`)
+follows transitive catalog dependencies, even through intermediate tweaks without pending entries, and adds only
+same-batch dependents still needing undo. Callers expand the target before `LeaseHold::revert` so its resource keys
+cover them too. The engine restores dependents before prerequisites; a prerequisite remains undoable, with a reason,
+while any selected dependent entry still needs undo. `RevertResult.succeeded_dependents` and `failed_dependents`
+separate completed attempts from incomplete ones, including partial failures, session holds, account skips and
+deadlines. Completion means no selected entry needs undo, not that intentionally kept changes were restored; `kept` and
+`other_accounts` remain separate. Whole-batch, Session and Probe undo keep their existing restoration rules, with no
+cross-batch dependent expansion.
 
-`HostMethods.ListHistory` derives readable batches' counts, status, tweak details, `HistoryTweak.UndoWith` and
-`HistoryBatch.LastEntry` from one loaded `JournalBatch`, not mixed list/load metadata. Failed entries count;
-apply's RolledBack entries do not. `LastEntry` is the highest zero-based `Seq` across all entries, including
-rolled-back entries: `-1` for readable-empty, `null` only for unreadable. `history.revert` requires the displayed
-extent in `RevertParams`, for both targeted and whole-batch undo, and checks it before and after leasing.
-The CLI captures the extent before confirmation and rechecks under the lease before restoring anything.
+`LiveBackend::history_list` (`crates/zeroframe-core/src/api/live.rs`) derives readable batches' counts, status, tweak
+details, `HistoryTweak.undo_with` and `HistoryBatch.last_entry` from one loaded `JournalBatch`, not mixed list/load
+metadata. Failed entries count; apply's RolledBack entries do not. `last_entry` is the highest zero-based `seq` across
+all entries, including rolled-back entries: `-1` for readable-empty, `None` only for unreadable. `history_revert`
+requires the displayed extent in `RevertParams`, for both targeted and whole-batch undo, and checks it before and after
+leasing. The CLI captures the extent before confirmation and rechecks under the lease before restoring anything.
 Already-undone entries safely shrink the work; appended entries invalidate confirmation.
 
-`history.revertAll` requires `RevertAllParams.Batches` (`RevertBatchExtent`): the immutable complete active set,
-including unreadable batches with null extents. Under the global lease, it preflights every current active batch
+`history_revert_all` requires `RevertAllParams.batches` (`RevertBatchExtent`): the immutable complete active set,
+including unreadable batches with `None` extents. Under the global lease, it preflights every current active batch
 before restoring any, newest first from those loaded snapshots. New IDs, changed extents, unreadable-to-readable
 transitions and formerly readable batches that can no longer be read refuse the request. Duplicate IDs and extents
 below `-1` are invalid. Only absent or fully undone batches and already-undone entries may safely shrink the target;
@@ -75,129 +95,116 @@ still-unreadable batches stay skipped with errors. CLI `revert --all` uses the s
 
 History and Review freeze confirmation modal data, counts and kept-driver warnings rather than following background
 refreshes (`open_undo_batch`, `open_undo_single_tweak`, `open_undo_all`, `confirm_undo`, `cancel_undo_confirm` in
-`crates/zeroframe-app/src/state.rs`). Review loads `history.list`, freezes the finished batch's titles, remaining count
+`crates/zeroframe-app/src/state.rs`). Review loads `history_list`, freezes the finished batch's titles, remaining count
 and warnings, and passes its ID and extent together when confirming undo. Loading, missing, unreadable or undone
 history, a changed finished run, or a running change disables confirmation; Cancel sends no undo. A `historyChanged`
 refusal triggers refresh and requires a new confirmation, never an automatic token replacement or retry.
 
-`ChangeLease.TryAcquire` acquires a process-held `LeaseOwnerFile` beside the database (`.change-owner`) within the
-acquisition transaction and transfers it only on success to disposable `ChangeLeaseOwner`. Its exclusive
-`FileShare.None` handle stays held across sleep and timestamp expiry; `ChangeLease.Live` and session Open/Claim
-checks still treat the owner as live. After process death releases the handle, the remaining row follows the normal
-two-minute expiry policy. Only a sharing violation identifies a live owner; other I/O failures and held files with
-missing or inconsistent metadata refuse changes. Production's `secure: true` policy creates the sidecar atomically
-with an Administrators owner and protected Administrators/SYSTEM-only ACL, then validates existing ownership, ACL
-and file identity; links, redirection and unsafe files are refused, never relocked in place. Tests' explicit
-`secure: false` policy omits that ACL requirement, not locking. `LeaseHold`, `DriftGuard`, `SessionCoordinator`,
-`SessionLeftovers` and `UpdatePauseProbe` retain and deterministically dispose their acquired owner. Disposal
-releases only its own row and closes the handle even if database cleanup fails; failed acquisitions also close it.
+`ChangeLease::try_acquire` acquires a process-held lease owner sidecar beside the database (`.change-owner`) within the
+acquisition transaction and transfers it only on success to an owned handle dropped on release. Its exclusive handle
+stays held across sleep and timestamp expiry; live-lease and session Open/Claim checks still treat the owner as live.
+After process death releases the handle, the remaining row follows the normal two-minute expiry policy. Only a sharing
+violation identifies a live owner; other I/O failures and held files with missing or inconsistent metadata refuse
+changes. Production's `secure: true` policy creates the sidecar atomically with an Administrators owner and protected
+Administrators/SYSTEM-only ACL (`crates/zeroframe-win/src/security.rs`), then validates existing ownership, ACL and
+file identity; links, redirection and unsafe files are refused, never relocked in place. Tests' explicit `secure: false`
+policy omits that ACL requirement, not locking. `LeaseHold` and session cleanup retain and deterministically drop their
+acquired owner, releasing only their own row and closing the handle even if database cleanup fails.
 
 ## Change diagnostics
 
-`Engine/ChangeLog.cs` defines the optional `IChangeLog.TryWrite(in ChangeEvent)` sink. `TweakEngine` emits terminal
-tweak, apply, restore-point and per-batch revert outcomes, plus ordinary engine exceptions, independently of UI
-progress callbacks. It does not duplicate every journal entry. `ChangeDiagnostic` selects a fixed `ChangeMessage`
-and optional numeric error code; `ChangeOutcome` is separate from the Host contract's `ChangeStatus`.
+`crates/zeroframe-core/src/engine/change_event.rs` defines the optional `ChangeLog::try_write(&ChangeEvent)` sink.
+`TweakEngine` emits terminal tweak, apply, restore-point and per-batch revert outcomes, plus ordinary engine errors,
+independently of UI progress callbacks. It does not duplicate every journal entry. `ChangeDiagnostic` selects a fixed
+`ChangeMessage` and optional numeric error code; `ChangeOutcome` is separate from the API DTO's `ChangeStatus`.
 
-The CLI's `Session` supplies one `JsonChangeLog` with `ChangeProcess.Cli` to leased mutation engines; evaluation
-engines stay log-free. `Commands` sets `ApplyOptions.RunKind` to `Setup`, `Apply` or `ScanFix`. In the stdio host that
-backs the desktop app, `HostStdioCommand.Run` calls `HostServices.Create`, which supplies one `ChangeProcess.App` writer
-in `HostServices.ChangeLog`. `HostMethods` passes it to mutation engines and maps `plan.apply`, `setup.apply` and
-`scan.fix` to those run kinds. There is no second App writer. Named and global undo use `RevertOptions`, retaining
-confirmation, scope preflight and lease. Read-only, dry-run, unelevated, refused, cancelled and no-work frontend paths
-do not write diagnostics.
+The CLI's `Session` (`crates/zeroframe-cli/src/session.rs`) supplies one `JsonChangeLog` with `ChangeProcess::Cli` to
+leased mutation engines; evaluation engines stay log-free. CLI commands set `ApplyOptions.run_kind` to `Setup`, `Apply`
+or `ScanFix`. In the desktop app, `LiveBackend` supplies one `ChangeProcess::App` writer to mutation engines and maps
+`plan_apply`, `setup_apply` and `scan_fix` to those run kinds. There is no second App writer. Named and global undo use
+`RevertOptions`, retaining confirmation, scope preflight and lease. Read-only, dry-run, unelevated, refused, cancelled
+and no-work paths do not write diagnostics.
 
-`ChangeEvent.BatchId` links batch outcomes, including the app's reserved ID. It can describe an attempted batch that
-was never persisted; a required restore-point failure is one example. `RunId` is not a universal event ID:
-session workflows use their existing session ID across lifecycle and batch records; each accepted `revert --all` or
-`history.revertAll` invocation gets one fresh ID shared across its batch reverts. Ordinary apply and named undo leave
-it null. Logs are not an ordered audit journal and cannot authorize undo.
+`ChangeEvent.batch_id` links batch outcomes, including the app's reserved ID. It can describe an attempted batch that
+was never persisted; a required restore-point failure is one example. `run_id` is not a universal event ID: session
+workflows use their existing session ID across lifecycle and batch records; each accepted `revert --all` or
+`history_revert_all` invocation gets one fresh ID shared across its batch reverts. Ordinary apply and named undo leave it
+`None`. Logs are not an ordered audit journal and cannot authorize undo.
 
-Core's `SessionCoordinator`, `SessionLeftovers` and `UpdatePauseProbe` accept the same optional sink for existing
-session/probe engine work and lifecycle or cleanup outcomes. Session adoption means no reapply; session closure does
-not mean every change was restored, and incomplete undo is reported separately. `DriftGuard` records typed reapply,
-failure, kept or skipped outcomes against the original batch without creating a new snapshot. This is Core support,
-not a running service or new session/probe CLI or UI commands; those composition paths remain deferred.
-
-`Storage/JsonChangeLog.cs` opens storage lazily under `SecureDirectory.DefaultDataDirectory`:
-`%ProgramData%\Zeroframe\logs\changes.jsonl`, with one previous generation, `changes.jsonl.1`.
-Each file is at most 1 MiB (1,048,576 bytes). The logs directory and files are private to Administrators and SYSTEM;
-production has no configurable root or unelevated per-user fallback. `SecureFile` validates ownership, ACLs and file
-identity and refuses unsafe files or redirected paths. The stable exclusive `.changes-lock` sidecar serializes
-append and rotation across processes, is not replaced on release or rotation, and has a 250 ms contention timeout.
-An incomplete final line in either generation refuses further writes without tail repair or truncation.
-Normal flush and two-file rotation are not power-fail atomic.
+`crates/zeroframe-core/src/storage/change_log.rs` (`JsonChangeLog`) opens storage lazily under
+`%ProgramData%\Zeroframe\logs\changes.jsonl`, with one previous generation, `changes.jsonl.1`. Each file is at most
+1 MiB (1,048,576 bytes). The logs directory and files are private to Administrators and SYSTEM; production has no
+configurable root or unelevated per-user fallback. `crates/zeroframe-win/src/security.rs` validates ownership, ACLs and
+file identity and refuses unsafe files or redirected paths. The stable exclusive `.changes-lock` sidecar serializes
+append and rotation across processes, is not replaced on release or rotation, and has a 250 ms contention timeout. An
+incomplete final line in either generation refuses further writes without tail repair or truncation. Normal flush and
+two-file rotation are not power-fail atomic.
 
 The writer supplies schema version, UTC time and process; records contain reviewed IDs, kinds, outcomes, duration,
-fixed safe messages and optional numeric error codes. It never exports raw exception text, operation values,
-snapshots, user or computer names, SIDs, personal paths, command lines or tool output. Existing detailed History and
-on-screen errors are unchanged. After a failed write, an engine mutation suppresses further attempts until its next
-invocation. Writer warning callbacks run after its locks are released: CLI stderr or the app's separate startup/debug
-`AppLog` receives “Change log unavailable; undo history is separate.” Ordinary logging or warning failures must not
-alter results, rollback, UI completion or lease release. `AppLog` still writes `app.log`, with its existing
-unelevated LocalAppData fallback; it is not the change writer. SQLite and History remain the authoritative undo
-state, and an absent diagnostic record is not evidence that no change occurred.
+fixed safe messages and optional numeric error codes. It never exports raw exception text, operation values, snapshots,
+user or computer names, SIDs, personal paths, command lines or tool output. Existing detailed History and on-screen
+errors are unchanged. After a failed write, an engine mutation suppresses further attempts until its next invocation.
+Writer warning callbacks run after its locks are released: CLI stderr or the app's separate startup/debug `AppLog`
+receives “Change log unavailable; undo history is separate.” Ordinary logging or warning failures must not alter
+results, rollback, UI completion or lease release. `AppLog` still writes `app.log`, with its existing unelevated
+LocalAppData fallback; it is not the change writer. SQLite and History remain the authoritative undo state, and an
+absent diagnostic record is not evidence that no change occurred.
 
-## src/Zeroframe.Core
+## Workspace crates
 
-| Folder | What it holds |
+| Crate | What it holds |
 | --- | --- |
-| `Model` | `Tweak.cs`: tweaks and every operation record (`[JsonDerivedType]` per kind); `ZeroframeJson.cs` options |
-| `Catalog` | Tweak JSON by category; `TweakCatalog` (load, validate), `Selection.cs` (saved selection, resolver, leftovers, splits), `Guardrails.cs`, `Facts.cs` (hardware facts for `appliesWhen`), `DriverUpdates.cs` (the security-fix drivers setup installs, their pinned packages, and released entries undo still looks up), `PowerSettings.cs`, `NvidiaSettings.cs`, `AppPackages.cs`, `KnownApps.cs` |
-| `Engine` | `TweakEngine.cs` (evaluate, apply, revert, options), `Journal.cs` (batches, entries, `IJournalStore`), `ChangeLog.cs` (typed best-effort diagnostics), `OperationHandler.cs` (handler contract, `HandlerSet`), `Installs.cs` (install previews), `NewUsers.cs` (Default user hive), `ExplorerRestart.cs`, `OtherAccount.cs` (elevated as another admin: per-user changes left out), `RegistryBackup.cs` and `RegFile.cs` (the `.reg` copy of what a batch's registry changes replace), `Handlers/` |
-| `Platform` | `Abstractions.cs` (every interface handlers use), `Windows/` (real implementations, `NativeMethods.cs` P/Invoke), `IniDocument.cs`, `InfFile.cs`, `RegValue.cs` |
-| `Scan` | `Scanner.cs` (harmful or placebo tweaks other tools set, each with a fix tweak or instructions), `DriverAudit.cs`, `InterruptAudit.cs` (MSI), `KnownDrivers.cs`, `NvidiaAudit.cs` (the NVIDIA driver profile values that affect games, from one snapshot of the driver settings database, and the shader cache problems), `NvidiaNip.cs` (the customized driver profiles as an NVIDIA Profile Inspector file) |
-| `Checklist` | `ChecklistBuilder` matches local readings with supported settings, and shows a row only where its `appliesWhen` facts hold. `Checklist/*.json` and each game module's `<id>.checklist.json` supply instructions; `GameChecklist.cs` is how a module adds its rows (its settings, and core-section rows that read them); `FirmwareFixes.cs` compares the BIOS with the security floors in `Firmware/firmware-fixes.json`. The report keeps dated port events separate from tasks. `ChecklistHtml` renders both. |
-| `Games` | Game modules: `IGameModule.cs` (a game's parts: detection, the processes core changes wait for, settings with their checklist rows and CLI report, the game session), `GameModules.cs` (the registry, id rules), `GameCapture.cs`, `SettingCheck.cs`, `SessionOnlyGame.cs` (r6, lol). `Valorant/`, the first module: `ValorantModule`, its settings reader, checklist rows and report, `valorant.tweaks.json`, `valorant.checklist.json` |
-| `Storage` | SQLite database, journal, settings, session and drift stores; `ChangeLease.cs` (one writer of the journal at a time); `SecureDirectory.cs` (admin-only folders), `SecureFile.cs` (validated file access), `JsonChangeLog.cs` (bounded private JSON-lines diagnostics) |
-| `Sessions` | Game-session Core support (M4): `SessionCatalog` (the game modules' sessions, actions), `SessionSettings`, `SessionCoordinator` (state machine for the deferred service), `SessionStore`, `SessionLeftovers`, `UpdatePauseProbe` (the pause test), `EngineGate`, `ITrayLink`, `LeaseHold` (the lease a CLI or app run holds) |
-| `Drift` | DriftGuard: `DriftRouting` (re-apply, report or skip per operation kind), `DriftGuard`, `DriftSchedule`, `DriftStore`, `UserHiveRegistry` |
-| `Ipc` | Named-pipe infrastructure for the deferred service: `Messages.cs`, `FrameCodec.cs`, `PipeServer.cs`, `PipeDispatcher.cs`, `PipeServerPolicy.cs`, `PipeSecurityFactory.cs` |
-
-## The other projects and crates
-
-| Project / Crate | What it holds |
-| --- | --- |
-| `src/Zeroframe.Host` | `HostMethods*.cs` (every method the desktop UI calls, registered in `HostMethods.cs` and split by area across `HostMethods.Apply.cs`, `History.cs`, `Inventory.cs`, `Selection.cs`, `System.cs`), `Contract.cs` (the records they exchange), `RpcDispatcher.cs` (requests, replies, events, error codes), `HostServices.cs`, `RustContract.cs` (writes `crates/zeroframe-rpc/src/contract.rs`) |
-| `src/Zeroframe.Cli` | `zeroframe.exe`: `CommandLine.cs`, `Commands*.cs` (verb dispatch in `Commands.cs` and handlers in `Commands.Apply.cs`, `History.cs`, `Inspect.cs`, `Selection.cs`), `HostStdioCommand.cs` (`host --stdio` NDJSON bridge with `Console.Out` redirected to stderr and a 16 MiB per-line limit), `CliOutput.cs`, `Session.cs`, `PrintableWriter.cs` (the output rule: a control or format character from the PC prints as its code) |
-| `crates/zeroframe-app` | Native Rust + Rune desktop app (`Zeroframe.App.exe`): `main.rs` / `lib.rs` (lifecycle, `--demo`, `--smoke`, `--wait-pid`, `--cleanup-old`, single-instance guard, close/quit deferral while busy), `build.rs` + `coff_rsrc.rs` (pure-Rust AMD64 COFF `.rsrc` embedding for icon frames, `VS_VERSION_INFO`, and `manifests/app.manifest` / `app.debug.manifest`, plus MSVC `/DELAYLOAD`), `chrome.rs` (`ShareCordBR`-style frameless titlebar, sidebar, settings/update/license modals, toasts), `theme.rs` + `icons.rs` + `components.rs`, `state.rs` (`AppState`, off-UI-thread `rune::task::spawn` RPC and updater orchestration, headless synchronous path), `screens/` (one module per sidebar route: `overview`, `optimize`, `apps`, `review`, `checklist`, `history`, `game_session`), `platform.rs` (Win32 DWM dark mode, `WM_QUERYENDSESSION` guard, `SingleInstanceGuard`, unelevated Explorer COM URL/folder launching via `IShellWindows` / `IShellDispatch2` with clipboard fallback, atomic `ui-settings.json`, rolling `AppLog`), `smoke.rs` (`run_smoke_check`, `write_smoke_log`) |
-| `crates/zeroframe-rpc` | `client.rs` (`RpcTransport`, `StdioRpcClient`, multiplexed NDJSON framing, 16 MiB line cap, `EventHub`), `spawn.rs` (`spawn_trusted_host`, sibling-only path validation, reparse-point rejection, `GetFinalPathNameByHandleW` check, `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), `contract.rs` (generated from `Contract.cs` by `RustContract.cs`), `mock.rs` (`MockRpcClient` in-memory transport for `--demo` and headless tests) |
-| `crates/zeroframe-update` | Verified GitHub Releases updater: `winhttp.rs` (WinHTTP TLS downloads and strict release/redirect host allowlist), `cache.rs` (30-minute ETag cache and `DO_NOT_TRACK` suppression), `archive.rs` (verified ZIP extraction and required entry checks), `swap.rs` (staged binary swap, relaunch and old-binary cleanup), `semver.rs` |
-| `tests/Zeroframe.Core.Tests` | xUnit, one file per area (`EngineTests`, `CatalogTests`, `GuardrailTests`, `Session*Tests`, `DriftGuardTests`, `PipeTests`, `HostTests`, `HostStdioTests`, `CliChangeTests` …). `Fakes/` holds the fake platform and sources; `TempDatabase`/`TempFolder` give each test its own files |
-| `crates/zeroframe-app/tests` | Headless Rune UI tests (`ui_headless.rs`) driving `AppState` and screens against `MockRpcClient` |
+| `crates/zeroframe-core` | `#![forbid(unsafe_code)]`. Embedded JSON data (`data/catalog/*.json`, `data/checklist/*.json`, `data/checklist/firmware/firmware-fixes.json`, `data/games/valorant/*`) and all platform-independent logic:<br>- `model/`: `tweak.rs` (tweaks & `Operation` enum), `jsonc.rs`, `time.rs`<br>- `catalog/`: `tweak_catalog.rs`, `selection.rs`, `guardrails.rs`, `facts.rs`, `driver_updates.rs`, `power_settings.rs`, `nvidia_settings.rs`, `app_packages.rs`, `known_apps.rs`<br>- `engine/`: `tweak_engine.rs`, `handler.rs`, `handlers/*`, `journal.rs`, `active_undo_history.rs`, `revert_selection.rs`, `change_event.rs`, `installs.rs`, `new_users.rs`, `explorer_restart.rs`, `other_account.rs`, `registry_backup.rs`, `reg_file.rs`<br>- `platform/`: `mod.rs` (adapter traits and `PlatformContext`), `fake.rs` (`FakePlatform` & `fresh_install`), `ini.rs`, `inf.rs`<br>- `scan/`: `scanner.rs`, `driver_audit.rs`, `interrupt_audit.rs`, `known_drivers.rs`, `nvidia_audit.rs`, `nvidia_nip.rs`<br>- `checklist/`: `builder.rs`, `catalog.rs`, `firmware_fixes.rs`, `html.rs`<br>- `games/`: `mod.rs` (`GameModule`), `registry.rs` (`GameModules::all`), `capture.rs`, `valorant.rs`<br>- `storage/`: `database.rs`, `sqlite_trait.rs`, `journal_store.rs`, `settings_store.rs`, `change_lease.rs`, `change_log.rs`<br>- `sessions/` & `drift/`: `lease_hold.rs`, `catalog.rs`, `settings.rs`, `store.rs`, `leftovers.rs`, `drift/routing.rs`<br>- `api/`: `backend.rs` (`Backend` trait, `BackendError`, `EventHub`), `dto.rs` (shared DTOs & `BridgeEvent`), `live.rs` (`LiveBackend`, 30 s coalesced evaluation cache, concurrency lanes, `historyChanged` preflight, background apply worker), `mock.rs` (`MockBackend::demo()` & `NoopBackend`) |
+| `crates/zeroframe-win` | Windows implementations wired in `windows_platform.rs`: `winsqlite3.rs` (dynamic `System32\winsqlite3.dll`), `security.rs` (admin-only ACLs, `SecureFs`, reparse-safe `driver_folders::delete_tree`), `registry.rs`, `default_user_hive.rs`, `services.rs`, `scheduled_tasks.rs`, `appx.rs`, `onedrive.rs`, `optional_features.rs`, `power.rs`, `net_adapters.rs`, `device_control.rs`, `pci_devices.rs`, `devnodes.rs`, `displays.rs`, `pointer.rs`, `qos.rs`, `firewall.rs`, `defender.rs`, `memory_agent.rs`, `nvapi.rs`, `device_drivers.rs`, `windows_update.rs`, `driver_catalog.rs`, `processes.rs` (no `OpenProcess`), `accounts.rs`, `management.rs`, `powershell.rs`, `restart.rs`, `shell.rs`, `wmi.rs`, `scan_sources.rs`, `checklist_sources.rs` |
+| `crates/zeroframe-cli` | `#![forbid(unsafe_code)]`. `lib.rs` (`run_live`), `command_line.rs`, `commands/*.rs` (verb dispatch in `mod.rs`; `apply.rs`, `history.rs`, `inspect.rs`, `selection.rs`, `game.rs`), `session.rs`, `printable.rs` (control/format characters print as escape codes), `save_file.rs` (atomic temp-file save) |
+| `crates/zeroframe-update` | Verified GitHub Releases single-exe (`Zeroframe.exe`) updater: `winhttp.rs` (WinHTTP TLS downloads, strict release/redirect host allowlist, PE64 AMD64 verification, SHA-256 check), `cache.rs` (30-minute ETag cache and `DO_NOT_TRACK` suppression), `secure_dir.rs` (admin-only staging directory), `swap.rs` (atomic binary swap, relaunch via `--wait-pid` / `--cleanup-old`), `semver.rs` |
+| `crates/zeroframe-app` | Single portable `Zeroframe.exe`: `main.rs` (DLL search hardening, GUI vs CLI dispatch, parent console attachment preserving redirections), `lib.rs` (Rune app lifecycle, `--demo`, `--smoke`, `--wait-pid`, `--cleanup-old`, single-instance guard, close/quit deferral while busy), `build.rs` + `coff_rsrc.rs` (pure-Rust AMD64 COFF `.rsrc` embedding for icon frames, `VS_VERSION_INFO`, `manifests/app.manifest` / `app.debug.manifest`, and MSVC `/DELAYLOAD`), `chrome.rs` (`ShareCordBR`-style frameless titlebar, sidebar, settings/update/license modals, `embedded_licenses_text()`), `theme.rs` + `icons.rs` + `components.rs`, `state.rs` (`AppState`, off-UI-thread `rune::task::spawn` backend and updater orchestration, headless synchronous path), `screens/` (`overview`, `optimize`, `apps`, `review`, `checklist`, `history`, `game_session`), `platform.rs` (Win32 DWM dark mode, `WM_QUERYENDSESSION` guard, `SingleInstanceGuard`, unelevated Explorer COM URL/folder launching via `IShellWindows` / `IShellDispatch2` with clipboard fallback, atomic `ui-settings.json`, rolling `AppLog`), `smoke.rs` (`run_smoke_check`, `write_smoke_log`) |
 
 Unreadable completion events refresh History and fail the matching active change, or recover it when no usable batch
 ID is available, without claiming success. Empty IDs use this recovery even when the event decodes cleanly; an
-unreadable apply result cannot offer undo. `null` still identifies global undo. Only a matching or unidentified apply
+unreadable apply result cannot offer undo. `None` still identifies global undo. Only a matching or unidentified apply
 completion releases an external apply's lock, never an undo completion.
 
 ## Tests that matter most
 
-- `EngineTests.Applying_the_whole_catalog_and_reverting_restores_every_value`: every tweak applied to a fresh-install fake,
-  the journal reloaded from SQLite, everything reverted, and the fake's dump compared byte for byte. A new tweak or
-  handler that doesn't undo cleanly fails here.
-- `CatalogTests` and `GuardrailTests`: the catalog rules and the operations Zeroframe refuses.
-- `HostTests` and `HostStdioTests`: `crates/zeroframe-rpc/src/contract.rs` must match `Contract.cs` (regenerate it with
-  `ZEROFRAME_WRITE_CONTRACT=1`, see README), and `HostStdioCommand` must keep stdout strictly NDJSON while enforcing line
-  limits and shutdown grace.
-- `cargo test --workspace`: unit and integration tests across `zeroframe-rpc` (framing, trusted sibling spawner, mock),
-  `zeroframe-update` (host allowlist, SHA-256 verification, ZIP extraction, swap), and `zeroframe-app` (COFF `.rsrc`
-  emitter, smoke report, and headless Rune UI flows in `tests/ui_headless.rs`).
-- Some tests read this PC (devices, displays, NVIDIA profiles, sessions) without changing anything. CI's runners are
-  elevated and local runs aren't: a test that depends on file owners or admin rights sets them up itself. A test that
-  reads the NVIDIA driver (`[NvidiaGpuFact]`) is skipped on a PC without an NVIDIA GPU, so a run can tell that it did
-  not run. A test that makes a hard link or sets an access control list in the temporary folder (`[NtfsOrRefsTheory]`)
-  is skipped where that folder is not on NTFS or ReFS.
-- Tests that change Windows itself, on throwaway objects (`[MachineFact]`, `WindowsPowerTests` say), run only in CI: they
-  are skipped unless `GITHUB_ACTIONS` is `true` and `ZEROFRAME_MACHINE_TESTS` is `1`, which `ci.yml` sets.
+- `crates/zeroframe-win/tests/engine_roundtrip.rs`:
+  `applying_the_whole_catalog_and_reverting_restores_every_value_current_user` and `_new_users` apply every tweak to
+  `FakePlatform::fresh_install`, reload the journal from real SQLite (`winsqlite3.dll`), revert everything, and
+  compare the fake's dump byte for byte. Also covers transitive dependent undo, active-undo-history collision checks,
+  registry backup `.reg` round-trips, `LiveBackend` 22-method / 4-event round-trip, and `historyChanged` preflight.
+- `crates/zeroframe-core/tests/catalog_and_guardrails.rs` and `handlers_and_scan.rs`: catalog schema rules, guardrails,
+  game modules, drift routing, scanner rules, and handler unit tests.
+- `crates/zeroframe-win/tests/repo_invariants.rs`: `.claude/skills` ↔ `.agents/skills` parity (`agent_skill_links`),
+  production security source audit (`security_source_audit`: no `OpenProcess`, no `AcceptEula`/`SetIsForced`, no
+  `remove_dir_all` in `driver_folders`, WinHTTP-only downloads, `#![forbid(unsafe_code)]` in core and CLI), and Windows
+  PowerShell 5.1 verification of `.agents/skills/verify/scripts`.
+- `crates/zeroframe-cli/tests/cli_tests.rs`, `crates/zeroframe-update`, and `crates/zeroframe-app/tests/ui_headless.rs`:
+  CLI parsing/dispatch/printable output, updater allowlist/SHA-256/PE64/swap verification, COFF `.rsrc` emitter, and
+  headless Rune UI flows against `MockBackend`.
+- Some `zeroframe-win` tests read this PC (devices, displays, NVIDIA profiles) without changing anything. Tests that
+  mutate throwaway Windows objects (`crates/zeroframe-win/tests/machine_tests.rs`) run only when `GITHUB_ACTIONS=true`
+  and `ZEROFRAME_MACHINE_TESTS=1` (which `ci.yml` sets). CI also runs a separate `vm-apply-undo` throwaway-VM job to
+  exercise real elevated Apply → History → Undo end to end.
 
 ## Adding things
 
-- **A tweak or an operation kind:** the tweak-catalog skill's checklists (record, handler, fake, `HandlerSet`, guardrail,
-  drift route, fresh-install seed).
-- **A method the UI calls:** the record in `Contract.cs`, the method in `HostMethods*.cs` (registered in `HostMethods.cs`),
-  regenerate `crates/zeroframe-rpc/src/contract.rs` (`ZEROFRAME_WRITE_CONTRACT=1`), update `MockRpcClient` in
-  `crates/zeroframe-rpc/src/mock.rs`, then wire `crates/zeroframe-app/src/state.rs` and the screen in
-  `crates/zeroframe-app/src/screens/`.
-- **A checklist item:** Add supported settings to `ChecklistBuilder`. Add instructions to `Checklist/*.json`, or a game's to its `<id>.checklist.json`, with `appliesWhen`: the facts the row needs, in the tweaks' language (`[]` for every PC, a game's settings fact for a row that reads them). The builder shows a row only where they hold, so no rule tests a fact in code. Write the steps by hand, since the builder puts Setup's step first, and give the row its tweak only where the engine would make that tweak (`TweakEngine.Makes`: it applies to the PC, and isn't a user tweak while Zeroframe runs as another account). Omit the item when the probe fails, the device does not match, the result is informational, or it depends on an assumed default. Only visible tasks accept new marks.
-- **A game:** a module in `src/Zeroframe.Core/Games/<Game>/` implementing `IGameModule` (a part the game lacks is null), its line in `GameModules.All`, its `<id>.tweaks.json` and `<id>.checklist.json`; nothing else changes. A game Zeroframe supports only with game sessions is a `SessionOnlyGame`. The tweak-catalog skill's Game modules section has the rules; game policy (anti-cheat guards, the Defender exclusion) stays in core.
+- **A tweak or an operation kind:** follow the [tweak-catalog skill](../.agents/skills/tweak-catalog/SKILL.md)
+  checklists (variant in `Operation`, handler, `FakePlatform`, `HandlerSet`, `Guardrails`, `DriftRouting`,
+  `RegistryBackup`, `FakePlatform::fresh_install`).
+- **A backend method or UI flow:** add the DTO in `crates/zeroframe-core/src/api/dto.rs`, the trait method in
+  `crates/zeroframe-core/src/api/backend.rs`, implement it in `LiveBackend` (`live.rs`) and `MockBackend` (`mock.rs`),
+  then wire `crates/zeroframe-app/src/state.rs`, the screen in `crates/zeroframe-app/src/screens/`, and a headless test
+  in `crates/zeroframe-app/tests/ui_headless.rs`.
+- **A checklist item:** add supported settings to `ChecklistBuilder` (`crates/zeroframe-core/src/checklist/builder.rs`).
+  Add instructions to `crates/zeroframe-core/data/checklist/*.json`, or a game's to its `<id>.checklist.json`, with
+  `appliesWhen`: the facts the row needs, in the tweaks' language (`[]` for every PC, a game's settings fact for a row
+  that reads them). The builder shows a row only where they hold, so no rule tests a fact in code. Write the steps by
+  hand, since the builder puts Setup's step first, and give the row its tweak only where the engine would make that tweak
+  (`TweakEngine::makes`: it applies to the PC, and isn't a user tweak while Zeroframe runs as another account). Omit
+  the item when the probe fails, the device does not match, the result is informational, or it depends on an assumed
+  default. Only visible tasks accept new marks.
+- **A game:** implement `GameModule` (`crates/zeroframe-core/src/games/mod.rs`) in `crates/zeroframe-core/src/games/<id>.rs`,
+  register one line in `GameModules::all` (`registry.rs`), and add `crates/zeroframe-core/data/games/<id>/<id>.tweaks.json`
+  and `<id>.checklist.json`; nothing else changes. A game Zeroframe supports only with game sessions is a
+  `SessionOnlyGame`. The tweak-catalog skill's Game modules section has the rules; game policy (anti-cheat guards, the
+  Defender exclusion) stays in core.

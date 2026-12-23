@@ -4,19 +4,22 @@ The MIT license at the repository root applies to original Zeroframe material. T
 and dependencies retain their own licenses.
 
 - [Win11Debloat](https://github.com/Raphire/Win11Debloat): MIT. The copyright and permission notice for
-  the app catalog reference is included below and retained in `src/Zeroframe.Core/Catalog/KnownApps.cs`.
+  the app catalog reference is included below and retained in
+  [known_apps.rs](crates/zeroframe-core/src/catalog/known_apps.rs).
 - [docks-kit](https://github.com/DocksDocks/docks-kit): MIT, copyright 2026 DocksDocks. The copied agent-first
   checks in [agent-first-check.sh](scripts/agent-first-check.sh) are under that license. See the notice below.
 - [NVIDIA Profile Inspector](https://github.com/Orbmu2k/nvidiaProfileInspector): MIT, copyright 2016 Orbmu2k. The `.nip`
-  file that [NvidiaNip.cs](src/Zeroframe.Core/Scan/NvidiaNip.cs) writes has the XML shape of its profile export, and
-  [NvidiaNipTests.cs](tests/Zeroframe.Core.Tests/NvidiaNipTests.cs) copies that shape to read the file as it does.
-  [NvidiaAudit.cs](src/Zeroframe.Core/Scan/NvidiaAudit.cs) takes the ID and the values of SILK Smoothness from its
-  `Reference.xml`. See the notice below.
+  file that [nvidia_nip.rs](crates/zeroframe-core/src/scan/nvidia_nip.rs) writes (and tests) has the XML shape of its
+  profile export. [nvidia_audit.rs](crates/zeroframe-core/src/scan/nvidia_audit.rs) takes the ID and the values of SILK
+  Smoothness from its `Reference.xml`. See the notice below.
 - [anomalyco/rune](https://github.com/anomalyco/rune) (`rev 4ce0eb7800e05c5a57cb05ca5437dd4ec06706e5`): MIT, copyright
   2026 Anomaly. The native desktop UI in `crates/zeroframe-app` is built on Rune. See the notice below.
-- .NET and Rust package references are recorded in the project files and
-  [Cargo.lock](Cargo.lock). Their respective license terms apply, including to components
-  redistributed in a release.
+- Rust crate dependencies are recorded in [Cargo.lock](Cargo.lock), and their consolidated runtime license and notice
+  texts are generated into [assets/licenses/RUST_NOTICES.txt](assets/licenses/RUST_NOTICES.txt) and embedded directly
+  into `Zeroframe.exe` (viewable via **Settings → Third-party licenses** or `Zeroframe.exe licenses`). Their respective
+  license terms apply to components compiled into a release.
+- SQLite journal and settings storage dynamically loads Windows' built-in `System32\winsqlite3.dll`
+  ([winsqlite3.rs](crates/zeroframe-win/src/winsqlite3.rs)); Zeroframe does not ship or redistribute SQLite.
 
 ## anomalyco/rune MIT notice
 
