@@ -1608,7 +1608,9 @@ fn wait_for_apply_finished(
     batch_id: &str,
 ) -> Vec<BridgeEvent> {
     let mut events = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    // `setup_apply` runs ~96 tweaks with `PRAGMA synchronous = FULL` alongside parallel
+    // whole-catalog round-trip tests, which takes >15s on virtualized CI disks.
+    let deadline = std::time::Instant::now() + Duration::from_secs(180);
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         assert!(
