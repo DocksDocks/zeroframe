@@ -43,6 +43,7 @@ const satisfiedCheck = {
   why: "A higher refresh rate can reduce display latency.",
   steps: [],
   sources: [],
+  tweak: null,
 } satisfies ChecklistItem
 const halfDuplexCheck = {
   id: "network.link-speed",
@@ -56,6 +57,7 @@ const halfDuplexCheck = {
   why: "Windows reports the negotiated settings of the Ethernet link.",
   steps: [],
   sources: [],
+  tweak: null,
 } satisfies ChecklistItem
 
 beforeAll(async () => {
@@ -212,6 +214,7 @@ it("names each game's account and section from the report's games", async () => 
     why: "VSync waits for the screen.",
     steps: [],
     sources: [],
+    tweak: null,
   } satisfies ChecklistItem
   await renderChecklist(null, {
     items: [gameSetting],

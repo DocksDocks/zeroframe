@@ -182,7 +182,6 @@ export type TweakIdsParams = typeof TweakIdsParams.Type
 export const PackagePreview = Schema.Struct({
   name: Schema.String,
   publisher: Schema.String,
-  signer: Schema.String,
   source: Schema.String,
   current: Schema.String,
   target: Schema.String,
@@ -520,7 +519,7 @@ export const ChecklistItem = Schema.Struct({
   why: Schema.String,
   steps: Schema.Array(Schema.String),
   sources: Schema.Array(Source),
-  tweak: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  tweak: Schema.NullOr(Schema.String),
 })
 export type ChecklistItem = typeof ChecklistItem.Type
 

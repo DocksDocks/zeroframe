@@ -21,6 +21,13 @@ public static class TypeScriptContract
         var writer = new Writer();
         foreach (var method in methods)
         {
+            writer.Classify(method.Params, inParams: true);
+            writer.Classify(method.Result, inParams: false);
+        }
+        foreach (var e in events)
+            writer.Classify(e.Payload, inParams: false);
+        foreach (var method in methods)
+        {
             writer.Reference(method.Params);
             writer.Reference(method.Result);
         }
@@ -96,8 +103,52 @@ public static class TypeScriptContract
         private readonly Dictionary<Type, string> _names = [];
         private readonly HashSet<string> _taken = new(StringComparer.Ordinal);
         private readonly HashSet<Type> _declaring = [];
+        private readonly HashSet<Type> _inParams = [];
+        private readonly HashSet<Type> _inOutput = [];
+        private readonly HashSet<Type> _seenParams = [];
+        private readonly HashSet<Type> _seenOutput = [];
 
         public List<string> Declarations { get; } = [];
+
+        /// <summary>Records whether each reachable object type appears in request parameters, responses/events, or both.</summary>
+        public void Classify(Type? type, bool inParams)
+        {
+            if (type is null)
+                return;
+            if (Nullable.GetUnderlyingType(type) is { } inner)
+            {
+                Classify(inner, inParams);
+                return;
+            }
+            if (IsScalarOrEnum(type))
+                return;
+
+            var seen = inParams ? _seenParams : _seenOutput;
+            if (!seen.Add(type))
+                return;
+
+            var info = ZeroframeJson.Options.GetTypeInfo(type);
+            switch (info.Kind)
+            {
+                case JsonTypeInfoKind.Enumerable:
+                case JsonTypeInfoKind.Dictionary:
+                    Classify(info.ElementType, inParams);
+                    break;
+                case JsonTypeInfoKind.Object:
+                    (inParams ? _inParams : _inOutput).Add(type);
+                    foreach (var property in info.Properties)
+                        Classify(property.PropertyType, inParams);
+                    break;
+            }
+        }
+
+        private static bool IsScalarOrEnum(Type type) =>
+            type == typeof(string) || type == typeof(DateTimeOffset) || type == typeof(DateTime) || type == typeof(Guid)
+            || type == typeof(bool)
+            || type == typeof(sbyte) || type == typeof(byte) || type == typeof(short) || type == typeof(ushort)
+            || type == typeof(int) || type == typeof(uint) || type == typeof(long) || type == typeof(ulong)
+            || type == typeof(float) || type == typeof(double) || type == typeof(decimal)
+            || type.IsEnum;
 
         /// <summary>The schema for a type, declaring records and enums the first time they appear.</summary>
         public string Reference(Type? type)
@@ -166,8 +217,14 @@ public static class TypeScriptContract
                 var schema = Reference(property.PropertyType);
                 if (!property.PropertyType.IsValueType && property.IsGetNullable)
                     schema = $"Schema.NullOr({schema})";
-                if (property.AssociatedParameter is { HasDefaultValue: true })
-                    schema = $"Schema.optionalKey({schema})";
+                if (!property.IsRequired && property.AssociatedParameter is { HasDefaultValue: true })
+                {
+                    if (_inParams.Contains(type) && _inOutput.Contains(type))
+                        throw new NotSupportedException(
+                            $"{type.Name}.{property.Name} has a default value on a type used in both requests and responses.");
+                    if (_inParams.Contains(type))
+                        schema = $"Schema.optionalKey({schema})";
+                }
                 text.Append($"  {PropertyKey(property.Name)}: {schema},\n");
             }
             return text.Append($"}})\nexport type {type.Name} = typeof {type.Name}.Type\n").ToString();

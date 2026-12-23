@@ -18,6 +18,7 @@ const item = (
   why: "",
   steps: [],
   sources: [],
+  tweak: null,
 })
 
 const zero = { toChange: 0, optional: 0, disputed: 0, fine: 0 }

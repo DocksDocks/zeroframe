@@ -6,7 +6,6 @@ namespace Zeroframe.Core.Engine;
 
 /// <summary>What a pending driver install puts on the PC, as the question before a run lists it.</summary>
 /// <param name="Name">The driver, e.g. "AMD PSP driver".</param>
-/// <param name="Signer">Who signed the drivers these devices run now; the new package's signature isn't read here.</param>
 /// <param name="Source">
 /// Where the run takes it from: Windows Update, or when it offers nothing newer the Update Catalog package the list pins.
 /// </param>
@@ -24,7 +23,7 @@ namespace Zeroframe.Core.Engine;
 /// <param name="Disruption">What stops working while it installs, without a full stop; null when nothing does.</param>
 /// <param name="CloseFirst">Games running now that must close first, as installing restarts the device.</param>
 /// <param name="Recheck">Titles of the tweaks a new driver may reset, which Zeroframe checks again after it.</param>
-public sealed record PackagePreview(string Name, string Publisher, string Signer, string Source, string Current, string Target,
+public sealed record PackagePreview(string Name, string Publisher, string Source, string Current, string Target,
     string Expected, string Download, string Licence, bool Restart, bool MayRestart, bool StaysOnUndo, string UndoNote,
     string? Disruption, IReadOnlyList<string> CloseFirst, IReadOnlyList<string> Recheck);
 
@@ -57,7 +56,7 @@ public static class Installs
             || DriverUpdates.Find(op.Driver) is not { } driver)
             return null;
         var keep = driver.Undo == DriverUndo.Keep;
-        return new PackagePreview(driver.Name, driver.Publisher, DriverUpdates.Signer, driver.Catalog.Count > 0 ? WindowsUpdateOrCatalog : WindowsUpdateOnly,
+        return new PackagePreview(driver.Name, driver.Publisher, driver.Catalog.Count > 0 ? WindowsUpdateOrCatalog : WindowsUpdateOnly,
             pending.Evaluation.Current, pending.Evaluation.Target, driver.Expected, driver.Download, Licence,
             Restart: driver.Restart == DriverRestart.Required,
             MayRestart: driver.Restart == DriverRestart.IfWindowsAsks,

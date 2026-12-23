@@ -125,7 +125,6 @@ export interface DriverInstall {
 
 const LICENCE =
   "No licence to accept: Zeroframe skips any update that asks for one."
-const SIGNER = "Microsoft Windows Hardware Compatibility Publisher"
 /** Installs.WindowsUpdateOrCatalog: the PSP fix pins an Update Catalog package. */
 const SOURCE =
   "Windows Update, or Microsoft's Update Catalog if Windows Update doesn't offer it and no organization or update policy manages this PC"
@@ -141,7 +140,6 @@ export const driverInstalls: Record<string, DriverInstall> = {
     package: {
       name: "AMD PSP driver",
       publisher: "AMD",
-      signer: SIGNER,
       source: SOURCE,
       expected: "5.46.0.0 (Update Catalog, checked 2026-10-29)",
       download: "about 338 KB",
@@ -590,6 +588,7 @@ function item(input: ItemInput): ChecklistItem {
     done: false,
     optional: false,
     sources: [],
+    tweak: null,
     ...input,
   }
 }
