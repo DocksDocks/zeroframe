@@ -1,0 +1,43 @@
+// BIOS releases that fixed published security flaws, per board and revision line. Every older release of a line still
+// has the flaw. Versions come from each line's release notes on the maker's support page (read 2026-10-28); each fix
+// links the CPU vendor's bulletin for its CVE. Rev 1.5 of this board has had one release, which already carries the
+// newest fix. FirmwareFixes reads this file and compares the PC's SMBIOS board and BIOS version with it.
+[
+  {
+    "makers": ["Gigabyte", "Gigabyte Technology Co., Ltd."],
+    "product": "B550M AORUS ELITE",
+    "lines": [
+      {
+        "revisions": "1.0/1.1/1.2",
+        "versions": "^F(?<major>[0-9]+)(?<minor>[a-z]?)\\z",
+        "supportPage": "https://www.gigabyte.com/Motherboard/B550M-AORUS-ELITE-rev-10-11-12/support#support-dl-bios",
+        "fixes": [
+          { "version": "F20d", "flaw": "the Sinkclose SMM flaw", "cve": "CVE-2023-31315", "source": { "label": "AMD: SMM Lock Bypass (AMD-SB-7014)", "url": "https://www.amd.com/en/resources/product-security/bulletin/amd-sb-7014.html" } },
+          { "version": "F20g", "flaw": "the microcode signature flaw", "cve": "CVE-2024-36347", "source": { "label": "AMD: CPU Microcode Signature Verification Vulnerability (AMD-SB-7033)", "url": "https://www.amd.com/en/resources/product-security/bulletin/amd-sb-7033.html" } },
+          { "version": "F21", "flaw": "the TPM 2.0 out-of-bounds read", "cve": "CVE-2025-2884", "source": { "label": "AMD: TPM Reference Implementation (AMD-SB-4011)", "url": "https://www.amd.com/en/resources/product-security/bulletin/amd-sb-4011.html" } },
+          { "version": "F22d", "flaw": "AMD's fTPM errata", "cve": "CVE-2026-6726", "source": { "label": "AMD: TPM Reference Code Errata (AMD-SB-7064)", "url": "https://www.amd.com/en/resources/product-security/bulletin/amd-sb-7064.html" } }
+        ]
+      },
+      {
+        "revisions": "1.3",
+        // FB was the first; later letters keep the pattern. FA plus a number is rev 1.5's.
+        "versions": "^F(?<major>[B-Z])(?<minor>[a-z]?)\\z",
+        "supportPage": "https://www.gigabyte.com/Motherboard/B550M-AORUS-ELITE-rev-13/support#support-dl-bios",
+        "fixes": [
+          { "version": "FFc", "flaw": "the Sinkclose SMM flaw", "cve": "CVE-2023-31315", "source": { "label": "AMD: SMM Lock Bypass (AMD-SB-7014)", "url": "https://www.amd.com/en/resources/product-security/bulletin/amd-sb-7014.html" } },
+          { "version": "FFf", "flaw": "the microcode signature flaw", "cve": "CVE-2024-36347", "source": { "label": "AMD: CPU Microcode Signature Verification Vulnerability (AMD-SB-7033)", "url": "https://www.amd.com/en/resources/product-security/bulletin/amd-sb-7033.html" } },
+          { "version": "FG", "flaw": "the TPM 2.0 out-of-bounds read", "cve": "CVE-2025-2884", "source": { "label": "AMD: TPM Reference Implementation (AMD-SB-4011)", "url": "https://www.amd.com/en/resources/product-security/bulletin/amd-sb-4011.html" } },
+          { "version": "FHd", "flaw": "AMD's fTPM errata", "cve": "CVE-2026-6726", "source": { "label": "AMD: TPM Reference Code Errata (AMD-SB-7064)", "url": "https://www.amd.com/en/resources/product-security/bulletin/amd-sb-7064.html" } }
+        ]
+      },
+      {
+        "revisions": "1.5",
+        "versions": "^FA(?<major>[0-9]+)(?<minor>[a-z]?)\\z",
+        "supportPage": "https://www.gigabyte.com/Motherboard/B550M-AORUS-ELITE-rev-15/support#support-dl-bios",
+        "fixes": [
+          { "version": "FA1", "flaw": "AMD's fTPM errata", "cve": "CVE-2026-6726", "source": { "label": "AMD: TPM Reference Code Errata (AMD-SB-7064)", "url": "https://www.amd.com/en/resources/product-security/bulletin/amd-sb-7064.html" } }
+        ]
+      }
+    ]
+  }
+]

@@ -1,0 +1,76 @@
+// A6. Windows Update and Delivery Optimization. Update services and tasks are never disabled (Guardrails).
+[
+  {
+    "id": "update.no-peer-sharing", "category": "update", "title": "Update sharing off", "description": "No peer-to-peer uploads",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat", "competitive"],
+    "evidenceNote": "HTTP-only Delivery Optimization: updates still download, your PC stops uploading them to others.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Microsoft: Delivery Optimization reference", "url": "https://learn.microsoft.com/en-us/windows/deployment/do/waas-delivery-optimization-reference" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization", "name": "DODownloadMode", "value": 0 }
+    ]
+  },
+  {
+    "id": "update.no-peer-sharing-setting", "category": "update", "title": "Update sharing setting off", "description": "Sharing off without the policy",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat", "competitive"],
+    "evidenceNote": "The Delivery Optimization download mode Win11Debloat sets in the Network Service profile, outside Group Policy.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Delivery_Optimization.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Delivery_Optimization.reg#L3-L5" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKU", "path": "S-1-5-20\\Software\\Microsoft\\Windows\\CurrentVersion\\DeliveryOptimization\\Settings", "name": "DownloadMode", "value": 0 }
+    ]
+  },
+  {
+    "id": "update.no-auto-restart", "category": "update", "title": "No restart while signed in", "description": "Legacy update restart block",
+    "evidence": "situational", "tier": "expert", "profiles": [],
+    "evidenceNote": "A legacy policy: Microsoft documents it only with Configure Automatic Updates set to 4, and says it can stop update restarts altogether. While it's set, active hours (update.active-hours) have no effect.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: Manage device restarts after updates", "url": "https://learn.microsoft.com/en-us/windows/deployment/update/waas-restart#delay-automatic-restart" },
+      { "label": "Win11Debloat Prevent_Auto_Reboot.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Prevent_Auto_Reboot.reg#L4-L5" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU", "name": "NoAutoRebootWithLoggedOnUsers", "value": 1 }
+    ]
+  },
+  {
+    "id": "update.active-hours", "category": "update", "title": "Active hours 10:00 to 04:00", "description": "Update restarts only 04:00 to 10:00",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat", "competitive"], "appliesWhen": ["!edition.home"],
+    "evidenceNote": "Microsoft's \"Turn off auto-restart for updates during active hours\" policy: no update restart from 10:00 to 04:00 (the 18-hour maximum), and Settings can no longer change the hours or adjust them automatically, which Microsoft prefers since Windows 10 1903. It has no effect while update.no-auto-restart is applied.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set; Windows goes back to the active hours in Settings.",
+    "sources": [
+      { "label": "Microsoft: Manage device restarts after updates (active hours)", "url": "https://learn.microsoft.com/en-us/windows/deployment/update/waas-restart#configure-active-hours" },
+      { "label": "Microsoft: Update Policy CSP ActiveHoursStart", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-update#activehoursstart" },
+      { "label": "Microsoft: Intelligent active hours (preferred since 1903)", "url": "https://learn.microsoft.com/en-us/windows/deployment/update/update-policies#active-hours" },
+      { "label": "Sophia Script ActiveHours (removes these policies so Settings works)", "url": "https://github.com/farag2/Sophia-Script-for-Windows/blob/3038a6086edcff2a50da0ee395578a5751e1ea28/src/Sophia_Script_for_Windows_11/Module/Sophia.psm1#L5175-L5215" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate", "name": "SetActiveHours", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate", "name": "ActiveHoursStart", "value": 10 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate", "name": "ActiveHoursEnd", "value": 4 }
+    ]
+  },
+  {
+    "id": "update.not-early", "category": "update", "title": "Skip early feature rollouts", "description": "Get updates when ready",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat", "competitive"],
+    "evidenceNote": "Turns off \"Get the latest updates as soon as they're available\"; security updates are unaffected.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Update_ASAP.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Update_ASAP.reg#L4-L5" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings", "name": "IsContinuousInnovationOptedIn", "value": 0 }
+    ]
+  },
+  {
+    "id": "update.no-auto-sign-in", "category": "update", "title": "Auto sign-in after restarts off", "description": "No saved sign-in for restarts",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "evidenceNote": "Same as turning off \"Use my sign-in info to automatically finish setting up after an update\" for every account; on a PC not joined to a domain or Entra ID it also covers restarts and shutdowns you start, so the first sign-in afterwards takes longer. Microsoft advises against this auto sign-in where the PC could be stolen: the saved sign-in is written to disk when the restart starts and deleted only after Windows signs you back in.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: Winlogon automatic restart sign-on (ARSO)", "url": "https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-" },
+      { "label": "Microsoft: Policy CSP WindowsLogon/AllowAutomaticRestartSignOn", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-windowslogon#allowautomaticrestartsignon" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "name": "DisableAutomaticRestartSignOn", "value": 1 }
+    ]
+  }
+]

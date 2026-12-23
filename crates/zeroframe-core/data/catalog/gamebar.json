@@ -1,0 +1,54 @@
+// A5. Game Bar and background capture. Game Mode is part of Windows and stays on (see graphics.game-mode).
+[
+  {
+    "id": "gamebar.capture-off", "category": "gamebar", "title": "Background capture off", "description": "No Game DVR recording",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat", "competitive"],
+    "evidenceNote": "Background recording keeps the GPU encoder and capture hooks busy while you play.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_DVR.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_DVR.reg#L3-L7" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "System\\GameConfigStore", "name": "GameDVR_Enabled", "value": 0 },
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR", "name": "AppCaptureEnabled", "value": 0 }
+    ]
+  },
+  {
+    "id": "gamebar.capture-policy", "category": "gamebar", "title": "Game DVR policy off", "description": "No recording for any account",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat", "competitive"],
+    "evidenceNote": "The Group Policy that turns off Game DVR, for every account on this PC.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft: ApplicationManagement Policy CSP (AllowGameDVR)", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-applicationmanagement#allowgamedvr" },
+      { "label": "Win11Debloat Disable_DVR.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_DVR.reg#L9-L10" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\GameDVR", "name": "AllowGameDVR", "value": 0 }
+    ]
+  },
+  {
+    "id": "gamebar.controller-button", "category": "gamebar", "title": "Controller Game Bar off", "description": "Xbox button won't open it",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat", "competitive"],
+    "evidenceNote": "Stops the controller's Xbox button from opening Game Bar.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Win11Debloat Disable_Game_Bar_Integration.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Game_Bar_Integration.reg#L4-L5" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\GameBar", "name": "UseNexusForGameBarEnabled", "value": 0 }
+    ]
+  },
+  {
+    "id": "gamebar.protocol-popups", "category": "gamebar", "title": "No Game Bar popups", "description": "Silences \"get an app\" prompts",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat", "competitive"], "dependsOn": ["apps.gamebar"],
+    "evidenceNote": "With Game Bar removed, games that call ms-gamebar would show a Store prompt; this points the links at a no-op.",
+    "undoNote": "Restores each value as it was, or removes the keys it created.",
+    "sources": [{ "label": "Win11Debloat Disable_Game_Bar_Integration.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Game_Bar_Integration.reg#L7-L22" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Classes\\ms-gamebar", "name": "", "type": "string", "value": "URL:ms-gamebar" },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Classes\\ms-gamebar", "name": "URL Protocol", "type": "string", "value": "" },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Classes\\ms-gamebar", "name": "NoOpenWith", "type": "string", "value": "" },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Classes\\ms-gamebar\\shell\\open\\command", "name": "", "type": "expandString", "value": "%SystemRoot%\\System32\\systray.exe" },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Classes\\ms-gamebarservices", "name": "", "type": "string", "value": "URL:ms-gamebarservices" },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Classes\\ms-gamebarservices", "name": "URL Protocol", "type": "string", "value": "" },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Classes\\ms-gamebarservices", "name": "NoOpenWith", "type": "string", "value": "" },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Classes\\ms-gamebarservices\\shell\\open\\command", "name": "", "type": "expandString", "value": "%SystemRoot%\\System32\\systray.exe" }
+    ]
+  }
+]

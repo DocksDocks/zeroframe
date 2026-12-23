@@ -1,0 +1,64 @@
+// F. Scheduling, graphics and presentation. Situational items are opt-in, not enabled by default.
+[
+  {
+    "id": "graphics.game-mode", "category": "graphics", "title": "Game Mode on", "description": "Windows default, kept on",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["competitive"],
+    "evidenceNote": "Game Mode limits background work such as update installs while a game runs. Absent means on; this only fixes it if something turned it off.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "WindowsMize Set-GameMode.ps1", "url": "https://github.com/agadiffe/WindowsMize/blob/main/src/modules/settings_app/gaming/private/game_mode/Set-GameMode.ps1" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\GameBar", "name": "AutoGameModeEnabled", "value": 1 }
+    ]
+  },
+  {
+    "id": "graphics.windowed-optimizations", "category": "graphics", "title": "Windowed game optimizations", "description": "Flip model for borderless",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["competitive"],
+    "evidenceNote": "Upgrades older DirectX windowed games to the flip presentation model (lower latency in borderless). Exclusive fullscreen is unaffected.",
+    "undoNote": "Restores the token as it was; other DirectX settings are left untouched.",
+    "sources": [{ "label": "WindowsMize Set-DisplayGraphics.ps1", "url": "https://github.com/agadiffe/WindowsMize/blob/main/src/modules/settings_app/system/private/display/Set-DisplayGraphics.ps1" }],
+    "operations": [{ "kind": "directxGlobalSetting", "name": "SwapEffectUpgradeEnable", "value": "1" }]
+  },
+  {
+    "id": "graphics.auto-hdr-off", "category": "graphics", "title": "Auto HDR off", "description": "No HDR tone-mapping pass",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["competitive"],
+    "evidenceNote": "Auto HDR adds a post-process pass to SDR games; competitive play wants the raw SDR image.",
+    "undoNote": "Restores the token as it was; other DirectX settings are left untouched.",
+    "sources": [
+      { "label": "WindowsMize Set-DisplayGraphics.ps1", "url": "https://github.com/agadiffe/WindowsMize/blob/main/src/modules/settings_app/system/private/display/Set-DisplayGraphics.ps1" },
+      { "label": "Microsoft HOBL display.py", "url": "https://github.com/microsoft/HOBL/blob/main/tools/display.py" }
+    ],
+    "operations": [{ "kind": "directxGlobalSetting", "name": "AutoHDREnable", "value": "0" }]
+  },
+  {
+    "id": "graphics.highest-refresh-rate", "category": "graphics", "title": "Highest refresh rate", "description": "Each monitor at its top rate",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["competitive"],
+    "evidenceNote": "Sets each monitor to the highest rate its driver lists at the current resolution, so frames reach the screen sooner: a refresh every 4.2 ms at 240 Hz, 16.7 ms at 60 Hz. Only the rate changes, saved to your user profile; virtual displays are left alone.",
+    "undoNote": "Puts each monitor's earlier rate back while it is connected at the same resolution and still offers that rate.",
+    "sources": [
+      { "label": "Microsoft: Change the refresh rate on your monitor in Windows", "url": "https://support.microsoft.com/en-us/windows/hardware/display-graphics/change-the-refresh-rate-on-your-monitor-in-windows" },
+      { "label": "Microsoft: ChangeDisplaySettingsExW (CDS_UPDATEREGISTRY saves to the user profile)", "url": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsexw" },
+      { "label": "Microsoft: EnumDisplaySettingsW (the modes a display offers)", "url": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaysettingsw" }
+    ],
+    "operations": [{ "kind": "displayRefresh" }]
+  },
+  {
+    "id": "graphics.hags-on", "category": "graphics", "title": "GPU scheduling on", "description": "Optional; benefits vary by system",
+    "evidence": "situational", "tier": "moderate", "profiles": ["competitive"], "requiresReboot": true, "appliesWhen": ["gpu.nvidia"],
+    "evidenceNote": "Hardware-accelerated GPU scheduling moves frame scheduling to the GPU. Latency results vary by driver; measure before and after.",
+    "undoNote": "Restores the value as it was. Takes effect after a restart.",
+    "sources": [{ "label": "Sophia Script GPUScheduling", "url": "https://github.com/farag2/Sophia-Script-for-Windows" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers", "name": "HwSchMode", "value": 2 }
+    ]
+  },
+  {
+    "id": "graphics.mpo-off", "category": "graphics", "title": "Multiplane overlay off", "description": "Fixes some flicker and stutter",
+    "evidence": "situational", "tier": "moderate", "profiles": ["competitive"], "requiresReboot": true,
+    "evidenceNote": "NVIDIA's documented fix for flicker and stutter in windowed modes. Exclusive fullscreen doesn't use MPO.",
+    "undoNote": "Removes the value. Takes effect after a restart.",
+    "sources": [{ "label": "winutil tweaks.json (Multiplane Overlay)", "url": "https://github.com/ChrisTitusTech/winutil/blob/main/config/tweaks.json" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Microsoft\\Windows\\Dwm", "name": "OverlayTestMode", "value": 5 }
+    ]
+  }
+]

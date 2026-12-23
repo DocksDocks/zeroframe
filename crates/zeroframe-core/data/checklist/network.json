@@ -1,0 +1,47 @@
+[
+  {
+    "id": "network.wired",
+    "section": "network",
+    "appliesWhen": [],
+    "title": "Play on a wired connection",
+    "why": "Riot recommends a wired connection to help with network instability. This check reads the local interface selected for the default route, not the path to a particular game server.",
+    "steps": [
+      "If Windows routes through Wi-Fi and the PC has a wired connection available, try connecting the PC through Ethernet."
+    ],
+    "sources": [
+      { "label": "Riot: Game and Network Instability Basics", "url": "https://playvalorant.com/en-us/news/game-updates/valorant-game-and-network-instability-basics" }
+    ],
+    "optional": false
+  },
+  {
+    "id": "network.link-speed",
+    "section": "network",
+    "appliesWhen": [],
+    "title": "Check link speed and duplex",
+    "why": "Windows reports the negotiated speed and duplex of the connected Ethernet adapter. Half duplex is a detected link state even if the driver doesn't expose its Advanced settings. A lower speed alone does not identify a fault.",
+    "steps": [
+      "If the connection has problems at half duplex, check the Ethernet cable attached to the PC.",
+      "In Device Manager, open the detected adapter under Network adapters. If it offers Advanced > Speed & Duplex, use Auto Negotiation instead of forcing a speed or duplex."
+    ],
+    "sources": [
+      { "label": "Microsoft: Enumeration keywords (*SpeedDuplex)", "url": "https://learn.microsoft.com/en-us/windows-hardware/drivers/network/enumeration-keywords" },
+      { "label": "Microsoft: NET_IF_MEDIA_DUPLEX_STATE", "url": "https://learn.microsoft.com/en-us/windows/win32/api/ifdef/ne-ifdef-net_if_media_duplex_state" }
+    ],
+    "optional": false
+  },
+  {
+    "id": "network.link-errors",
+    "section": "network",
+    "appliesWhen": [],
+    "title": "Ethernet adapter error counters",
+    "why": "The adapter reports these cumulative counters. Successful packets and errors are separate counts, not a packet loss rate for VALORANT or proof of the link's current health.",
+    "steps": [
+      "No change is indicated by this counter reading alone."
+    ],
+    "sources": [
+      { "label": "Microsoft: MSFT_NetAdapterStatisticsSettingData", "url": "https://learn.microsoft.com/en-us/windows/win32/fwp/wmi/netadaptercimprov/msft-netadapterstatisticssettingdata" },
+      { "label": "Microsoft: OID_GEN_STATISTICS", "url": "https://learn.microsoft.com/en-us/windows-hardware/drivers/network/oid-gen-statistics" }
+    ],
+    "optional": true
+  }
+]

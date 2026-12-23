@@ -1,0 +1,59 @@
+[
+  {
+    "id": "valorant.multithreaded-rendering",
+    "section": "valorant",
+    "appliesWhen": ["game.valorant.settings"],
+    "title": "Use multithreaded rendering",
+    "why": "Riot says Multithreaded Rendering can improve CPU performance on PCs that meet its minimum: 8 GB of RAM, 2 GB of video memory and a CPU with at least 8 logical processors. The check shows it only when this PC's readings meet all three.",
+    "steps": [
+      "In VALORANT, open Settings > Video > Graphics Quality and set Multithreaded Rendering to On."
+    ],
+    "sources": [
+      { "label": "Riot: Multithreaded Rendering", "url": "https://support.riotgames.com/en-us/valorant/support-tools/multithreaded-rendering/" }
+    ],
+    "optional": false
+  },
+  {
+    "id": "valorant.network-buffering",
+    "section": "valorant",
+    "appliesWhen": ["game.valorant.settings"],
+    "title": "Keep Network Buffering at Minimum",
+    "why": "Every buffering level holds back your actions to smooth over a bad connection, and Riot warns that too much of it raises latency. Riot advises buffering only when the network has problems.",
+    "steps": [
+      "In VALORANT, open Settings > General and set Network Buffering to Minimum.",
+      "If your own matches have recurring network problems, compare how they feel at a higher setting before keeping the change."
+    ],
+    "sources": [
+      { "label": "Riot: Game and Network Instability Basics", "url": "https://playvalorant.com/en-us/news/game-updates/valorant-game-and-network-instability-basics" },
+      { "label": "Riot: Gameplay Consistency Update 2", "url": "https://playvalorant.com/en-us/news/game-updates/valorant-gameplay-consistency-update-2/" }
+    ],
+    "optional": false
+  },
+  {
+    "id": "nvidia.vsync",
+    "section": "nvidia",
+    "appliesWhen": ["gpu.nvidia", "game.valorant.settings"],
+    "title": "Check driver V-Sync",
+    "why": "The NVIDIA setting applies to VALORANT's driver profile. It does not identify the display the game uses.",
+    "steps": [
+      "In the NVIDIA settings, review Vertical Sync in VALORANT's program settings. If it uses the 3D application setting, V-Sync is controlled in the game."
+    ],
+    "sources": [
+      { "label": "NVIDIA: System latency optimization guide", "url": "https://www.nvidia.com/en-us/geforce/guides/system-latency-optimization-guide/" }
+    ]
+  },
+  {
+    "id": "nvidia.low-latency",
+    "section": "nvidia",
+    "appliesWhen": ["gpu.nvidia", "game.valorant.settings"],
+    "title": "Check Reflex and render queue",
+    "why": "NVIDIA says Reflex takes priority over driver low-latency settings when enabled in the game. The published driver setting reports the pre-rendered-frame limit, not every mode the driver offers.",
+    "steps": [
+      "In VALORANT, find NVIDIA Reflex Low Latency under Video > Graphics Quality. If Reflex is already enabled, leave the driver's render queue alone."
+    ],
+    "sources": [
+      { "label": "NVIDIA: Reflex low latency platform", "url": "https://www.nvidia.com/en-us/geforce/news/reflex-low-latency-platform/" },
+      { "label": "NVIDIA: System latency optimization guide", "url": "https://www.nvidia.com/en-us/geforce/guides/system-latency-optimization-guide/" }
+    ]
+  }
+]

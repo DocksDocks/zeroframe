@@ -1,0 +1,168 @@
+// VALORANT's tweaks. Each needs app.valorant, the fact the VALORANT module sets while Vanguard's service is installed,
+// and only this file may name it. Ids and categories are the ones earlier versions used: selections, profiles and
+// journals name them.
+//
+// Game settings. Only the display file (WindowsClient\GameUserSettings.ini) is written: it stays on this PC.
+// The game keeps a shared copy in Config\WindowsClient (it writes that one while running) and one per
+// account in Config\<account>\WindowsClient (written when it exits), so each op covers both.
+// Windows\RiotUserSettings.ini follows the Riot account and is replaced at sign-in, so "zeroframe valorant" only reads it.
+// Each op waits for VALORANT and the Riot Client to close, matched by image name only: Riot's own
+// RiotClientInstalls.json names RiotClientServices.exe, and its window is RiotClientElectron\Riot Client.exe.
+//
+// NVIDIA driver profile (NVAPI DRS): the database the NVIDIA app's Program Settings edit. Program tweaks
+// write VALORANT's profile (driver 610.88 ships a predefined "Valorant" profile; Zeroframe adds its values
+// there and undo removes them). The driver reads a profile when the game starts, so these wait for it to close.
+// With Reflex On+Boost in VALORANT, NVIDIA's own guidance leaves almost nothing for the driver profile to do:
+// power management and Low Latency Mode are fallbacks for Boost or Reflex being off. V-Sync is left to the
+// game, which valorant.vsync-off turns off, so no driver override can turn it back on; driver V-Sync Off or Fast
+// stays, and so does V-Sync On with G-SYNC, NVIDIA's tear-free setup.
+// Visibility settings (LOD bias, digital vibrance) are deliberately not in NvidiaSettings.cs: in 2020 Riot's
+// anti-cheat lead said players using NVIDIA settings to see through smokes can be banned.
+[
+  {
+    "id": "valorant.fullscreen", "category": "valorant", "title": "Fullscreen display mode", "description": "Exclusive fullscreen, every account",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["competitive"], "appliesWhen": ["app.valorant"],
+    "evidenceNote": "NVIDIA's latency guide recommends exclusive fullscreen; Riot says it may improve performance on some systems. Riot's windowed-fullscreen penalty from patch 4.01 was fixed in 4.02, and later tests found the modes close, so this is the safe choice, not a big win. Sets Unreal Engine's FullscreenMode (0 = fullscreen) in the shared display file and every account's copy while VALORANT and the Riot Client are closed.",
+    "undoNote": "Restores each file's previous display mode.",
+    "sources": [
+      { "label": "NVIDIA: system latency optimization guide", "url": "https://www.nvidia.com/en-us/geforce/guides/system-latency-optimization-guide/" },
+      { "label": "Riot: Optimize graphics settings for better FPS", "url": "https://support.riotgames.com/en-us/riot/performance/optimize-graphics-settings-for-better-fps-windows-and-mac" },
+      { "label": "OneEsports: patch 4.01 windowed fullscreen latency", "url": "https://www.oneesports.gg/valorant/best-valorant-settings-for-performance" },
+      { "label": "Blur Busters forum: fullscreen vs windowed fullscreen in VALORANT", "url": "https://forums.blurbusters.com/viewtopic.php?p=77694" }
+    ],
+    "operations": [
+      {
+        "kind": "ini", "path": "%LOCALAPPDATA%\\VALORANT\\Saved\\Config\\WindowsClient\\GameUserSettings.ini",
+        "section": "/Script/ShooterGame.ShooterGameUserSettings", "key": "FullscreenMode", "value": "0",
+        "requiresClosed": ["VALORANT-Win64-Shipping", "VALORANT", "Riot Client", "RiotClientServices"]
+      },
+      {
+        "kind": "ini", "path": "%LOCALAPPDATA%\\VALORANT\\Saved\\Config\\WindowsClient\\GameUserSettings.ini",
+        "section": "/Script/ShooterGame.ShooterGameUserSettings", "key": "LastConfirmedFullscreenMode", "value": "0",
+        "requiresClosed": ["VALORANT-Win64-Shipping", "VALORANT", "Riot Client", "RiotClientServices"]
+      },
+      {
+        "kind": "ini", "path": "%LOCALAPPDATA%\\VALORANT\\Saved\\Config\\WindowsClient\\GameUserSettings.ini",
+        "section": "/Script/ShooterGame.ShooterGameUserSettings", "key": "PreferredFullscreenMode", "value": "0",
+        "requiresClosed": ["VALORANT-Win64-Shipping", "VALORANT", "Riot Client", "RiotClientServices"]
+      },
+      {
+        "kind": "ini", "path": "%LOCALAPPDATA%\\VALORANT\\Saved\\Config\\*\\WindowsClient\\GameUserSettings.ini",
+        "section": "/Script/ShooterGame.ShooterGameUserSettings", "key": "FullscreenMode", "value": "0",
+        "requiresClosed": ["VALORANT-Win64-Shipping", "VALORANT", "Riot Client", "RiotClientServices"]
+      },
+      {
+        "kind": "ini", "path": "%LOCALAPPDATA%\\VALORANT\\Saved\\Config\\*\\WindowsClient\\GameUserSettings.ini",
+        "section": "/Script/ShooterGame.ShooterGameUserSettings", "key": "LastConfirmedFullscreenMode", "value": "0",
+        "requiresClosed": ["VALORANT-Win64-Shipping", "VALORANT", "Riot Client", "RiotClientServices"]
+      },
+      {
+        "kind": "ini", "path": "%LOCALAPPDATA%\\VALORANT\\Saved\\Config\\*\\WindowsClient\\GameUserSettings.ini",
+        "section": "/Script/ShooterGame.ShooterGameUserSettings", "key": "PreferredFullscreenMode", "value": "0",
+        "requiresClosed": ["VALORANT-Win64-Shipping", "VALORANT", "Riot Client", "RiotClientServices"]
+      }
+    ]
+  },
+  {
+    "id": "valorant.vsync-off", "category": "valorant", "title": "In-game VSync off", "description": "No refresh-rate frame cap",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["competitive"], "appliesWhen": ["app.valorant"],
+    "evidenceNote": "NVIDIA recommends VSync off in the driver and the game for the lowest latency, if you accept screen tearing; Riot says turning it off may reduce input delay but can tear. With G-SYNC, NVIDIA's no-tearing setup forces VSync on in the NVIDIA Control Panel instead, which this doesn't change. Set in the shared display file and every account's copy while VALORANT and the Riot Client are closed.",
+    "undoNote": "Restores each file's previous VSync setting.",
+    "sources": [
+      { "label": "NVIDIA: system latency optimization guide", "url": "https://www.nvidia.com/en-us/geforce/guides/system-latency-optimization-guide/" },
+      { "label": "Riot: Optimize graphics settings for better FPS", "url": "https://support.riotgames.com/en-us/riot/performance/optimize-graphics-settings-for-better-fps-windows-and-mac" },
+      { "label": "Riot: Refresh rate and VSync", "url": "https://support.riotgames.com/en-us/valorant/support-tools/refresh-rate-and-vsync" }
+    ],
+    "operations": [
+      {
+        "kind": "ini", "path": "%LOCALAPPDATA%\\VALORANT\\Saved\\Config\\WindowsClient\\GameUserSettings.ini",
+        "section": "/Script/ShooterGame.ShooterGameUserSettings", "key": "bUseVSync", "value": "False",
+        "requiresClosed": ["VALORANT-Win64-Shipping", "VALORANT", "Riot Client", "RiotClientServices"]
+      },
+      {
+        "kind": "ini", "path": "%LOCALAPPDATA%\\VALORANT\\Saved\\Config\\*\\WindowsClient\\GameUserSettings.ini",
+        "section": "/Script/ShooterGame.ShooterGameUserSettings", "key": "bUseVSync", "value": "False",
+        "requiresClosed": ["VALORANT-Win64-Shipping", "VALORANT", "Riot Client", "RiotClientServices"]
+      }
+    ]
+  },
+  {
+    "id": "nvidia.valorant-vsync-app", "category": "nvidia", "title": "Driver V-Sync not forced", "description": "Driver can't force V-Sync on",
+    "evidence": "recommended", "tier": "safe", "profiles": ["competitive"], "appliesWhen": ["gpu.nvidia", "app.valorant", "!nvidia.gsync", "!nvidia.gsync-unknown"],
+    "evidenceNote": "Where the global profile or VALORANT's forces V-Sync on, sets VALORANT's Vertical Sync to Use the application setting, NVIDIA's default; Off and Fast stay as you set them. NVIDIA says V-Sync causes back pressure from the display through the whole system and recommends it off wherever tearing is acceptable. VALORANT's own V-Sync is turned off by valorant.vsync-off, so together the game runs without V-Sync. While G-SYNC is on, driver V-Sync On is NVIDIA's tear-free setup, so this leaves it alone, as it does when the driver can't say whether G-SYNC is on (before R525).",
+    "undoNote": "Removes the value from VALORANT's driver profile, or puts back the one you had set.",
+    "sources": [
+      { "label": "NVIDIA: NvApiDriverSettings.h (VSYNCMODE)", "url": "https://github.com/NVIDIA/nvapi/blob/main/NvApiDriverSettings.h" },
+      { "label": "NVIDIA Control Panel help: Manage 3D settings (Vertical sync)", "url": "https://www.nvidia.com/content/control-panel-help/vlatest/en-us/mergedprojects/nv3d/Manage_3D_Settings_(reference).htm" },
+      { "label": "NVIDIA: system latency optimization guide", "url": "https://www.nvidia.com/en-us/geforce/guides/system-latency-optimization-guide/" }
+    ],
+    "operations": [{ "kind": "nvidiaSetting", "app": "VALORANT-Win64-Shipping.exe", "setting": "VSYNCMODE", "value": "PASSIVE", "alsoDone": ["FORCEOFF", "VIRTUAL"] }]
+  },
+  {
+    "id": "nvidia.valorant-max-power", "category": "nvidia", "title": "Prefer maximum performance", "description": "Only matters without Reflex Boost",
+    "evidence": "situational", "tier": "moderate", "profiles": ["competitive"], "appliesWhen": ["gpu.nvidia", "app.valorant"],
+    "evidenceNote": "Sets Power management mode to Prefer maximum performance on VALORANT's driver profile, so the GPU keeps high clocks when the game is CPU-bound. NVIDIA calls this similar to Reflex's Low Latency Boost, which VALORANT's On+Boost already turns on, and in Igor's Lab's Reflex test, run with this mode set, Boost still held clocks the mode alone didn't; so it adds something only with Boost off. TheFPSReview found the power modes alike and said this one might even hurt some games. Driver 610.88 lists it as possibly not applied (open issue 6007998), and PC Games Hardware reports the global setting fails while a per-game profile works, which is why this goes on VALORANT's profile.",
+    "undoNote": "Removes the value from VALORANT's driver profile, or puts back the one you had set.",
+    "sources": [
+      { "label": "NVIDIA: Reflex low latency platform", "url": "https://www.nvidia.com/en-us/geforce/news/reflex-low-latency-platform/" },
+      { "label": "NVIDIA Control Panel help: Manage 3D settings", "url": "https://www.nvidia.com/content/control-panel-help/vlatest/en-us/mergedprojects/nv3d/Manage_3D_Settings_(reference).htm" },
+      { "label": "NVIDIA 610.88 release notes (open issue 6007998)", "url": "https://us.download.nvidia.com/Windows/610.88/610.88-win11-win10-release-notes.pdf" },
+      { "label": "PC Games Hardware: 610.88 maximum performance not applied globally", "url": "https://www.pcgameshardware.de/Nvidia-Geforce-Grafikkarte-255598/News/Treiber-Maximale-Leistung-Problem-Workaround-1549870/" },
+      { "label": "Igor's Lab: Reflex and Boost measured with LDAT", "url": "https://www.igorslab.de/nvidia-reflex-und-nvidia-boost-im-praxis-test-skill-verstaerker-oder-marketing-was-bleibt-vom-versprechen-uebrig/4/" },
+      { "label": "TheFPSReview: driver power mode settings compared", "url": "https://www.thefpsreview.com/2019/12/04/nvidia-geforce-driver-power-mode-settings-compared/11/" }
+    ],
+    "operations": [{ "kind": "nvidiaSetting", "app": "VALORANT-Win64-Shipping.exe", "setting": "PREFERRED_PSTATE", "value": "PREFER_MAX" }]
+  },
+  {
+    "id": "nvidia.valorant-low-latency-mode", "category": "nvidia", "title": "Low Latency Mode on", "description": "Fallback for when Reflex is off",
+    "evidence": "situational", "tier": "moderate", "profiles": ["competitive"], "appliesWhen": ["gpu.nvidia", "app.valorant"],
+    "evidenceNote": "Low Latency Mode On is Maximum pre-rendered frames = 1 on VALORANT's driver profile. NVIDIA says Reflex overrides the driver's Ultra Low Latency mode and recommends Reflex where a game has it; it says nothing about On, and no test of On under Reflex was found, so this matters only as a fallback with Reflex off. The driver mode works in DX9 and DX11 games and helps most when the GPU is the bottleneck.",
+    "undoNote": "Removes the value from VALORANT's driver profile, or puts back the one you had set.",
+    "sources": [
+      { "label": "NVIDIA: system latency optimization guide", "url": "https://www.nvidia.com/en-us/geforce/guides/system-latency-optimization-guide/" },
+      { "label": "NVIDIA: Reflex low latency platform", "url": "https://www.nvidia.com/en-us/geforce/news/reflex-low-latency-platform/" },
+      { "label": "NVIDIA: Gamescom 2019 Game Ready driver (Low Latency Mode)", "url": "https://www.nvidia.com/en-gb/geforce/news/gamescom-2019-game-ready-driver" }
+    ],
+    "operations": [{ "kind": "nvidiaSetting", "app": "VALORANT-Win64-Shipping.exe", "setting": "PRERENDERLIMIT", "value": "1" }]
+  },
+  {
+    "id": "network.qos-valorant", "category": "network", "title": "Prioritize VALORANT packets", "description": "DSCP 46 on game traffic",
+    "evidence": "situational", "tier": "moderate", "profiles": ["competitive"], "appliesWhen": ["app.valorant"],
+    "evidenceNote": "Marks VALORANT's UDP upload as Expedited Forwarding. Helps only if your router honours DSCP (SQM with diffserv, or Wi-Fi WMM); most stock routers ignore it.",
+    "undoNote": "Removes the policy, and the NLA value if Zeroframe set it.",
+    "sources": [
+      { "label": "Microsoft: New-NetQosPolicy", "url": "https://learn.microsoft.com/en-us/powershell/module/netqos/new-netqospolicy" },
+      { "label": "Cisco: DSCP tagging on Windows", "url": "https://www.cisco.com/c/en/us/support/docs/quality-of-service-qos/qos-configuration-monitoring/221868-enable-dscp-qos-tagging-on-windows-machi.html" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\QoS", "name": "Do not use NLA", "type": "string", "value": "1" },
+      { "kind": "qosPolicy", "name": "Zeroframe VALORANT", "appPath": "VALORANT-Win64-Shipping.exe", "protocol": "udp", "dscp": 46 }
+    ]
+  },
+  {
+    // I. One folder exclusion: the Riot Games folder the Riot Client's Uninstall entry puts VALORANT in (C:\Riot Games
+    // by default). Real-time protection stays on, and Vanguard's folder, processes and extensions are never excluded.
+    "id": "services.defender-valorant", "category": "services", "title": "VALORANT Defender exclusion", "description": "Scans skip the Riot Games folder",
+    "evidence": "situational", "tier": "moderate", "profiles": ["competitive"], "appliesWhen": ["app.valorant"],
+    "evidenceNote": "Defender's scheduled, on-demand and real-time scans skip the Riot Games folder VALORANT is installed in, so files there aren't checked for malware. Microsoft advises exclusions only to fix a performance or compatibility problem; Riot suggests antivirus exceptions when VALORANT can't connect (error 29). Vanguard's folder isn't excluded.",
+    "undoNote": "Removes the exclusion if Zeroframe added it; one that was there before stays.",
+    "sources": [
+      { "label": "Microsoft: Exclusions in Microsoft Defender Antivirus", "url": "https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-exclusions-overview" },
+      { "label": "Microsoft: Configure custom exclusions (Add-MpPreference, Remove-MpPreference)", "url": "https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-antivirus-exclusions-configure" },
+      { "label": "Microsoft: Add-MpPreference", "url": "https://learn.microsoft.com/en-us/powershell/module/defender/add-mppreference" },
+      { "label": "Microsoft: Protect Microsoft Defender Antivirus exclusions (TPExclusions)", "url": "https://learn.microsoft.com/en-us/defender-endpoint/tamper-protection-antivirus-exclusions" },
+      { "label": "Riot: Your Firewall VS. VALORANT (antivirus exceptions)", "url": "https://support.riotgames.com/en-us/valorant/performance/your-firewall-vs-valorant" }
+    ],
+    "operations": [{ "kind": "defenderExclusion", "game": "valorant" }]
+  },
+  {
+    "id": "graphics.valorant-priority", "category": "graphics", "title": "VALORANT high CPU priority", "description": "Anti-cheat reaction unknown",
+    "evidence": "situational", "tier": "expert", "vanguard": "unknown", "profiles": ["competitive"], "appliesWhen": ["app.valorant"],
+    "evidenceNote": "Image File Execution Options priority for the game. Gains are unmeasured, and Vanguard's view of IFEO keys is unknown.",
+    "undoNote": "Removes the keys it created.",
+    "sources": [{ "label": "Microsoft: Image File Execution Options", "url": "https://learn.microsoft.com/en-us/previous-versions/windows/desktop/xperf/image-file-execution-options" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\VALORANT-Win64-Shipping.exe\\PerfOptions", "name": "CpuPriorityClass", "value": 3 }
+    ]
+  }
+]

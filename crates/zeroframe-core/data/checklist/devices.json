@@ -1,0 +1,17 @@
+[
+  {
+    "id": "monitor.refresh",
+    "section": "monitor",
+    "appliesWhen": [],
+    "title": "Use the highest refresh rate",
+    "why": "Higher refresh rates can show new frames sooner. This check compares Windows driver modes at the current resolution, orientation, color depth and scan type; it does not measure the panel's limits.",
+    "steps": [
+      "Open Settings > System > Display > Advanced display and select the monitor named in the result.",
+      "Choose a higher rate only if it keeps the current resolution. Keep the change only if the display works as expected."
+    ],
+    "sources": [
+      { "label": "Microsoft: Change the display refresh rate", "url": "https://support.microsoft.com/en-us/windows/hardware/display-graphics/change-the-refresh-rate-on-your-monitor-in-windows" },
+      { "label": "Microsoft: EnumDisplaySettingsExW", "url": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaysettingsexw" }
+    ]
+  }
+]
