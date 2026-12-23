@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using Zeroframe.Core.Model;
 using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Core.Platform.Windows;
@@ -212,7 +213,7 @@ internal sealed unsafe class NvApi
         var names = NvidiaAppSafety.AllowedBindings(app);
         if (profile.Programs is < 1 || profile.Programs > names.Count)
             throw NvidiaAppSafety.Refuse(app, "the profile is shared with another program");
-        if (!SameName(binding.AppName, app) || !Simple(binding) || FindProfile(session, profile.Name) != handle)
+        if (!SameName(binding.AppName, app) || !Simple(&binding) || FindProfile(session, profile.Name) != handle)
             throw NvidiaAppSafety.Refuse(app, "the requested executable binding is not an unqualified, dedicated program");
 
         var (bindings, foreignNames) = ScanBindings(session, app, handle, names);
@@ -220,7 +221,7 @@ internal sealed unsafe class NvApi
         foreach (var listed in bindings)
         {
             var matching = FindApplication(session, listed.Name, out var result);
-            if (matching != handle || !SameName(result.AppName, listed.Name) || !Simple(result)
+            if (matching != handle || !SameName(result.AppName, listed.Name) || !Simple(&result)
                 || (result.IsPredefined != 0) != listed.Predefined)
                 throw NvidiaAppSafety.Refuse(app, "an enumerated executable did not resolve to the same binding");
         }
@@ -238,45 +239,64 @@ internal sealed unsafe class NvApi
         var bindings = new List<NvidiaAppSafety.Binding>();
         var foreign = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         uint remaining = 200_000;
-        for (uint index = 0; index < 32_768; index++)
+        var batch = (DrsApplication*)NativeMemory.Alloc(ProgramBatch, (nuint)sizeof(DrsApplication));
+        try
         {
-            nint handle;
-            var result = _enumProfiles(session, index, &handle);
-            if (result == EndEnumeration)
-                return (bindings, foreign);
-            Check(result, "Can't verify NVIDIA profile bindings");
-            for (uint entry = 0; ; entry++)
+            for (uint index = 0; index < MaxProfiles; index++)
             {
-                if (remaining-- == 0)
-                    throw NvidiaAppSafety.Refuse(app, "the driver returned too many bindings to verify");
-                var binding = new DrsApplication { Version = DrsApplication.Version4 };
-                uint count = 1;
-                result = _enumApplications(session, handle, entry, &count, &binding);
-                if (result == EndEnumeration && count == 0)
-                    break;
-                // Older implementations may leave the input count unchanged when there is no record.
-                if (result == EndEnumeration && SameName(binding.AppName, ""))
-                    break;
-                Check(result, "Can't verify NVIDIA application bindings");
-                if (count != 1)
-                    throw NvidiaAppSafety.Refuse(app, "the driver returned an incomplete application list");
-                if (handle == selected)
+                nint handle;
+                var result = _enumProfiles(session, index, &handle);
+                if (result == EndEnumeration)
+                    return (bindings, foreign);
+                Check(result, "Can't verify NVIDIA profile bindings");
+                for (uint entry = 0; ; )
                 {
-                    bindings.Add(new NvidiaAppSafety.Binding(UnicodeText(binding.AppName).ToString(), Simple(binding), binding.IsPredefined != 0));
-                    if (bindings.Count > possibleNames.Count)
-                        throw NvidiaAppSafety.Refuse(app, "the profile is shared with another program");
-                    continue;
+                    if (remaining == 0)
+                        throw NvidiaAppSafety.Refuse(app, "the driver returned too many bindings to verify");
+                    var asked = Math.Min(ProgramBatch, remaining);
+                    NativeMemory.Clear(batch, asked * (nuint)sizeof(DrsApplication));
+                    for (uint i = 0; i < asked; i++)
+                        batch[i].Version = DrsApplication.Version4;
+                    var count = asked;
+                    result = _enumApplications(session, handle, entry, &count, batch);
+                    if (result == EndEnumeration && count == 0)
+                        break;
+                    // Older implementations may leave the input count unchanged when there is no record.
+                    if (result == EndEnumeration && SameName(batch[0].AppName, ""))
+                        break;
+                    Check(result, "Can't verify NVIDIA application bindings");
+                    if (count == 0 || count > asked)
+                        throw NvidiaAppSafety.Refuse(app, "the driver returned an incomplete application list");
+                    remaining -= count;
+                    for (uint i = 0; i < count; i++)
+                    {
+                        var item = &batch[i];
+                        if (handle == selected)
+                        {
+                            bindings.Add(new NvidiaAppSafety.Binding(UnicodeText(item->AppName).ToString(), Simple(item), item->IsPredefined != 0));
+                            if (bindings.Count > possibleNames.Count)
+                                throw NvidiaAppSafety.Refuse(app, "the profile is shared with another program");
+                            continue;
+                        }
+                        foreach (var name in possibleNames)
+                            if (SameFileName(item->AppName, name))
+                                foreign.Add(name);
+                    }
+                    if (count < asked)
+                        break;
+                    entry += count;
                 }
-                foreach (var name in possibleNames)
-                    if (SameFileName(binding.AppName, name))
-                        foreign.Add(name);
             }
+            throw NvidiaAppSafety.Refuse(app, "the driver did not enumerate all executable bindings");
         }
-        throw NvidiaAppSafety.Refuse(app, "the driver did not enumerate all executable bindings");
+        finally
+        {
+            NativeMemory.Free(batch);
+        }
     }
 
-    private static bool Simple(DrsApplication binding) => binding.Flags == 0 && binding.Launcher[0] == '\0'
-        && binding.FileInFolder[0] == '\0' && binding.CommandLine[0] == '\0';
+    private static bool Simple(DrsApplication* binding) => binding->Flags == 0 && binding->Launcher[0] == '\0'
+        && binding->FileInFolder[0] == '\0' && binding->CommandLine[0] == '\0';
 
     private static bool SameName(char* name, string app) => UnicodeText(name).Equals(app, StringComparison.OrdinalIgnoreCase);
 

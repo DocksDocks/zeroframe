@@ -11,7 +11,18 @@ public sealed class WindowsFirewallRules : IFirewallRules
     private sealed record Row(string Name, string DisplayName, string Service, string Direction, string Action, string Enabled,
         string Profile, string Description, bool Other);
 
+    private readonly Dictionary<string, FirewallRule?> _cache = new(StringComparer.OrdinalIgnoreCase);
+
     public FirewallRule? Get(string name)
+    {
+        if (_cache.TryGetValue(name, out var cached))
+            return cached;
+        var rule = Read(name);
+        _cache[name] = rule;
+        return rule;
+    }
+
+    private static FirewallRule? Read(string name)
     {
         // Direction, action, enabled and profile are enums the cmdlets print by name; a rule without a service filter reads
         // "Any". The other conditions live in filters of their own (Get-NetFirewallRule's description), each "Any", empty or
@@ -53,14 +64,30 @@ public sealed class WindowsFirewallRules : IFirewallRules
             throw new InvalidOperationException($"Firewall rule {rule.Name} had conditions Zeroframe can't make again.");
         var profiles = string.Join(",", rule.Profile.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(PowerShellRunner.Quote));
-        PowerShellRunner.Run(
-            $"New-NetFirewallRule -Name {PowerShellRunner.Quote(rule.Name)} -DisplayName {PowerShellRunner.Quote(rule.DisplayName)} " +
-            (rule.Description.Length > 0 ? $"-Description {PowerShellRunner.Quote(rule.Description)} " : "") +
-            $"-Service {PowerShellRunner.Quote(rule.Service)} " +
-            $"-Direction {(rule.Outbound ? "Outbound" : "Inbound")} -Action {(rule.Block ? "Block" : "Allow")} " +
-            $"-Enabled {(rule.Enabled ? "True" : "False")} -Profile {profiles} -PolicyStore PersistentStore | Out-Null");
+        try
+        {
+            PowerShellRunner.Run(
+                $"New-NetFirewallRule -Name {PowerShellRunner.Quote(rule.Name)} -DisplayName {PowerShellRunner.Quote(rule.DisplayName)} " +
+                (rule.Description.Length > 0 ? $"-Description {PowerShellRunner.Quote(rule.Description)} " : "") +
+                $"-Service {PowerShellRunner.Quote(rule.Service)} " +
+                $"-Direction {(rule.Outbound ? "Outbound" : "Inbound")} -Action {(rule.Block ? "Block" : "Allow")} " +
+                $"-Enabled {(rule.Enabled ? "True" : "False")} -Profile {profiles} -PolicyStore PersistentStore | Out-Null");
+        }
+        finally
+        {
+            _cache.Clear();
+        }
     }
 
-    public void Remove(string name) =>
-        PowerShellRunner.Run($"Remove-NetFirewallRule -Name {PowerShellRunner.Quote(name)} -PolicyStore PersistentStore");
+    public void Remove(string name)
+    {
+        try
+        {
+            PowerShellRunner.Run($"Remove-NetFirewallRule -Name {PowerShellRunner.Quote(name)} -PolicyStore PersistentStore");
+        }
+        finally
+        {
+            _cache.Clear();
+        }
+    }
 }

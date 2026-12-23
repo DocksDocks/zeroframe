@@ -9,6 +9,12 @@ using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Core.Checklist;
 
+/// <summary>Optional fast path for reading a single adapter's *SpeedDuplex property without enumerating every adapter via PowerShell.</summary>
+internal interface ISpeedDuplexReader
+{
+    NetAdapterProperty? SpeedDuplex(string adapter);
+}
+
 /// <summary>
 /// Checks supported settings against local evidence. An unavailable or inconclusive read omits only its dependent
 /// rows. Nothing here changes the PC.
@@ -309,8 +315,8 @@ public sealed partial class ChecklistBuilder(
     // NVIDIA
 
     private ChecklistFinding? Overlay() =>
-        sources.Programs().Any(p => p.Key.Equals(NvidiaAppKey, StringComparison.OrdinalIgnoreCase))
-        && platform.Processes.IsRunning("NVIDIA Overlay")
+        platform.Processes.IsRunning("NVIDIA Overlay")
+        && sources.Programs().Any(p => p.Key.Equals(NvidiaAppKey, StringComparison.OrdinalIgnoreCase))
             ? Action("Overlay running", "Turn it off in the NVIDIA App if you don't use it.")
             : null;
 
@@ -486,8 +492,10 @@ public sealed partial class ChecklistBuilder(
         if (link.Duplex == LinkDuplex.Half)
             return Action(detected, "Check this PC's Ethernet cable and adapter settings.");
 
-        var speedDuplex = platform.NetAdapters.Get("*SpeedDuplex")
-            .FirstOrDefault(p => p.Adapter.Equals(link.Name, StringComparison.OrdinalIgnoreCase));
+        var speedDuplex = sources is ISpeedDuplexReader reader
+            ? reader.SpeedDuplex(link.Name)
+            : platform.NetAdapters.Get("*SpeedDuplex")
+                .FirstOrDefault(p => p.Adapter.Equals(link.Name, StringComparison.OrdinalIgnoreCase));
         if (speedDuplex is { Value: { } forced } && forced != "0"
             && speedDuplex.ValidValues.Contains(forced) && speedDuplex.ValidValues.Contains("0"))
             return Action(detected, "Speed & Duplex is forced on this adapter. Set it back to Auto Negotiation: Zeroframe's scan fix does.");

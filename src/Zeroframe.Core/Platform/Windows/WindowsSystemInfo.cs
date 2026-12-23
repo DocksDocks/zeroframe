@@ -19,8 +19,7 @@ public static class WindowsSystemInfo
 
     public static OsInfo Os(IRegistry registry)
     {
-        var caption = Wmi.Query(@"root\cimv2", "SELECT Caption FROM Win32_OperatingSystem")
-            .Select(o => o["Caption"] as string)
+        var caption = Wmi.Query(@"root\cimv2", "SELECT Caption FROM Win32_OperatingSystem", static o => o["Caption"] as string)
             .FirstOrDefault(c => !string.IsNullOrWhiteSpace(c)) ?? "Windows";
         caption = caption.Trim();
         if (caption.StartsWith("Microsoft ", StringComparison.OrdinalIgnoreCase))
@@ -40,8 +39,8 @@ public static class WindowsSystemInfo
 
     /// <summary>Graphics cards on the PCI bus; virtual adapters, such as Parsec's, are left out.</summary>
     public static IReadOnlyList<GpuInfo> Gpus() =>
-        Wmi.Query(@"root\cimv2", "SELECT Name, DriverVersion, PNPDeviceID FROM Win32_VideoController")
-            .Select(g => (Name: g["Name"] as string, Driver: g["DriverVersion"] as string, Id: g["PNPDeviceID"] as string ?? ""))
+        Wmi.Query(@"root\cimv2", "SELECT Name, DriverVersion, PNPDeviceID FROM Win32_VideoController",
+                static g => (Name: g["Name"] as string, Driver: g["DriverVersion"] as string, Id: g["PNPDeviceID"] as string ?? ""))
             .Where(g => g.Id.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(g.Name))
             .Select(g => new GpuInfo(g.Name!.Trim(), string.IsNullOrWhiteSpace(g.Driver) ? null : g.Driver, g.Id))
             .ToList();
@@ -50,9 +49,8 @@ public static class WindowsSystemInfo
     /// Whether Memory integrity (HVCI) runs now: Win32_DeviceGuard's SecurityServicesRunning holds 2. The registry only says
     /// whether it is configured, which takes a restart. Null when Windows doesn't say.
     /// </summary>
-    public static bool? MemoryIntegrityRunning()
-    {
-        var row = Wmi.Query(@"root\Microsoft\Windows\DeviceGuard", "SELECT SecurityServicesRunning FROM Win32_DeviceGuard").FirstOrDefault();
-        return row?["SecurityServicesRunning"] is uint[] running ? running.Contains(2u) : null;
-    }
+    public static bool? MemoryIntegrityRunning() =>
+        Wmi.Query(@"root\Microsoft\Windows\DeviceGuard", "SELECT SecurityServicesRunning FROM Win32_DeviceGuard",
+                static o => o["SecurityServicesRunning"] is uint[] running ? running.Contains(2u) : (bool?)null)
+            .FirstOrDefault();
 }

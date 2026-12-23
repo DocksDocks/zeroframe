@@ -40,13 +40,63 @@ public static class InterruptAudit
     /// Devices that hold an interrupt now, that the tweak would switch, or that aren't working: a device whose driver can't
     /// handle MSI fails to start after the switch, and then holds no interrupt at all.
     /// </summary>
-    public static IReadOnlyList<AuditedInterrupt> Run(IReadOnlyList<PciDevice> devices) => devices
-        .Select(d => (Device: d, Verdict: Classify(d)))
-        .Where(a => a.Device.Messages > 0 || a.Device.Lines.Length > 0 || a.Device.Problem is not null || a.Verdict.Status == MsiStatus.Switchable)
-        .Select(a => new AuditedInterrupt(a.Device, a.Verdict.Status, a.Verdict.Why,
-            devices.Where(other => !ReferenceEquals(other, a.Device) && other.Lines.Intersect(a.Device.Lines).Any()).Select(other => other.Name).ToList()))
-        .OrderBy(a => a.Device.Name, StringComparer.OrdinalIgnoreCase)
-        .ToList();
+    public static IReadOnlyList<AuditedInterrupt> Run(IReadOnlyList<PciDevice> devices)
+    {
+        var byLine = new Dictionary<uint, List<(int Index, PciDevice Device)>>();
+        for (var i = 0; i < devices.Count; i++)
+        {
+            var device = devices[i];
+            foreach (var line in device.Lines)
+            {
+                if (!byLine.TryGetValue(line, out var list))
+                    byLine[line] = list = [];
+                if (list.Count == 0 || list[^1].Index != i)
+                    list.Add((i, device));
+            }
+        }
+
+        IReadOnlyList<string> SharedWith(int index, PciDevice device)
+        {
+            if (device.Lines.Length == 0)
+                return [];
+            if (device.Lines.Length == 1)
+            {
+                var peers = byLine[device.Lines[0]];
+                if (peers.Count <= 1)
+                    return [];
+                var names = new List<string>(peers.Count - 1);
+                foreach (var (otherIndex, other) in peers)
+                {
+                    if (otherIndex != index)
+                        names.Add(other.Name);
+                }
+                return names;
+            }
+            var seen = new HashSet<int> { index };
+            var shared = new List<(int Index, string Name)>();
+            foreach (var line in device.Lines)
+            {
+                foreach (var (otherIndex, other) in byLine[line])
+                {
+                    if (seen.Add(otherIndex))
+                        shared.Add((otherIndex, other.Name));
+                }
+            }
+            if (shared.Count > 1)
+                shared.Sort(static (a, b) => a.Index.CompareTo(b.Index));
+            return shared.ConvertAll(static s => s.Name);
+        }
+
+        var results = new List<AuditedInterrupt>();
+        for (var i = 0; i < devices.Count; i++)
+        {
+            var device = devices[i];
+            var verdict = Classify(device);
+            if (device.Messages > 0 || device.Lines.Length > 0 || device.Problem is not null || verdict.Status == MsiStatus.Switchable)
+                results.Add(new AuditedInterrupt(device, verdict.Status, verdict.Why, SharedWith(i, device)));
+        }
+        return results.OrderBy(a => a.Device.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
 
     /// <summary>Device Manager's code for a device someone disabled (CM_PROB_DISABLED).</summary>
     public const uint DisabledProblem = 22;

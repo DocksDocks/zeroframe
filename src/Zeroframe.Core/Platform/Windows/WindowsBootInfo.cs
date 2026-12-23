@@ -18,8 +18,7 @@ public sealed class WindowsBootInfo(IRegistry registry) : IBootInfo
     internal const string PowerKey = @"SYSTEM\CurrentControlSet\Control\Session Manager\Power";
 
     public DateTimeOffset LastBootUpTime =>
-        Wmi.Query(@"root\cimv2", "SELECT LastBootUpTime FROM Win32_OperatingSystem")
-            .Select(o => o["LastBootUpTime"] as string)
+        Wmi.Query(@"root\cimv2", "SELECT LastBootUpTime FROM Win32_OperatingSystem", static o => o["LastBootUpTime"] as string)
             .FirstOrDefault(s => !string.IsNullOrEmpty(s)) is { } dmtf
             // A DMTF datetime with its UTC offset, converted to the PC's own time zone.
             ? new DateTimeOffset(ManagementDateTimeConverter.ToDateTime(dmtf)).ToUniversalTime()

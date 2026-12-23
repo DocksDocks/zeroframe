@@ -80,35 +80,32 @@ public static class WindowsPlatform
     {
         var facts = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var gpu in Wmi.Query(@"root\cimv2", "SELECT PNPDeviceID FROM Win32_VideoController"))
+        foreach (var id in Wmi.Query(@"root\cimv2", "SELECT PNPDeviceID FROM Win32_VideoController", static o => o["PNPDeviceID"] as string ?? ""))
         {
-            var id = gpu["PNPDeviceID"] as string ?? "";
             if (id.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase)) facts.Add(Facts.GpuNvidia);
             if (id.Contains("VEN_1002", StringComparison.OrdinalIgnoreCase)) facts.Add(Facts.GpuAmd);
             if (id.Contains("VEN_8086", StringComparison.OrdinalIgnoreCase)) facts.Add(Facts.GpuIntel);
         }
 
-        foreach (var cpu in Wmi.Query(@"root\cimv2", "SELECT Manufacturer FROM Win32_Processor"))
+        foreach (var manufacturer in Wmi.Query(@"root\cimv2", "SELECT Manufacturer FROM Win32_Processor", static o => o["Manufacturer"] as string ?? ""))
         {
-            var manufacturer = cpu["Manufacturer"] as string ?? "";
             if (manufacturer.Contains("AMD", StringComparison.OrdinalIgnoreCase)) facts.Add(Facts.CpuAmd);
             if (manufacturer.Contains("Intel", StringComparison.OrdinalIgnoreCase)) facts.Add(Facts.CpuIntel);
         }
 
-        foreach (var nic in Wmi.Query(@"root\cimv2", "SELECT PNPDeviceID FROM Win32_NetworkAdapter WHERE PhysicalAdapter = TRUE"))
+        foreach (var id in Wmi.Query(@"root\cimv2", "SELECT PNPDeviceID FROM Win32_NetworkAdapter WHERE PhysicalAdapter = TRUE", static o => o["PNPDeviceID"] as string ?? ""))
         {
-            var id = nic["PNPDeviceID"] as string ?? "";
             if (id.Contains("VEN_10EC", StringComparison.OrdinalIgnoreCase)) facts.Add(Facts.NicRealtek);
             if (id.Contains("VEN_8086", StringComparison.OrdinalIgnoreCase)) facts.Add(Facts.NicIntel);
         }
 
         // SMBIOS chassis type decides; Win32_Battery alone would count a desktop's USB UPS as a laptop battery.
-        var chassis = Wmi.Query(@"root\cimv2", "SELECT ChassisTypes FROM Win32_SystemEnclosure")
-            .SelectMany(e => e["ChassisTypes"] as ushort[] ?? [])
+        var chassis = Wmi.Query(@"root\cimv2", "SELECT ChassisTypes FROM Win32_SystemEnclosure", static e => e["ChassisTypes"] as ushort[] ?? [])
+            .SelectMany(static c => c)
             .ToList();
         var laptop = chassis.Count > 0
             ? chassis.Any(type => PortableChassis.Contains(type))
-            : Wmi.Query(@"root\cimv2", "SELECT Name FROM Win32_Battery").Count > 0;
+            : Wmi.Query(@"root\cimv2", "SELECT Name FROM Win32_Battery", static _ => true).Count > 0;
         facts.Add(laptop ? Facts.Laptop : Facts.Desktop);
 
         var edition = registry.Get(RegHive.HKLM, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "EditionID")?.ToNative() as string ?? "";

@@ -55,7 +55,18 @@ public sealed class WindowsQosPolicies : IQosPolicies
 {
     private sealed record Row(string Name, string AppPath, string Protocol, int Dscp);
 
+    private readonly Dictionary<string, QosPolicy?> _cache = new(StringComparer.OrdinalIgnoreCase);
+
     public QosPolicy? Get(string name)
+    {
+        if (_cache.TryGetValue(name, out var cached))
+            return cached;
+        var policy = Read(name);
+        _cache[name] = policy;
+        return policy;
+    }
+
+    private static QosPolicy? Read(string name)
     {
         var json = PowerShellRunner.Run($$"""
             $p = Get-NetQosPolicy -Name {{PowerShellRunner.Quote(name)}} -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -68,14 +79,33 @@ public sealed class WindowsQosPolicies : IQosPolicies
         return row is null ? null : new QosPolicy(row.Name, row.AppPath, ParseProtocol(row.Protocol), (uint)row.Dscp);
     }
 
-    public void Create(QosPolicy policy) => PowerShellRunner.Run(
-        $"New-NetQosPolicy -Name {PowerShellRunner.Quote(policy.Name)} " +
-        $"-AppPathNameMatchCondition {PowerShellRunner.Quote(policy.AppPath)} " +
-        $"-IPProtocolMatchCondition {policy.Protocol.ToString().ToUpperInvariant()} " +
-        $"-DSCPAction {policy.Dscp} -NetworkProfile All | Out-Null");
+    public void Create(QosPolicy policy)
+    {
+        try
+        {
+            PowerShellRunner.Run(
+                $"New-NetQosPolicy -Name {PowerShellRunner.Quote(policy.Name)} " +
+                $"-AppPathNameMatchCondition {PowerShellRunner.Quote(policy.AppPath)} " +
+                $"-IPProtocolMatchCondition {policy.Protocol.ToString().ToUpperInvariant()} " +
+                $"-DSCPAction {policy.Dscp} -NetworkProfile All | Out-Null");
+        }
+        finally
+        {
+            _cache.Clear();
+        }
+    }
 
-    public void Remove(string name) =>
-        PowerShellRunner.Run($"Remove-NetQosPolicy -Name {PowerShellRunner.Quote(name)} -Confirm:$false");
+    public void Remove(string name)
+    {
+        try
+        {
+            PowerShellRunner.Run($"Remove-NetQosPolicy -Name {PowerShellRunner.Quote(name)} -Confirm:$false");
+        }
+        finally
+        {
+            _cache.Clear();
+        }
+    }
 
     // The cmdlet reports the protocol as a name or, depending on formatting, as its CIM number.
     private static QosProtocol ParseProtocol(string value) => value.ToUpperInvariant() switch
@@ -88,11 +118,22 @@ public sealed class WindowsQosPolicies : IQosPolicies
 
 public sealed class WindowsMemoryAgent : IMemoryAgent
 {
-    public bool GetMemoryCompression() =>
-        PowerShellRunner.Run("[bool](Get-MMAgent).MemoryCompression").Trim().Equals("True", StringComparison.OrdinalIgnoreCase);
+    private bool? _memoryCompression;
 
-    public void SetMemoryCompression(bool enabled) =>
-        PowerShellRunner.Run(enabled ? "Enable-MMAgent -MemoryCompression" : "Disable-MMAgent -MemoryCompression");
+    public bool GetMemoryCompression() =>
+        _memoryCompression ??= PowerShellRunner.Run("[bool](Get-MMAgent).MemoryCompression").Trim().Equals("True", StringComparison.OrdinalIgnoreCase);
+
+    public void SetMemoryCompression(bool enabled)
+    {
+        try
+        {
+            PowerShellRunner.Run(enabled ? "Enable-MMAgent -MemoryCompression" : "Disable-MMAgent -MemoryCompression");
+        }
+        finally
+        {
+            _memoryCompression = null;
+        }
+    }
 
     // Microsoft: the compression store is "a minimal process whose address space is used to hold data on behalf of the
     // kernel" (build 17063 announcement), and its working set grows as pages are compressed (build 10525, when System's

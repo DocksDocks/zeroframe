@@ -92,13 +92,18 @@ public sealed class WindowsRegistry : IRegistry
     private static string SubPath(RegHive hive, string path) =>
         hive != RegHive.DefaultUser ? path : path.Length == 0 ? DefaultUserHive.Mount : $@"{DefaultUserHive.Mount}\{path}";
 
-    private static RegistryKey BaseKey(RegHive hive) => RegistryKey.OpenBaseKey(hive switch
+    // Predefined HKEY pseudo-handles live for the process's lifetime and are never disposed.
+    private static readonly RegistryKey Hklm64 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+    private static readonly RegistryKey Hkcu64 = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+    internal static readonly RegistryKey Hku64 = RegistryKey.OpenBaseKey(RegistryHive.Users, RegistryView.Registry64);
+
+    private static RegistryKey BaseKey(RegHive hive) => hive switch
     {
-        RegHive.HKLM => RegistryHive.LocalMachine,
-        RegHive.HKCU => RegistryHive.CurrentUser,
-        RegHive.HKU or RegHive.DefaultUser => RegistryHive.Users,
+        RegHive.HKLM => Hklm64,
+        RegHive.HKCU => Hkcu64,
+        RegHive.HKU or RegHive.DefaultUser => Hku64,
         _ => throw new ArgumentOutOfRangeException(nameof(hive)),
-    }, RegistryView.Registry64);
+    };
 
     private sealed class NoHold : IDisposable
     {

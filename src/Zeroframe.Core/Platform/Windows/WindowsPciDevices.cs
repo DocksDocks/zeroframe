@@ -25,8 +25,12 @@ public sealed class WindowsPciDevices : IPciDevices
     private static readonly DevPropKey SubClass = new() { FmtId = PciProperties, Pid = 4 };
     private static readonly DevPropKey InterruptSupport = new() { FmtId = PciProperties, Pid = 14 };
 
+    private IReadOnlyList<PciDevice>? _devices;
+
     public IReadOnlyList<PciDevice> List()
     {
+        if (_devices is not null)
+            return _devices;
         var devices = new List<PciDevice>();
         foreach (var id in PresentDevices("PCI"))
         {
@@ -48,7 +52,7 @@ public sealed class WindowsPciDevices : IPciDevices
                 lines,
                 Problem(node)));
         }
-        return devices;
+        return _devices = devices;
     }
 
     // An unplugged device keeps its install date too.
@@ -61,39 +65,53 @@ public sealed class WindowsPciDevices : IPciDevices
 
     public void SetMsiSupported(string instanceId, uint? value)
     {
-        using var key = OpenHardwareKey(Require(instanceId), writable: true)
-            ?? throw new InvalidOperationException($"{instanceId} has no hardware key.");
-        if (value is { } v)
+        try
         {
-            using var properties = key.CreateSubKey(MsiProperties, writable: true);
-            properties.SetValue(MsiSupported, unchecked((int)v), RegistryValueKind.DWord);
+            using var key = OpenHardwareKey(Require(instanceId), writable: true)
+                ?? throw new InvalidOperationException($"{instanceId} has no hardware key.");
+            if (value is { } v)
+            {
+                using var properties = key.CreateSubKey(MsiProperties, writable: true);
+                properties.SetValue(MsiSupported, unchecked((int)v), RegistryValueKind.DWord);
+            }
+            else
+            {
+                using var properties = key.OpenSubKey(MsiProperties, writable: true);
+                properties?.DeleteValue(MsiSupported, throwOnMissingValue: false);
+            }
         }
-        else
+        finally
         {
-            using var properties = key.OpenSubKey(MsiProperties, writable: true);
-            properties?.DeleteValue(MsiSupported, throwOnMissingValue: false);
+            _devices = null;
         }
     }
 
     public void DeleteEmptyKeys(string instanceId, MsiKeys keep)
     {
-        if (Locate(instanceId, unplugged: true) is not { } node)
-            return;
-        using var key = OpenHardwareKey(node, writable: true);
-        if (key is null)
-            return;
-        foreach (var (path, level) in new[] { (MsiProperties, MsiKeys.Properties), (InterruptManagement, MsiKeys.InterruptManagement) })
+        try
         {
-            if (level <= keep)
+            if (Locate(instanceId, unplugged: true) is not { } node)
                 return;
-            using (var subKey = key.OpenSubKey(path))
+            using var key = OpenHardwareKey(node, writable: true);
+            if (key is null)
+                return;
+            foreach (var (path, level) in new[] { (MsiProperties, MsiKeys.Properties), (InterruptManagement, MsiKeys.InterruptManagement) })
             {
-                if (subKey is null)
-                    continue;
-                if (subKey.SubKeyCount > 0 || subKey.ValueCount > 0)
+                if (level <= keep)
                     return;
+                using (var subKey = key.OpenSubKey(path))
+                {
+                    if (subKey is null)
+                        continue;
+                    if (subKey.SubKeyCount > 0 || subKey.ValueCount > 0)
+                        return;
+                }
+                key.DeleteSubKey(path, throwOnMissingSubKey: false);
             }
-            key.DeleteSubKey(path, throwOnMissingSubKey: false);
+        }
+        finally
+        {
+            _devices = null;
         }
     }
 

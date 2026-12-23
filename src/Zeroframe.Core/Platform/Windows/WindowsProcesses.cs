@@ -10,10 +10,37 @@ namespace Zeroframe.Core.Platform.Windows;
 /// </summary>
 public sealed class WindowsProcesses : IProcesses
 {
-    public bool IsRunning(string name)
+    public unsafe bool IsRunning(string name)
     {
-        var image = name + ".exe";
-        return Walk(n => n.Equals(image, StringComparison.OrdinalIgnoreCase)).Count > 0;
+        var snapshot = NativeMethods.CreateToolhelp32Snapshot(NativeMethods.Th32csSnapProcess, 0);
+        if (snapshot == NativeMethods.InvalidHandleValue)
+            throw new Win32Exception(Marshal.GetLastPInvokeError(), "Can't list running programs.");
+        try
+        {
+            var entry = new NativeMethods.ProcessEntry32 { Size = (uint)sizeof(NativeMethods.ProcessEntry32) };
+            for (var more = NativeMethods.Process32First(snapshot, &entry); more; more = NativeMethods.Process32Next(snapshot, &entry))
+            {
+                var buffer = new ReadOnlySpan<char>(entry.ExeFile, 260);
+                var end = buffer.IndexOf('\0');
+                var exe = end >= 0 ? buffer[..end] : buffer;
+                if (MatchesImage(exe, name))
+                    return true;
+            }
+            return false;
+        }
+        finally
+        {
+            NativeMethods.CloseHandle(snapshot);
+        }
+    }
+
+    internal static bool MatchesImage(ReadOnlySpan<char> exe, ReadOnlySpan<char> name)
+    {
+        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            return exe.Equals(name, StringComparison.OrdinalIgnoreCase);
+        return exe.Length == name.Length + 4
+            && exe[..name.Length].Equals(name, StringComparison.OrdinalIgnoreCase)
+            && exe[name.Length..].Equals(".exe", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

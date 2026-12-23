@@ -1,4 +1,5 @@
 using System.Globalization;
+using Zeroframe.Core.Model;
 using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Core.Platform.Windows;
@@ -18,7 +19,8 @@ public sealed class WindowsNvidiaProfiles : INvidiaProfiles
             return _api.Value is not null;
     }
 
-    public NvidiaAppSetting ReadApp(string app, uint setting) => Read(api => ReadApp(api, app, setting).Setting);
+    public NvidiaAppSetting ReadApp(string app, uint setting) =>
+        Read(api => ReadApp(api, app, setting).Setting);
 
     public void UpdateApp(string app, uint setting, NvidiaAppTarget target, uint? expected, uint? value, bool restoring, Action beforeWrite) =>
         Read(api =>
@@ -89,24 +91,38 @@ public sealed class WindowsNvidiaProfiles : INvidiaProfiles
             if (global.Name == baseProfile.Name)
                 global = baseProfile;
             var all = programs.Count > 0 || customized ? api.Profiles(session) : [];
-            var lookups = programs.Select(program => Lookup(program, all, globalHandle)).ToList();
+            var bindingsByFile = programs.Count > 0 ? IndexBindings(all, programs) : null;
+            var lookups = programs.Select(program => Lookup(program, bindingsByFile!, globalHandle)).ToList();
             IReadOnlyList<NvidiaSnapshotProfile> changed = customized ? [.. all.Select(Profile).Where(NvidiaProfileRead.IsCustomized)] : [];
             return new NvidiaSnapshot(version, baseProfile, global, lookups, defaults, changed);
         }
 
         public void Dispose() => _reader.Dispose();
 
-        private NvidiaLookup Lookup(string program, IReadOnlyList<nint> all, nint globalHandle)
+        private Dictionary<string, List<(nint Handle, NvidiaBinding Binding)>> IndexBindings(
+            IReadOnlyList<nint> all, IReadOnlyCollection<string> programs)
         {
-            var found = new List<(nint Handle, NvidiaBinding Binding)>();
+            var index = new Dictionary<string, List<(nint Handle, NvidiaBinding Binding)>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var program in programs)
+                index.TryAdd(program, []);
+            var lookup = index.GetAlternateLookup<ReadOnlySpan<char>>();
             foreach (var handle in all)
             {
+                var profileName = Info(handle).Name;
                 foreach (var entry in Programs(handle))
                 {
-                    if (NvidiaProfileRead.Binds(entry, program))
-                        found.Add((handle, new NvidiaBinding(Info(handle).Name, entry)));
+                    var name = entry.Name.AsSpan();
+                    var file = name[(name.LastIndexOfAny('/', '\\') + 1)..];
+                    if (lookup.TryGetValue(file, out var list))
+                        list.Add((handle, new NvidiaBinding(profileName, entry)));
                 }
             }
+            return index;
+        }
+
+        private NvidiaLookup Lookup(string program, Dictionary<string, List<(nint Handle, NvidiaBinding Binding)>> bindingsByFile, nint globalHandle)
+        {
+            var found = bindingsByFile[program];
             return NvidiaProfileRead.Lookup(program, [.. found.Select(f => f.Binding)],
                 binding => Profile(found.First(f => ReferenceEquals(f.Binding, binding)).Handle),
                 () => api.LookUp(session, program) switch
@@ -151,17 +167,20 @@ public sealed class WindowsNvidiaProfiles : INvidiaProfiles
     private T Read<T>(Func<Open, T> work)
     {
         lock (NvApi.Gate)
+            return ReadLocked(work);
+    }
+
+    private T ReadLocked<T>(Func<Open, T> work)
+    {
+        var api = _api.Value ?? throw new InvalidOperationException("No NVIDIA driver.");
+        var session = api.OpenSession();
+        try
         {
-            var api = _api.Value ?? throw new InvalidOperationException("No NVIDIA driver.");
-            var session = api.OpenSession();
-            try
-            {
-                return work(new Open(api, session));
-            }
-            finally
-            {
-                api.CloseSession(session);
-            }
+            return work(new Open(api, session));
+        }
+        finally
+        {
+            api.CloseSession(session);
         }
     }
 }
