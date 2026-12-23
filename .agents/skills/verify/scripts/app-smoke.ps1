@@ -1,8 +1,9 @@
-# Runs the Debug desktop app's smoke run (Zeroframe.App.exe --smoke --dist), as CI's "Debug UI smoke" step does, inside
-# a kill-on-close job, so the app and its WebView2 processes end with the job. The app shows every route on the built
-# UI in ui/dist and writes smoke.log next to app.log (SmokeRun in src/Zeroframe.App). An unelevated Debug app refuses
-# every change. Prints "app smoke: passed" when the app exits 0 within 180 s and a smoke.log written by this run ends
-# "Result: 0 (passed)"; otherwise the reason, smoke.log, and exit 1, also when the job's processes did not all end.
+# Runs the Debug desktop app's smoke run (target\debug\zeroframe-app.exe --smoke), as CI's "Debug UI smoke" step does,
+# inside a kill-on-close job, so the app and its child zeroframe.exe host process end with the job. The app hydrates
+# against Debug zeroframe.exe host --stdio, exercises read-only RPC endpoints, cycles through every route, and writes
+# smoke.log next to app.log (crates/zeroframe-app/src/smoke.rs). An unelevated Debug app refuses every change. Prints
+# "app smoke: passed" when the app exits 0 within 180 s and a smoke.log written by this run ends "Result: 0 (passed)";
+# otherwise the reason, smoke.log, and exit 1, also when the job's processes did not all end.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/app-smoke.ps1
 
@@ -11,28 +12,14 @@ $ErrorActionPreference = 'Stop'
 Assert-NotElevated 'app smoke'
 
 $root = Get-RepoRoot
-$app = Join-Path $root 'src\Zeroframe.App\bin\Debug\net10.0-windows\win-x64\Zeroframe.App.exe'
+$app = Join-Path $root 'target\debug\zeroframe-app.exe'
 if (-not (Test-Path -LiteralPath $app -PathType Leaf)) {
-    Write-Host "app smoke: no Debug app at $app; build it first (B1)"
+    Write-Host "app smoke: no Debug app at $app; build it first (B2)"
     exit 1
 }
-if (-not (Test-Path -LiteralPath (Join-Path $root 'ui\dist\index.html') -PathType Leaf)) {
-    Write-Host 'app smoke: no ui\dist\index.html; build the UI first (B2)'
-    exit 1
-}
-
-# The WebView2 Runtime registrations ci.yml reads; an app that is not elevated may also use the per-user one.
-$runtimes = @(
-    foreach ($key in 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-        'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-        'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') {
-        $pv = Get-ItemPropertyValue -LiteralPath $key -Name pv -ErrorAction SilentlyContinue
-        $version = $null
-        if ([version]::TryParse($pv, [ref]$version) -and $version -gt [version]'0.0.0.0') { $version }
-    }
-)
-if ($runtimes.Count -eq 0) {
-    Write-Host 'app smoke: no WebView2 Runtime registration with pv > 0.0.0.0'
+$cli = Join-Path $root 'src\Zeroframe.Cli\bin\Debug\net10.0-windows\zeroframe.exe'
+if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
+    Write-Host "app smoke: no Debug CLI at $cli; build it first (B1)"
     exit 1
 }
 
@@ -42,10 +29,10 @@ $started = [DateTime]::UtcNow
 $failure = $null
 $job = $null
 try {
-    $job = Start-JobProcess $app @('--smoke', '--dist') $root $log
+    $job = Start-JobProcess $app @('--smoke') $root $log
     $ended = Wait-JobProcess $job 180000
     if ($ended) { $code = $job.ExitCode() }
-    # Ends the app's WebView2 processes too; smoke.log is read only after that.
+    # Ends the app's child host process too; smoke.log is read only after that.
     Stop-JobProcess $job
     if (-not $job.Ended) {
         $failure = "the job's processes did not all end"

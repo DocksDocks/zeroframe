@@ -1,0 +1,50 @@
+[package]
+name = "zeroframe-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "zeroframe-app"
+path = "src/main.rs"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "4ce0eb7800e05c5a57cb05ca5437dd4ec06706e5", default-features = false, features = [
+    "full-runtime",
+    "a11y-tree",
+    "accessibility",
+    "desktop-shell",
+    "native-file-dialog",
+    "text-full",
+    "cpu-boot",
+    "text-edit",
+] }
+zeroframe-rpc = { path = "../zeroframe-rpc" }
+zeroframe-update = { path = "../zeroframe-update" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Shutdown",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "4ce0eb7800e05c5a57cb05ca5437dd4ec06706e5", default-features = false, features = [
+    "headless",
+] }

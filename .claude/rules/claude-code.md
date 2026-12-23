@@ -18,5 +18,3 @@
 - Where `.claude/skills/<name>` is a plain file holding its link target (git without symlinks), Claude Code lists no
   project skill, so the bundled `/verify` runs instead of the project's: follow `.agents/skills/verify/SKILL.md`, and
   write nothing under `.claude/skills/`.
-- The Claude desktop app's Dev servers menu can start the same browser preview from `.claude/launch.json`
-  (`zeroframe-ui`); that path is not one of the verified flows of `.agents/skills/verify/SKILL.md`.

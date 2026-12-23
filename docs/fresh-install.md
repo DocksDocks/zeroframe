@@ -6,9 +6,9 @@ profile the first time you sign in.
 
 ## What to bring
 
-- The `publish\Zeroframe` folder that `scripts\publish.ps1` makes (see [Publish](../README.md#publish)). It runs
-  without .NET installed. The window also needs the WebView2 Runtime, which comes with Windows 11; the command line
-  doesn't.
+- The `publish\Zeroframe` folder that `scripts\publish.ps1` makes (see [Publish](../README.md#publish)). Both
+  `Zeroframe.App.exe` (native Rust + Rune) and `zeroframe.exe` (self-contained .NET 10) run without .NET or the
+  WebView2 Runtime installed.
 - A profile, if you want the choices you made on another PC. In an admin terminal on that PC:
 
   ```powershell
@@ -118,5 +118,3 @@ once the GPU driver and your games are in.
 - [about_Execution_Policies](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)
 - [Get-PSDrive](https://learn.microsoft.com/powershell/module/microsoft.powershell.management/get-psdrive) and
   [Copy-Item](https://learn.microsoft.com/powershell/module/microsoft.powershell.management/copy-item)
-- [Distribute your app and the WebView2 Runtime](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution):
-  the Evergreen Runtime comes with Windows 11

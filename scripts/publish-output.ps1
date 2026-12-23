@@ -4,7 +4,7 @@ $PublishManifest = '.zeroframe-publish'
 
 function Invoke-PublishStep([string]$Title, [scriptblock]$Command) {
     Write-Host "== $Title"
-    # Bun writes each script line and bun check's result to stderr. When the caller redirects this script's output,
+    # Cargo and git write progress to stderr. When the caller redirects this script's output,
     # Windows PowerShell turns those lines into errors, which Stop would end the script on; the exit code is the test.
     $ErrorActionPreference = 'Continue'
     # If a native program cannot be started, there is no exit code. Do not reuse the last step's success.
@@ -130,13 +130,21 @@ function Resolve-NuGetPackageDirectory([string[]]$PackageFolders, [string]$Id, [
     }
     foreach ($folder in $PackageFolders) {
         $folderNorm = [IO.Path]::GetFullPath($folder).TrimEnd('\', '/')
+        $folderPrefix = $folderNorm + [IO.Path]::DirectorySeparatorChar
         foreach ($rel in $candidates) {
-            $full = Join-Path $folder $rel
+            $full = [IO.Path]::GetFullPath((Join-Path $folderNorm $rel))
+            if (-not $full.StartsWith($folderPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "NuGet package path '$rel' resolves outside package folder '$folderNorm'."
+            }
             # Check intermediate components inside the package folder before inspecting $full so reparse points fail closed.
             $parent = [IO.Path]::GetDirectoryName($full)
-            while ($parent -and [IO.Path]::GetFullPath($parent).TrimEnd('\', '/').Length -gt $folderNorm.Length) {
-                $null = Get-PublishItem $parent
-                $parent = [IO.Path]::GetDirectoryName($parent)
+            while ($parent) {
+                $parentNorm = [IO.Path]::GetFullPath($parent).TrimEnd('\', '/')
+                if (-not $parentNorm.StartsWith($folderPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+                    break
+                }
+                $null = Get-PublishItem $parentNorm
+                $parent = [IO.Path]::GetDirectoryName($parentNorm)
             }
             $item = Get-PublishItem $full
             if ($item -and $item.PSIsContainer) {
@@ -206,7 +214,6 @@ function Copy-PublishDependencyNotices {
         [Parameter(Mandatory)][string]$Root,
         [Parameter(Mandatory)][string]$Staging,
         [string[]]$AssetsFiles,
-        [string]$UiNodeModules,
         [string]$LicenseAssets,
         [string]$SdkVersion,
         [string]$GitSha
@@ -214,12 +221,8 @@ function Copy-PublishDependencyNotices {
 
     if (-not $AssetsFiles -or $AssetsFiles.Count -eq 0) {
         $AssetsFiles = @(
-            (Join-Path $Root 'src\Zeroframe.App\obj\project.assets.json'),
             (Join-Path $Root 'src\Zeroframe.Cli\obj\project.assets.json')
         )
-    }
-    if (-not $UiNodeModules) {
-        $UiNodeModules = Join-Path $Root 'ui\node_modules'
     }
     if (-not $LicenseAssets) {
         $LicenseAssets = Join-Path $Root 'assets\licenses'
@@ -489,69 +492,6 @@ function Copy-PublishDependencyNotices {
         })
     }
 
-    # Stage supplemental UI notices (fonts, CSS frameworks, multi-notice packages not captured in Vite's JS report).
-    $uiSpecs = @(
-        @{ Package = '@fontsource-variable/geist';          RelDir = '@fontsource-variable\geist';          Source = 'LICENSE';                DestPattern = '@fontsource-variable-geist-{0}-OFL-1.1.txt' },
-        @{ Package = '@fontsource-variable/source-serif-4'; RelDir = '@fontsource-variable\source-serif-4'; Source = 'LICENSE';                DestPattern = '@fontsource-variable-source-serif-4-{0}-OFL-1.1.txt' },
-        @{ Package = 'effect';                              RelDir = 'effect';                              Source = 'THIRD_PARTY_NOTICES.md'; DestPattern = 'effect-{0}-THIRD_PARTY_NOTICES.md' },
-        @{ Package = 'tailwindcss';                         RelDir = 'tailwindcss';                         Source = 'LICENSE';                DestPattern = 'tailwindcss-{0}-LICENSE.txt' },
-        @{ Package = 'tw-animate-css';                      RelDir = 'tw-animate-css';                      Source = 'LICENSE';                DestPattern = 'tw-animate-css-{0}-LICENSE.txt' },
-        @{ Package = 'shadcn';                              RelDir = 'shadcn';                              Source = 'LICENSE.md';             DestPattern = 'shadcn-{0}-LICENSE.md' }
-    )
-
-    $stagedFontPackages = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $uiInventory = [Collections.Generic.List[object]]::new()
-
-    foreach ($spec in $uiSpecs) {
-        $pkgDir = Join-Path $UiNodeModules $spec.RelDir
-        $pkgJsonPath = Join-Path $pkgDir 'package.json'
-        if (-not (Test-Path -LiteralPath $pkgJsonPath -PathType Leaf)) {
-            throw "Missing UI package.json for $($spec.Package) at $pkgJsonPath."
-        }
-        $pkgJson = [IO.File]::ReadAllText($pkgJsonPath, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
-        $pkgVersion = if ($pkgJson.version) { $pkgJson.version.Trim() } else { '' }
-        if (-not $pkgVersion) {
-            throw "Missing version in $pkgJsonPath."
-        }
-        $sourceNotice = Join-Path $pkgDir $spec.Source
-        $destFile = $spec.DestPattern -f $pkgVersion
-        $stagedRel = Copy-StagedNoticeFile $sourceNotice $Staging "licenses\ui\$destFile" -AllowSymlink
-        $null = $stagedFontPackages.Add($spec.Package)
-        $uiInventory.Add([ordered]@{
-            Package = $spec.Package
-            Version = $pkgVersion
-            File = $stagedRel
-        })
-    }
-
-    # Verify every bundled font asset under ui\ maps to a staged OFL notice.
-    $uiDir = Join-Path $Staging 'ui'
-    Assert-PublishDirectory $uiDir
-    if (Get-PublishItem $uiDir) {
-        $fontPrefixMap = @(
-            @{ Prefix = 'geist-';          Package = '@fontsource-variable/geist' },
-            @{ Prefix = 'source-serif-4-'; Package = '@fontsource-variable/source-serif-4' }
-        )
-        $fontExtensions = @('.woff2', '.woff', '.ttf', '.otf')
-        foreach ($relFile in @(Get-StagedPublishFiles $uiDir | Sort-Object)) {
-            $ext = [IO.Path]::GetExtension($relFile).ToLowerInvariant()
-            if ($fontExtensions -notcontains $ext) { continue }
-            $fileName = [IO.Path]::GetFileName($relFile)
-            $matched = $false
-            foreach ($entry in $fontPrefixMap) {
-                if ($fileName.StartsWith($entry.Prefix, [StringComparison]::OrdinalIgnoreCase) -and
-                    $stagedFontPackages.Contains($entry.Package)) {
-                    $matched = $true
-                    break
-                }
-            }
-            if (-not $matched) {
-                $displayPath = ($relFile -replace '\\', '/')
-                throw "Unrecognized bundled font asset 'ui/$displayPath' without a staged OFL license."
-            }
-        }
-    }
-
     # Write licenses/INVENTORY.txt (UTF-8 no-BOM, LF line endings).
     $resolvedGitSha = if ($GitSha -and $GitSha.Trim()) { $GitSha.Trim() } else { 'unknown' }
     $resolvedSdk = if ($SdkVersion -and $SdkVersion.Trim()) { $SdkVersion.Trim() } else { 'unknown' }
@@ -560,7 +500,6 @@ function Copy-PublishDependencyNotices {
     $lines.Add('Zeroframe Release Dependency Notice Inventory')
     $lines.Add("Git SHA: $resolvedGitSha")
     $lines.Add(".NET SDK: $resolvedSdk")
-    $lines.Add('UI JavaScript License Report: ui/THIRD_PARTY_LICENSES.md')
     $lines.Add("Windows .NET Distribution Terms: $termsRel")
     $lines.Add('')
     $lines.Add('[Runtime Packs]')
@@ -572,11 +511,6 @@ function Copy-PublishDependencyNotices {
     foreach ($np in $nugetInventory) {
         $lines.Add("- $($np.Id) $($np.Version) | license: $($np.License) | copyright: $($np.Copyright) | files: $($np.Files -join ', ')")
     }
-    $lines.Add('')
-    $lines.Add('[UI Supplemental Notices]')
-    foreach ($up in $uiInventory) {
-        $lines.Add("- $($up.Package) $($up.Version) | file: $($up.File)")
-    }
 
     $inventoryRel = Get-PublishRelativePath 'licenses\INVENTORY.txt'
     $inventoryPath = Join-Path $Staging $inventoryRel
@@ -587,6 +521,557 @@ function Copy-PublishDependencyNotices {
     }
     $inventoryText = ($lines -join "`n") + "`n"
     [IO.File]::WriteAllText($inventoryPath, $inventoryText, [Text.UTF8Encoding]::new($false))
+}
+
+function Get-JsonField($Object, [string]$Name) {
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [Collections.Generic.IDictionary[string, object]]) {
+        $val = $null
+        if ($Object.TryGetValue($Name, [ref]$val)) { return $val }
+        return $null
+    }
+    if ($Object -is [Collections.IDictionary]) {
+        if ($Object.Contains($Name)) { return $Object[$Name] }
+        return $null
+    }
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($null -ne $prop) { return $prop.Value }
+    return $null
+}
+
+function ConvertFrom-LargeJson([string]$JsonText) {
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        Add-Type -AssemblyName System.Web.Extensions
+        $serializer = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
+        $serializer.MaxJsonLength = [int]::MaxValue
+        return $serializer.DeserializeObject($JsonText)
+    }
+    return ($JsonText | ConvertFrom-Json)
+}
+
+function Assert-AllowedRustSpdxExpression([string]$CrateName, [string]$Version, [string]$Expression) {
+    $allowedLicenses = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($tok in @(
+        'MIT', 'MIT-0', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib',
+        'Unlicense', 'CC0-1.0', '0BSD', 'MPL-2.0', 'Unicode-3.0', 'Unicode-DFS-2016',
+        'BSL-1.0', 'ZPL-2.1', 'NCSA', 'OFL-1.1'
+    )) {
+        $null = $allowedLicenses.Add($tok)
+    }
+    $allowedExceptions = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $null = $allowedExceptions.Add('LLVM-exception')
+
+    $tokens = [Collections.Generic.List[string]]::new()
+    foreach ($m in [regex]::Matches($Expression, '\(|\)|/|\s+|[^\s()/]+')) {
+        $val = $m.Value
+        if ([string]::IsNullOrWhiteSpace($val)) { continue }
+        $tokens.Add($val)
+    }
+    if ($tokens.Count -eq 0) {
+        throw "Rust crate $CrateName $Version declares an empty SPDX license expression."
+    }
+
+    $depth = 0
+    $expectOperand = $true
+    $expectException = $false
+    $licenseCount = 0
+
+    foreach ($tok in $tokens) {
+        if ($tok -ceq '(') {
+            if (-not $expectOperand -or $expectException) {
+                throw "Rust crate $CrateName $Version declares malformed SPDX license expression '$Expression'."
+            }
+            $depth++
+            continue
+        }
+        if ($tok -ceq ')') {
+            if ($expectOperand -or $depth -le 0) {
+                throw "Rust crate $CrateName $Version declares malformed SPDX license expression '$Expression'."
+            }
+            $depth--
+            continue
+        }
+        if ($tok -ceq 'OR' -or $tok -ceq 'AND' -or $tok -ceq '/') {
+            if ($expectOperand) {
+                throw "Rust crate $CrateName $Version declares malformed SPDX license expression '$Expression'."
+            }
+            $expectOperand = $true
+            $expectException = $false
+            continue
+        }
+        if ($tok -ceq 'WITH') {
+            if ($expectOperand) {
+                throw "Rust crate $CrateName $Version declares malformed SPDX license expression '$Expression'."
+            }
+            $expectOperand = $true
+            $expectException = $true
+            continue
+        }
+
+        if (-not $expectOperand -or $tok -notmatch '^[A-Za-z0-9.\-+]+$') {
+            throw "Rust crate $CrateName $Version declares malformed SPDX license expression '$Expression'."
+        }
+        if ($expectException) {
+            if (-not $allowedExceptions.Contains($tok)) {
+                throw "Rust crate $CrateName $Version declares disallowed or unsupported SPDX license exception '$tok' in expression '$Expression'."
+            }
+            $expectOperand = $false
+            $expectException = $false
+            continue
+        }
+        if (-not $allowedLicenses.Contains($tok)) {
+            throw "Rust crate $CrateName $Version declares disallowed or unsupported SPDX license token '$tok' in expression '$Expression'."
+        }
+        $licenseCount++
+        $expectOperand = $false
+    }
+
+    if ($depth -ne 0 -or $expectOperand -or $licenseCount -eq 0) {
+        throw "Rust crate $CrateName $Version declares malformed SPDX license expression '$Expression'."
+    }
+}
+
+function Copy-PublishRustNotices {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][string]$Staging,
+        [string]$CargoExe,
+        [string]$GitSha,
+        [string]$TargetTriple,
+        [string]$MetadataJson
+    )
+
+    if (-not $MetadataJson) {
+        if (-not $CargoExe) {
+            if (Get-Command Find-Cargo -CommandType Function -ErrorAction SilentlyContinue) {
+                $CargoExe = Find-Cargo
+            }
+            else {
+                $CargoExe = Get-Command cargo -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path
+                if (-not $CargoExe -and $env:USERPROFILE) { $CargoExe = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe' }
+                if (-not $CargoExe -or -not (Test-Path -LiteralPath $CargoExe -PathType Leaf)) {
+                    throw 'Cargo is missing: install Rust via rustup (see rust-toolchain.toml): https://rustup.rs/'
+                }
+            }
+        }
+        if (-not $TargetTriple) {
+            if (Get-Command Get-RustHostTarget -CommandType Function -ErrorAction SilentlyContinue) {
+                $TargetTriple = Get-RustHostTarget
+            }
+            else {
+                $rustcPath = Get-Command rustc -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path
+                if (-not $rustcPath -and $env:USERPROFILE) { $rustcPath = Join-Path $env:USERPROFILE '.cargo\bin\rustc.exe' }
+                if ($rustcPath -and (Test-Path -LiteralPath $rustcPath -PathType Leaf)) {
+                    $prevPref = $ErrorActionPreference
+                    try {
+                        $ErrorActionPreference = 'Continue'
+                        $global:LASTEXITCODE = $null
+                        $vv = @(& $rustcPath -vV 2>$null)
+                        if ($LASTEXITCODE -eq 0) {
+                            foreach ($line in $vv) {
+                                if ($line -match '^host:\s*(.+)$') {
+                                    $TargetTriple = $Matches[1].Trim()
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    finally {
+                        $ErrorActionPreference = $prevPref
+                    }
+                }
+                if (-not $TargetTriple) {
+                    $TargetTriple = 'x86_64-pc-windows-msvc'
+                }
+            }
+        }
+
+        $manifestPath = Join-Path $Root 'Cargo.toml'
+        if (-not (Get-PublishItem $manifestPath)) {
+            throw "Missing Cargo workspace manifest: $manifestPath."
+        }
+        $quotedManifest = '"' + ($manifestPath -replace '"', '\"') + '"'
+        $proc = [Diagnostics.Process]::new()
+        try {
+            $proc.StartInfo.FileName = $CargoExe
+            $proc.StartInfo.Arguments = "metadata --manifest-path $quotedManifest --locked --format-version 1 --filter-platform $TargetTriple"
+            $proc.StartInfo.UseShellExecute = $false
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            $proc.StartInfo.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $proc.StartInfo.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+            [void]$proc.Start()
+            $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+            $stderrTask = $proc.StandardError.ReadToEndAsync()
+            $proc.WaitForExit()
+            $MetadataJson = $stdoutTask.GetAwaiter().GetResult()
+            $stderrText = $stderrTask.GetAwaiter().GetResult()
+            if ($proc.ExitCode -ne 0) {
+                $detail = if ($stderrText -and $stderrText.Trim()) { " $($stderrText.Trim())" } else { '' }
+                throw "cargo metadata failed (exit code $($proc.ExitCode)).$detail"
+            }
+        }
+        finally {
+            $proc.Dispose()
+        }
+    }
+
+    $meta = ConvertFrom-LargeJson $MetadataJson
+    $metaPackages = Get-JsonField $meta 'packages'
+    $metaResolve = Get-JsonField $meta 'resolve'
+    $metaNodes = Get-JsonField $metaResolve 'nodes'
+    if (-not $meta -or -not $metaPackages -or -not $metaResolve -or -not $metaNodes) {
+        throw 'Invalid cargo metadata output: missing packages or resolve.nodes.'
+    }
+
+    $packagesById = @{}
+    foreach ($pkg in @($metaPackages)) {
+        $pkgId = Get-JsonField $pkg 'id'
+        if ($pkgId) {
+            $packagesById[$pkgId] = $pkg
+        }
+    }
+
+    $workspaceIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $appPkgId = $null
+    foreach ($memberId in @(Get-JsonField $meta 'workspace_members')) {
+        if (-not $memberId) { continue }
+        $null = $workspaceIds.Add($memberId)
+        $memberPkg = $packagesById[$memberId]
+        if ($memberPkg -and (Get-JsonField $memberPkg 'name') -ceq 'zeroframe-app') {
+            $appPkgId = $memberId
+        }
+    }
+    if (-not $appPkgId) {
+        throw 'Could not locate workspace member zeroframe-app in cargo metadata.'
+    }
+
+    $nodesById = @{}
+    foreach ($node in @($metaNodes)) {
+        $nodeId = Get-JsonField $node 'id'
+        if ($nodeId) {
+            $nodesById[$nodeId] = $node
+        }
+    }
+    if (-not $nodesById.ContainsKey($appPkgId)) {
+        throw "Resolve node for zeroframe-app ($appPkgId) not found in cargo metadata."
+    }
+
+    # Walk normal (runtime) dependencies starting from zeroframe-app, excluding dev-only and build-only deps.
+    $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $queue = [Collections.Generic.Queue[string]]::new()
+    $null = $visited.Add($appPkgId)
+    $queue.Enqueue($appPkgId)
+
+    while ($queue.Count -gt 0) {
+        $currentId = $queue.Dequeue()
+        $node = $nodesById[$currentId]
+        if (-not $node) { continue }
+        foreach ($dep in @(Get-JsonField $node 'deps')) {
+            $depPkg = Get-JsonField $dep 'pkg'
+            if (-not $dep -or -not $depPkg) { continue }
+            $isNormal = $false
+            foreach ($dk in @(Get-JsonField $dep 'dep_kinds')) {
+                if ($null -eq (Get-JsonField $dk 'kind')) {
+                    $isNormal = $true
+                    break
+                }
+            }
+            if ($isNormal -and $visited.Add($depPkg)) {
+                $queue.Enqueue($depPkg)
+            }
+        }
+    }
+
+    $externalPackages = @(
+        $visited |
+        Where-Object { -not $workspaceIds.Contains($_) } |
+        ForEach-Object {
+            if (-not $packagesById.ContainsKey($_)) {
+                throw "Resolved Rust package '$_' missing from cargo metadata packages list."
+            }
+            $packagesById[$_]
+        } |
+        Sort-Object { Get-JsonField $_ 'name' }, { Get-JsonField $_ 'version' }, { Get-JsonField $_ 'id' }
+    )
+    if ($externalPackages.Count -eq 0) {
+        throw 'No external Rust crates resolved for zeroframe-app.'
+    }
+
+    $rustDirCreated = [Collections.Generic.List[string]]::new()
+    New-PublishDirectories (Join-Path $Staging 'licenses\rust') $rustDirCreated
+
+    $seenCrateDirs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $spdxOnlyEntries = [Collections.Generic.List[string]]::new()
+    $rustInventory = [Collections.Generic.List[object]]::new()
+
+    foreach ($pkg in $externalPackages) {
+        $pkgId = [string](Get-JsonField $pkg 'id')
+        $pkgName = [string](Get-JsonField $pkg 'name')
+        $pkgVersion = [string](Get-JsonField $pkg 'version')
+        $rawSpdx = Get-JsonField $pkg 'license'
+        $spdx = if ($null -ne $rawSpdx -and ([string]$rawSpdx).Trim()) { ([string]$rawSpdx).Trim() } else { '' }
+        $rawLicFile = Get-JsonField $pkg 'license_file'
+        $licFileRel = if ($null -ne $rawLicFile -and ([string]$rawLicFile).Trim()) { ([string]$rawLicFile).Trim() } else { '' }
+
+        if (-not $spdx -and -not $licFileRel) {
+            throw "Rust crate $pkgName $pkgVersion lacks both a license SPDX expression and a license_file."
+        }
+        if ($spdx) {
+            Assert-AllowedRustSpdxExpression $pkgName $pkgVersion $spdx
+        }
+
+        $rawManifestPath = Get-JsonField $pkg 'manifest_path'
+        $manifestPath = if ($null -ne $rawManifestPath -and ([string]$rawManifestPath).Trim()) { ([string]$rawManifestPath).Trim() } else { '' }
+        if (-not $manifestPath) {
+            throw "Rust crate $pkgName $pkgVersion has no manifest_path in cargo metadata."
+        }
+        $manifestDir = [IO.Path]::GetDirectoryName($manifestPath)
+        $dirItem = Get-PublishItem $manifestDir
+        if (-not $dirItem -or -not $dirItem.PSIsContainer) {
+            throw "Rust crate $pkgName $pkgVersion manifest directory is missing or not a folder: $manifestDir."
+        }
+        $manifestItem = Get-PublishItem $manifestPath
+        if (-not $manifestItem -or $manifestItem.PSIsContainer) {
+            throw "Rust crate $pkgName $pkgVersion manifest file is missing or not a file: $manifestPath."
+        }
+
+        $crateDirBase = "$pkgName-$pkgVersion"
+        $crateDirName = $crateDirBase
+        if (-not $seenCrateDirs.Add($crateDirName)) {
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try {
+                $hashBytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($pkgId))
+                $suffix = ([BitConverter]::ToString($hashBytes) -replace '-', '').Substring(0, 8).ToLowerInvariant()
+            }
+            finally {
+                $sha.Dispose()
+            }
+            $crateDirName = "$crateDirBase-$suffix"
+            if (-not $seenCrateDirs.Add($crateDirName)) {
+                throw "Duplicate Rust crate staging folder: '$crateDirName'."
+            }
+        }
+
+        $stagedFiles = [Collections.Generic.List[string]]::new()
+        $copiedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+
+        $diskNoticeFiles = @(
+            Get-ChildItem -LiteralPath $manifestDir -File |
+            Where-Object { $_.Name -match '^(LICENSE|COPYING|UNLICENSE|NOTICE)' } |
+            Sort-Object Name
+        )
+
+        if ($licFileRel) {
+            if ([IO.Path]::IsPathRooted($licFileRel)) {
+                throw "Rust crate $pkgName $pkgVersion declares rooted license_file '$licFileRel'."
+            }
+            $licRelCanonical = Get-PublishRelativePath $licFileRel
+            $manifestDirNorm = [IO.Path]::GetFullPath($manifestDir).TrimEnd('\', '/')
+            $manifestDirPrefix = $manifestDirNorm + [IO.Path]::DirectorySeparatorChar
+            $licFull = [IO.Path]::GetFullPath((Join-Path $manifestDirNorm $licRelCanonical))
+            if (-not $licFull.StartsWith($manifestDirPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Rust crate $pkgName $pkgVersion license_file '$licFileRel' resolves outside manifest directory '$manifestDirNorm'."
+            }
+            # Check every intermediate component inside manifestDir for reparse points before inspecting the file.
+            $walkParent = [IO.Path]::GetDirectoryName($licFull)
+            while ($walkParent) {
+                $walkNorm = [IO.Path]::GetFullPath($walkParent).TrimEnd('\', '/')
+                if (-not $walkNorm.StartsWith($manifestDirPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+                    break
+                }
+                $null = Get-PublishItem $walkNorm
+                $walkParent = [IO.Path]::GetDirectoryName($walkNorm)
+            }
+            $licItem = Get-PublishItem $licFull
+            if (-not $licItem -or $licItem.PSIsContainer) {
+                throw "Rust crate $pkgName $pkgVersion declares license_file '$licFileRel' which is missing or not a file at $licFull."
+            }
+            $licResolvedFull = [IO.Path]::GetFullPath($licItem.FullName)
+            $licFileName = [IO.Path]::GetFileName($licResolvedFull)
+            $collidesWithDistinctRootNotice = $false
+            foreach ($nf in $diskNoticeFiles) {
+                if ($nf.Name -ieq $licFileName -and ([IO.Path]::GetFullPath($nf.FullName) -ine $licResolvedFull)) {
+                    $collidesWithDistinctRootNotice = $true
+                    break
+                }
+            }
+            $destRel = if ($collidesWithDistinctRootNotice) {
+                "licenses\rust\$crateDirName\$licRelCanonical"
+            }
+            else {
+                "licenses\rust\$crateDirName\$licFileName"
+            }
+            $copiedRel = Copy-StagedNoticeFile $licResolvedFull $Staging $destRel
+            $stagedFiles.Add($copiedRel)
+            $null = $copiedPaths.Add($licResolvedFull)
+        }
+
+        foreach ($nf in $diskNoticeFiles) {
+            $nfItem = Get-PublishItem $nf.FullName
+            if (-not $nfItem -or $nfItem.PSIsContainer) { continue }
+            $nfResolvedFull = [IO.Path]::GetFullPath($nfItem.FullName)
+            if ($copiedPaths.Contains($nfResolvedFull)) { continue }
+            $destRel = "licenses\rust\$crateDirName\$($nfItem.Name)"
+            $copiedRel = Copy-StagedNoticeFile $nfResolvedFull $Staging $destRel
+            $stagedFiles.Add($copiedRel)
+            $null = $copiedPaths.Add($nfResolvedFull)
+        }
+
+        $rawRepo = Get-JsonField $pkg 'repository'
+        $rawSource = Get-JsonField $pkg 'source'
+        $sourceLabel = if ($null -ne $rawRepo -and ([string]$rawRepo).Trim()) {
+            ([string]$rawRepo).Trim()
+        }
+        elseif ($null -ne $rawSource -and ([string]$rawSource).Trim()) {
+            ([string]$rawSource).Trim()
+        }
+        else {
+            'unknown'
+        }
+
+        $licenseLabel = if ($spdx -and $licFileRel) {
+            "$spdx (file:$licFileRel)"
+        }
+        elseif ($spdx) {
+            $spdx
+        }
+        else {
+            "file:$licFileRel"
+        }
+
+        if ($stagedFiles.Count -eq 0) {
+            $spdxOnlyEntries.Add("- $pkgName $pkgVersion | license: $licenseLabel | source: $sourceLabel")
+            $stagedFiles.Add('licenses/rust/SPDX_MANIFEST.txt')
+        }
+
+        $rustInventory.Add([ordered]@{
+            Name = $pkgName
+            Version = $pkgVersion
+            License = $licenseLabel
+            Source = $sourceLabel
+            Files = @($stagedFiles)
+        })
+    }
+
+    $spdxManifestRel = Get-PublishRelativePath 'licenses\rust\SPDX_MANIFEST.txt'
+    $spdxManifestPath = Join-Path $Staging $spdxManifestRel
+    if (Get-PublishFile $Staging $spdxManifestRel) {
+        throw "Duplicate staged notice target: '$spdxManifestRel'."
+    }
+    $spdxLines = [Collections.Generic.List[string]]::new()
+    $spdxLines.Add('Zeroframe Rust Crates Without On-Disk License Files (SPDX Expressions)')
+    $spdxLines.Add('')
+    if ($spdxOnlyEntries.Count -eq 0) {
+        $spdxLines.Add('(none)')
+    }
+    else {
+        foreach ($entryLine in $spdxOnlyEntries) {
+            $spdxLines.Add($entryLine)
+        }
+    }
+    [IO.File]::WriteAllText($spdxManifestPath, (($spdxLines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+
+    # Append [Rust Crates] to licenses/INVENTORY.txt, or create it with a header if not yet present.
+    $inventoryRel = Get-PublishRelativePath 'licenses\INVENTORY.txt'
+    $inventoryPath = Join-Path $Staging $inventoryRel
+    $existingInv = Get-PublishFile $Staging $inventoryRel
+    $rustSection = [Collections.Generic.List[string]]::new()
+    $rustSection.Add('[Rust Crates]')
+    foreach ($rc in $rustInventory) {
+        $rustSection.Add("- $($rc.Name) $($rc.Version) | license: $($rc.License) | source: $($rc.Source) | files: $($rc.Files -join ', ')")
+    }
+
+    if ($existingInv) {
+        $existingText = [IO.File]::ReadAllText($existingInv.FullName, [Text.UTF8Encoding]::new($false))
+        $normalized = ($existingText -replace "`r`n", "`n").TrimEnd("`n")
+        $combined = $normalized + "`n`n" + ($rustSection -join "`n") + "`n"
+        [IO.File]::WriteAllText($inventoryPath, $combined, [Text.UTF8Encoding]::new($false))
+    }
+    else {
+        $resolvedGitSha = if ($GitSha -and $GitSha.Trim()) { $GitSha.Trim() } else { 'unknown' }
+        $headerLines = [Collections.Generic.List[string]]::new()
+        $headerLines.Add('Zeroframe Release Dependency Notice Inventory')
+        $headerLines.Add("Git SHA: $resolvedGitSha")
+        $headerLines.Add('')
+        foreach ($line in $rustSection) {
+            $headerLines.Add($line)
+        }
+        $createdInv = [Collections.Generic.List[string]]::new()
+        New-PublishDirectories ([IO.Path]::GetDirectoryName($inventoryPath)) $createdInv
+        [IO.File]::WriteAllText($inventoryPath, (($headerLines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+    }
+}
+
+function New-PublishZip([string]$SourceDir, [string[]]$RelativeFiles, [string]$DestinationZip) {
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+    $zipFull = [IO.Path]::GetFullPath($DestinationZip)
+    if ($zipFull.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($zipFull).TrimEnd('\', '/')) {
+        throw 'A drive root is not a ZIP destination.'
+    }
+    $zipParent = [IO.Path]::GetDirectoryName($zipFull)
+    Assert-PublishDirectory $zipParent
+    $null = [IO.Directory]::CreateDirectory($zipParent)
+
+    $existingZip = Get-PublishItem $zipFull
+    if ($existingZip -and $existingZip.PSIsContainer) {
+        throw "ZIP destination is a directory: $zipFull."
+    }
+
+    $sortedFiles = @(
+        $RelativeFiles |
+        Where-Object { $_ -and $_ -ine $PublishManifest } |
+        ForEach-Object { Get-PublishRelativePath $_ } |
+        Sort-Object -Unique
+    )
+    if ($sortedFiles.Count -eq 0) {
+        throw 'Cannot create a publish ZIP with no files.'
+    }
+    if ($sortedFiles.Count -gt 500) {
+        throw "Publish ZIP has $($sortedFiles.Count) entries, exceeding zeroframe-update's limit of 500."
+    }
+
+    $tempZip = Join-Path $zipParent ('.zeroframe-zip-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    $madeTemp = $false
+    try {
+        $archive = [IO.Compression.ZipFile]::Open($tempZip, [IO.Compression.ZipArchiveMode]::Create)
+        $madeTemp = $true
+        try {
+            foreach ($rel in $sortedFiles) {
+                $srcItem = Get-PublishFile $SourceDir $rel
+                if (-not $srcItem) {
+                    throw "Missing file for publish ZIP: '$rel'."
+                }
+                $entryName = $rel -replace '\\', '/'
+                $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $archive,
+                    $srcItem.FullName,
+                    $entryName,
+                    [IO.Compression.CompressionLevel]::Optimal
+                )
+            }
+        }
+        finally {
+            $archive.Dispose()
+        }
+
+        $existingZip = Get-PublishItem $zipFull
+        if ($existingZip) {
+            if ($existingZip.PSIsContainer) { throw "ZIP destination is a directory: $zipFull." }
+            [IO.File]::Delete($zipFull)
+        }
+        Move-PublishFile $tempZip $zipFull
+        $madeTemp = $false
+    }
+    finally {
+        if ($madeTemp -and (Test-Path -LiteralPath $tempZip)) {
+            try { [IO.File]::Delete($tempZip) }
+            catch { Write-Warning "Could not clean temporary ZIP at ${tempZip}: $($_.Exception.Message)" }
+        }
+    }
 }
 
 function Get-PreviousPublish([string]$Output) {

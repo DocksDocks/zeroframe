@@ -372,316 +372,269 @@ public class HostTests : HostTestBase
     }
 
     [Fact]
-    public void The_UI_contract_is_up_to_date()
+    public void The_Rust_contract_is_up_to_date()
     {
-        var path = Path.Combine(RepoRoot(), TypeScriptContract.RelativePath);
-        var expected = TypeScriptContract.Generate();
+        var path = Path.Combine(RepoRoot(), RustContract.RelativePath);
+        var expected = RustContract.Generate();
         if (Environment.GetEnvironmentVariable("ZEROFRAME_WRITE_CONTRACT") == "1")
-            File.WriteAllText(path, expected);
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, expected, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
 
         // A checkout may have turned the file's line breaks into CRLF.
         Assert.True(File.Exists(path) && File.ReadAllText(path).ReplaceLineEndings("\n") == expected,
-            $"{TypeScriptContract.RelativePath} is out of date: run the tests with ZEROFRAME_WRITE_CONTRACT=1 to write it again.");
+            $"{RustContract.RelativePath} is out of date: run the tests with ZEROFRAME_WRITE_CONTRACT=1 to write it again.");
     }
 
     [Fact]
-    public void The_contract_writes_schemas_nulls_and_optional_request_fields()
+    public void The_Rust_contract_emits_structs_enums_methods_events_and_keywords()
     {
-        var contract = TypeScriptContract.Generate();
+        var contract = RustContract.Generate();
 
-        Assert.Contains("import { Schema } from \"effect\"\n", contract);
-        Assert.Contains("export const Tier = Schema.Literals([\"safe\", \"moderate\", \"expert\"])\nexport type Tier = typeof Tier.Type\n", contract);
-        Assert.Contains("export const TweakState = Schema.Literals([\n  \"applied\",\n  \"notApplied\",\n", contract);
-        Assert.Contains("export type TweakState = typeof TweakState.Type\n", contract);
-        Assert.Contains("export const SystemInfo = Schema.Struct({\n", contract);
-        Assert.Contains("export type SystemInfo = typeof SystemInfo.Type\n", contract);
-        Assert.Contains("  stateReason: Schema.NullOr(Schema.String),\n", contract);
-        Assert.Contains("  skipRestorePoint: Schema.optionalKey(Schema.Boolean),\n", contract);
-        Assert.Contains("  tweakIds: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),\n", contract);
-        Assert.Contains("  appliedAt: Schema.String,\n", contract);
-        Assert.Contains("  cores: Schema.Int,\n", contract);
-        Assert.Contains("  refreshHz: Schema.Finite,\n", contract);
-        Assert.Contains("export const RpcMethods = {\n", contract);
-        Assert.Contains("  \"history.revert\": { params: RevertParams, result: RevertSummary },\n", contract);
-        Assert.Contains("  \"games.setAction\": { params: SetActionParams, result: Schema.Void },\n", contract);
-        Assert.Contains("  \"system.restart\": { params: Schema.Void, result: Schema.Void },\n", contract);
-        Assert.Contains("export type RpcMethods = {\n  readonly [M in keyof typeof RpcMethods]: {\n", contract);
-        Assert.Contains("    readonly params: (typeof RpcMethods)[M][\"params\"][\"Type\"]\n", contract);
-        Assert.Contains("    readonly result: (typeof RpcMethods)[M][\"result\"][\"Type\"]\n", contract);
-        Assert.Contains("export const BridgeEvents = {\n", contract);
-        Assert.Contains("  \"apply.finished\": ApplyFinished,\n", contract);
-        Assert.Contains("export type BridgeEvents = {\n  readonly [E in keyof typeof BridgeEvents]: (typeof BridgeEvents)[E][\"Type\"]\n", contract);
-        Assert.DoesNotContain("export interface", contract);
-        Assert.Contains("  \"history.revertAll\": { params: RevertAllParams, result: RevertSummary },\n", contract);
-        Assert.Contains("  lastEntry: Schema.Int,\n", contract);
-        Assert.Contains("  lastEntry: Schema.NullOr(Schema.Int),\n", contract);
-        Assert.Contains("  batches: Schema.Array(RevertBatchExtent),\n", contract);
-        Assert.Contains("  undoWith: Schema.Array(Schema.String),\n", contract);
-        Assert.Contains("  succeededDependents: Schema.Array(RevertDependent),\n", contract);
-        Assert.Contains("  failedDependents: Schema.Array(RevertDependent),\n", contract);
-        // LF whatever the checkout did to the generator's own line breaks.
-        Assert.DoesNotContain('\r', contract);
-    }
+        Assert.Contains("#![allow(dead_code)]\n", contract);
+        Assert.Contains("use serde::de::DeserializeOwned;\n", contract);
+        Assert.Contains("use serde::{Deserialize, Serialize};\n", contract);
 
-    [Fact]
-    public void The_checklist_contract_sends_games_and_plain_sections()
-    {
-        var contract = TypeScriptContract.Generate();
-
-        Assert.Contains("export const ChecklistGame = Schema.Struct({\n  id: Schema.String,\n  name: Schema.String,\n  account: Schema.String,\n})\n", contract);
-        Assert.Contains("export const ChecklistItem = Schema.Struct({\n  id: Schema.String,\n  section: Schema.String,\n", contract);
-        Assert.Contains("  tweak: Schema.NullOr(Schema.String),\n", contract);
-        Assert.DoesNotContain("tweak: Schema.optionalKey(", contract);
-        Assert.Contains("  games: Schema.Array(ChecklistGame),\n", contract);
-        Assert.DoesNotContain("ChecklistSection", contract);
-        Assert.DoesNotContain("valorantAccount", contract);
-        Assert.DoesNotContain("hardware", contract);
-    }
-
-    [Theory]
-    [InlineData(typeof(string), "Schema.String")]
-    [InlineData(typeof(DateTimeOffset), "Schema.String")]
-    [InlineData(typeof(DateTime), "Schema.String")]
-    [InlineData(typeof(Guid), "Schema.String")]
-    [InlineData(typeof(bool), "Schema.Boolean")]
-    [InlineData(typeof(sbyte), "Schema.Int")]
-    [InlineData(typeof(byte), "Schema.Int")]
-    [InlineData(typeof(short), "Schema.Int")]
-    [InlineData(typeof(ushort), "Schema.Int")]
-    [InlineData(typeof(int), "Schema.Int")]
-    [InlineData(typeof(uint), "Schema.Int")]
-    [InlineData(typeof(long), "Schema.Int")]
-    [InlineData(typeof(ulong), "Schema.Int")]
-    [InlineData(typeof(float), "Schema.Finite")]
-    [InlineData(typeof(double), "Schema.Finite")]
-    [InlineData(typeof(decimal), "Schema.Finite")]
-    [InlineData(typeof(int?), "Schema.NullOr(Schema.Int)")]
-    [InlineData(typeof(bool?), "Schema.NullOr(Schema.Boolean)")]
-    [InlineData(typeof(string[]), "Schema.Array(Schema.String)")]
-    [InlineData(typeof(IReadOnlyList<int>), "Schema.Array(Schema.Int)")]
-    [InlineData(typeof(Dictionary<string, double>), "Schema.Record(Schema.String, Schema.Finite)")]
-    [InlineData(typeof(IReadOnlyDictionary<string, int?>), "Schema.Record(Schema.String, Schema.NullOr(Schema.Int))")]
-    public void The_contract_maps_serialized_values_to_schemas(Type type, string schema)
-    {
-        var contract = TypeScriptContract.Generate([new("test.method", type, type)], [new("test.event", type)]);
-
-        Assert.Contains($"  \"test.method\": {{ params: {schema}, result: {schema} }},\n", contract);
-        Assert.Contains($"  \"test.event\": {schema},\n", contract);
-    }
-
-    [Fact]
-    public void The_contract_uses_serialized_names_nullability_and_constructor_defaults()
-    {
-        var contract = TypeScriptContract.Generate([new("test.method", typeof(ContractFields), null)], []);
-
+        // Output-only structs enforce deny_unknown_fields; DisplaySummary escapes Rust keyword `virtual` and has no Eq/Hash.
         Assert.Contains("""
-            export const ContractFields = Schema.Struct({
-              wireName: Schema.String,
-              nullableText: Schema.NullOr(Schema.String),
-              nullableNumber: Schema.NullOr(Schema.Int),
-              flag: Schema.optionalKey(Schema.Boolean),
-              values: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
-            })
-            export type ContractFields = typeof ContractFields.Type
+            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            pub struct DisplaySummary {
+                pub name: String,
+                pub width: i32,
+                pub height: i32,
+                pub refresh_hz: f64,
+                pub primary: bool,
+                #[serde(rename = "virtual")]
+                pub r#virtual: bool,
+            }
             """, contract);
-        Assert.DoesNotContain("  name:", contract);
-    }
 
-    [Fact]
-    public void The_contract_omits_optionalKey_on_output_only_records_with_defaults()
-    {
-        const string expected = """
-            export const ContractFields = Schema.Struct({
-              wireName: Schema.String,
-              nullableText: Schema.NullOr(Schema.String),
-              nullableNumber: Schema.NullOr(Schema.Int),
-              flag: Schema.Boolean,
-              values: Schema.NullOr(Schema.Array(Schema.String)),
-            })
-            export type ContractFields = typeof ContractFields.Type
-            """;
-
-        var fromResult = TypeScriptContract.Generate([new("test.method", null, typeof(ContractFields))], []);
-        var fromEvent = TypeScriptContract.Generate([], [new("test.event", typeof(ContractFields))]);
-
-        foreach (var contract in new[] { fromResult, fromEvent })
-        {
-            Assert.Contains(expected, contract);
-            Assert.DoesNotContain("Schema.optionalKey(", contract);
-        }
-    }
-
-    [Fact]
-    public void The_contract_refuses_defaults_on_records_used_in_both_requests_and_responses()
-    {
-        var sameMethod = Assert.Throws<NotSupportedException>(() =>
-            TypeScriptContract.Generate([new("test.method", typeof(ContractFields), typeof(ContractFields))], []));
-        var withEvent = Assert.Throws<NotSupportedException>(() =>
-            TypeScriptContract.Generate([new("test.method", typeof(ContractFields), null)], [new("test.event", typeof(ContractFields))]));
-        var nested = Assert.Throws<NotSupportedException>(() =>
-            TypeScriptContract.Generate(
-                [new("test.method", typeof(IReadOnlyList<ContractFields>), typeof(IReadOnlyDictionary<string, ContractFields>))],
-                []));
-
-        foreach (var error in new[] { sameMethod, withEvent, nested })
-            Assert.Contains("ContractFields.flag has a default value on a type used in both requests and responses.", error.Message);
-    }
-
-    [Fact]
-    public void The_contract_omits_optionalKey_for_JsonRequired_properties_with_constructor_defaults()
-    {
-        const string expected = """
-            export const RequiredDefaultFields = Schema.Struct({
-              requiredFlag: Schema.Boolean,
-              optionalNote: Schema.optionalKey(Schema.NullOr(Schema.String)),
-            })
-            export type RequiredDefaultFields = typeof RequiredDefaultFields.Type
-            """;
-
-        var paramsOnly = TypeScriptContract.Generate([new("test.method", typeof(RequiredDefaultFields), null)], []);
-        Assert.Contains(expected, paramsOnly);
-        Assert.DoesNotContain("requiredFlag: Schema.optionalKey(", paramsOnly);
-
-        // A shared request+response record whose only default-valued property is [JsonRequired] is valid.
-        var shared = TypeScriptContract.Generate([new("test.shared", typeof(RequiredOnlyDefaultFields), typeof(RequiredOnlyDefaultFields))], []);
-        Assert.Contains("  requiredFlag: Schema.Boolean,\n", shared);
-        Assert.DoesNotContain("Schema.optionalKey(", shared);
-    }
-
-    [Fact]
-    public void The_contract_escapes_record_property_keys()
-    {
-        var contract = TypeScriptContract.Generate([new("test.method", typeof(ContractKeys), null)], []);
-
+        // Params structs omit deny_unknown_fields and emit default + skip_serializing_if for constructor defaults without double Option.
         Assert.Contains("""
-            export const ContractKeys = Schema.Struct({
-              normal: Schema.String,
-              $valid_1: Schema.String,
-              "with-hyphen": Schema.String,
-              "with\u0022quote": Schema.String,
-              "with space": Schema.String,
-              "with\\slash\r\n\t": Schema.String,
-              "line\u2028separator": Schema.String,
-              "nul\u0000key": Schema.String,
-              "1leading": Schema.String,
-              "": Schema.String,
-              ["__proto__"]: Schema.String,
-            })
-            export type ContractKeys = typeof ContractKeys.Type
+            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            pub struct PlanApplyParams {
+                pub tweak_ids: Vec<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                pub skip_restore_point: Option<bool>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                pub items: Option<Vec<PlanItem>>,
+            }
             """, contract);
-        Assert.DoesNotContain("  __proto__:", contract);
-        Assert.DoesNotContain("  \"__proto__\":", contract);
+
+        // Required nullable field in params must NOT skip serializing None (C# [JsonRequired] needs explicit null).
+        Assert.Contains("""
+            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            pub struct RevertBatchExtent {
+                pub batch_id: String,
+                pub last_entry: Option<i32>,
+            }
+            """, contract);
+
+        // Enums serialize in camelCase.
+        Assert.Contains("""
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            pub enum Tier {
+                Safe,
+                Moderate,
+                Expert,
+            }
+            """, contract);
+
+        // Typed RPC method trait, names, and markers (qualified with super:: so PlanPreview doesn't shadow super::PlanPreview).
+        Assert.Contains("pub trait RpcMethod {\n    const NAME: &'static str;\n    const MUTATES: bool;\n    type Params: Serialize;\n    type Result: DeserializeOwned;\n}\n", contract);
+        foreach (var method in RpcContract.Methods)
+            Assert.Contains($"    \"{method.Name}\",\n", contract);
+        Assert.Contains("""
+                pub struct PlanPreview;
+                impl RpcMethod for PlanPreview {
+                    const NAME: &'static str = "plan.preview";
+                    const MUTATES: bool = false;
+                    type Params = super::TweakIdsParams;
+                    type Result = super::PlanPreview;
+                }
+            """, contract);
+        Assert.Contains("""
+                pub struct PlanApply;
+                impl RpcMethod for PlanApply {
+                    const NAME: &'static str = "plan.apply";
+                    const MUTATES: bool = true;
+                    type Params = super::PlanApplyParams;
+                    type Result = super::ApplyStarted;
+                }
+            """, contract);
+        Assert.Contains("""
+                pub struct SystemRestart;
+                impl RpcMethod for SystemRestart {
+                    const NAME: &'static str = "system.restart";
+                    const MUTATES: bool = false;
+                    type Params = ();
+                    type Result = ();
+                }
+            """, contract);
+
+        // Tagged BridgeEvent enum and event name constants.
+        Assert.Contains("""
+            pub const BRIDGE_EVENT_NAMES: &[&str] = &[
+                "apply.progress",
+                "apply.restorePoint",
+                "apply.finished",
+                "undo.finished",
+            ];
+
+            /// Events the host pushes without a request.
+            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+            #[serde(tag = "event", content = "payload")]
+            pub enum BridgeEvent {
+                #[serde(rename = "apply.progress")]
+                ApplyProgress(ApplyProgress),
+                #[serde(rename = "apply.restorePoint")]
+                ApplyRestorePoint(ApplyRestorePoint),
+                #[serde(rename = "apply.finished")]
+                ApplyFinished(ApplyFinished),
+                #[serde(rename = "undo.finished")]
+                UndoFinished(UndoStatus),
+            }
+            """, contract);
+
+        Assert.DoesNotContain("Option<Option<", contract);
         Assert.DoesNotContain('\r', contract);
     }
 
     [Theory]
-    [InlineData("normal.name", "\"normal.name\"")]
-    [InlineData("$valid_1", "\"$valid_1\"")]
-    [InlineData("with-hyphen", "\"with-hyphen\"")]
-    [InlineData("with\"quote", "\"with\\u0022quote\"")]
-    [InlineData("with space", "\"with space\"")]
-    [InlineData("with\\slash\r\n\t", "\"with\\\\slash\\r\\n\\t\"")]
-    [InlineData("line\u2028separator", "\"line\\u2028separator\"")]
-    [InlineData("nul\0key", "\"nul\\u0000key\"")]
-    [InlineData("1leading", "\"1leading\"")]
-    [InlineData("", "\"\"")]
-    [InlineData("__proto__", "[\"__proto__\"]")]
-    public void The_contract_escapes_rpc_and_event_keys(string name, string key)
+    [InlineData(typeof(string), "String")]
+    [InlineData(typeof(DateTimeOffset), "String")]
+    [InlineData(typeof(DateTime), "String")]
+    [InlineData(typeof(Guid), "String")]
+    [InlineData(typeof(bool), "bool")]
+    [InlineData(typeof(sbyte), "i8")]
+    [InlineData(typeof(byte), "u8")]
+    [InlineData(typeof(short), "i16")]
+    [InlineData(typeof(ushort), "u16")]
+    [InlineData(typeof(int), "i32")]
+    [InlineData(typeof(uint), "u32")]
+    [InlineData(typeof(long), "i64")]
+    [InlineData(typeof(ulong), "u64")]
+    [InlineData(typeof(float), "f32")]
+    [InlineData(typeof(double), "f64")]
+    [InlineData(typeof(decimal), "f64")]
+    [InlineData(typeof(int?), "Option<i32>")]
+    [InlineData(typeof(bool?), "Option<bool>")]
+    [InlineData(typeof(string[]), "Vec<String>")]
+    [InlineData(typeof(IReadOnlyList<int>), "Vec<i32>")]
+    [InlineData(typeof(Dictionary<string, double>), "std::collections::BTreeMap<String, f64>")]
+    [InlineData(typeof(IReadOnlyDictionary<string, int?>), "std::collections::BTreeMap<String, Option<i32>>")]
+    public void The_Rust_contract_maps_serialized_values_to_rust_types(Type type, string rustType)
     {
-        var contract = TypeScriptContract.Generate([new(name, null, typeof(string))], [new(name, typeof(string))]);
+        var contract = RustContract.Generate([new("test.method", type, type)], [new("test.event", type)]);
 
-        Assert.Contains($"  {key}: {{ params: Schema.Void, result: Schema.String }},\n", contract);
-        Assert.Contains($"  {key}: Schema.String,\n", contract);
-        Assert.DoesNotContain("  \"__proto__\":", contract);
-        Assert.DoesNotContain('\r', contract);
+        Assert.Contains($"        type Params = {rustType};\n", contract);
+        Assert.Contains($"        type Result = {rustType};\n", contract);
+        Assert.Contains($"    TestEvent({rustType}),\n", contract);
     }
 
     [Fact]
-    public void The_contract_declares_children_before_parents_and_reuses_shared_schemas()
+    public void The_Rust_contract_escapes_keywords_and_special_keys()
     {
-        var contract = TypeScriptContract.Generate(
-            [new("test.method", typeof(ContractParent), typeof(ContractParent))],
-            [new("test.event", typeof(ContractChild))]);
+        var contract = RustContract.Generate([new("test.method", typeof(RustKeywordFields), null)], []);
 
-        var choice = contract.IndexOf("export const ContractChoice =", StringComparison.Ordinal);
-        var child = contract.IndexOf("export const ContractChild =", StringComparison.Ordinal);
-        var parent = contract.IndexOf("export const ContractParent =", StringComparison.Ordinal);
-        Assert.True(choice >= 0 && choice < child && child < parent);
-        foreach (var name in new[] { "ContractChoice", "ContractChild", "ContractParent" })
-            Assert.Single(contract.Split('\n'), line => line.StartsWith($"export const {name} =", StringComparison.Ordinal));
-        Assert.Contains("  choice: ContractChoice,\n", contract);
         Assert.Contains("""
-            export const ContractParent = Schema.Struct({
-              left: ContractChild,
-              right: ContractChild,
-            })
-            export type ContractParent = typeof ContractParent.Type
+            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            pub struct RustKeywordFields {
+                #[serde(rename = "type")]
+                pub r#type: String,
+                #[serde(rename = "match")]
+                pub r#match: String,
+                #[serde(rename = "virtual")]
+                pub r#virtual: bool,
+                #[serde(rename = "gen")]
+                pub r#gen: i32,
+                #[serde(rename = "self")]
+                pub self_: String,
+                #[serde(rename = "super")]
+                pub super_: String,
+                #[serde(rename = "with-hyphen")]
+                pub with_hyphen: String,
+            }
             """, contract);
+    }
+
+    [Fact]
+    public void The_Rust_contract_omits_optional_attributes_on_output_only_records_and_refuses_shared_defaults()
+    {
+        var outputOnly = RustContract.Generate([new("test.method", null, typeof(ContractFields))], []);
+        Assert.Contains("#[serde(rename_all = \"camelCase\", deny_unknown_fields)]\npub struct ContractFields {", outputOnly);
+        Assert.DoesNotContain("skip_serializing_if", outputOnly);
+
+        var shared = Assert.Throws<NotSupportedException>(() =>
+            RustContract.Generate([new("test.method", typeof(ContractFields), typeof(ContractFields))], []));
+        Assert.Contains("ContractFields.flag has a default value on a type used in both requests and responses.", shared.Message);
     }
 
     [Theory]
     [InlineData(typeof(char))]
-    [InlineData(typeof(IntPtr))]
-    [InlineData(typeof(UIntPtr))]
     [InlineData(typeof(TimeSpan))]
     [InlineData(typeof(Uri))]
     [InlineData(typeof(UnsupportedContract))]
-    public void The_contract_refuses_unsupported_types(Type type)
+    public void The_Rust_contract_refuses_unsupported_types(Type type)
     {
-        Assert.Throws<NotSupportedException>(() => TypeScriptContract.Generate([new("test.method", type, null)], []));
-        Assert.Throws<NotSupportedException>(() => TypeScriptContract.Generate([new("test.method", null, type)], []));
-        Assert.Throws<NotSupportedException>(() => TypeScriptContract.Generate([], [new("test.event", type)]));
+        Assert.Throws<NotSupportedException>(() => RustContract.Generate([new("test.method", type, null)], []));
+        Assert.Throws<NotSupportedException>(() => RustContract.Generate([new("test.method", null, type)], []));
+        Assert.Throws<NotSupportedException>(() => RustContract.Generate([], [new("test.event", type)]));
     }
 
     [Theory]
     [InlineData(typeof(RecursiveContract))]
     [InlineData(typeof(IndirectRecursiveContract))]
     [InlineData(typeof(CollectionRecursiveContract))]
-    public void The_contract_refuses_recursive_records(Type type)
+    public void The_Rust_contract_refuses_recursive_records(Type type)
     {
-        var methodError = Assert.Throws<NotSupportedException>(() =>
-            TypeScriptContract.Generate([new("test.method", null, type)], []));
-        var eventError = Assert.Throws<NotSupportedException>(() =>
-            TypeScriptContract.Generate([], [new("test.event", type)]));
-
-        Assert.Contains("recursive types aren't supported", methodError.Message);
-        Assert.Contains("recursive types aren't supported", eventError.Message);
+        var error = Assert.Throws<NotSupportedException>(() =>
+            RustContract.Generate([new("test.method", null, type)], []));
+        Assert.Contains("recursive types aren't supported", error.Message);
     }
 
     [Theory]
-    [InlineData(typeof(Schema))]
-    [InlineData(typeof(RpcMethods))]
-    [InlineData(typeof(BridgeEvents))]
-    [InlineData(typeof(ReservedContractEnums.Schema))]
-    [InlineData(typeof(ReservedContractEnums.RpcMethods))]
-    [InlineData(typeof(ReservedContractEnums.BridgeEvents))]
-    public void The_contract_refuses_reserved_names(Type type)
+    [InlineData(typeof(RustReservedContract.RpcMethod))]
+    [InlineData(typeof(RustReservedContract.BridgeEvent))]
+    public void The_Rust_contract_refuses_reserved_names(Type type)
     {
         var error = Assert.Throws<InvalidOperationException>(() =>
-            TypeScriptContract.Generate([new("test.method", null, type)], []));
-
-        Assert.Contains($"{type.Name} is reserved", error.Message);
-    }
-
-    [Theory]
-    [InlineData(typeof(SecondContract.Duplicate))]
-    [InlineData(typeof(ReservedContractEnums.Duplicate))]
-    public void The_contract_refuses_duplicate_type_names(Type secondType)
-    {
-        var error = Assert.Throws<InvalidOperationException>(() => TypeScriptContract.Generate(
-            [new("test.method", null, typeof(FirstContract.Duplicate))],
-            [new("test.event", secondType)]));
-
-        Assert.Contains("Two contract types are called Duplicate", error.Message);
+            RustContract.Generate([new("test.method", null, type)], []));
+        Assert.Contains($"{type.Name} is reserved by the Rust contract", error.Message);
     }
 
     [Fact]
-    public void The_contract_refuses_polymorphic_records()
+    public void The_Rust_contract_refuses_duplicate_type_names_and_polymorphic_records()
     {
-        var error = Assert.Throws<NotSupportedException>(() =>
-            TypeScriptContract.Generate([new("test.method", null, typeof(PolymorphicContract))], []));
+        var duplicate = Assert.Throws<InvalidOperationException>(() => RustContract.Generate(
+            [new("test.method", null, typeof(FirstContract.Duplicate))],
+            [new("test.event", typeof(SecondContract.Duplicate))]));
+        Assert.Contains("Two contract types are called Duplicate", duplicate.Message);
 
-        Assert.Contains("PolymorphicContract is polymorphic", error.Message);
+        var polymorphic = Assert.Throws<NotSupportedException>(() =>
+            RustContract.Generate([new("test.method", null, typeof(PolymorphicContract))], []));
+        Assert.Contains("PolymorphicContract is polymorphic", polymorphic.Message);
+    }
+
+    private sealed record RustKeywordFields(
+        string Type,
+        string Match,
+        bool Virtual,
+        int Gen,
+        string Self,
+        string Super,
+        [property: JsonPropertyName("with-hyphen")] string WithHyphen);
+
+    private static class RustReservedContract
+    {
+        public sealed record RpcMethod(int Value);
+        public sealed record BridgeEvent(int Value);
     }
 
     private sealed record ContractFields(
@@ -691,37 +644,11 @@ public class HostTests : HostTestBase
         bool Flag = false,
         IReadOnlyList<string>? Values = null);
 
-    private sealed record RequiredDefaultFields(
-        [property: JsonRequired] bool RequiredFlag = false,
-        string? OptionalNote = null);
-
-    private sealed record RequiredOnlyDefaultFields(
-        [property: JsonRequired] bool RequiredFlag = false);
-
-    private sealed record ContractKeys(
-        string Normal,
-        [property: JsonPropertyName("$valid_1")] string Identifier,
-        [property: JsonPropertyName("with-hyphen")] string Hyphen,
-        [property: JsonPropertyName("with\"quote")] string Quote,
-        [property: JsonPropertyName("with space")] string Space,
-        [property: JsonPropertyName("with\\slash\r\n\t")] string Escapes,
-        [property: JsonPropertyName("line\u2028separator")] string LineSeparator,
-        [property: JsonPropertyName("nul\0key")] string NullCharacter,
-        [property: JsonPropertyName("1leading")] string LeadingDigit,
-        [property: JsonPropertyName("")] string Empty,
-        [property: JsonPropertyName("__proto__")] string Prototype);
-
-    private enum ContractChoice { FirstChoice, SecondChoice }
-    private sealed record ContractChild(ContractChoice Choice);
-    private sealed record ContractParent(ContractChild Left, ContractChild Right);
     private sealed record UnsupportedContract(char Value);
     private sealed record RecursiveContract(int Value, RecursiveContract? Next);
     private sealed record IndirectRecursiveContract(IndirectRecursiveChild Child);
     private sealed record IndirectRecursiveChild(IndirectRecursiveContract? Parent);
     private sealed record CollectionRecursiveContract(IReadOnlyList<CollectionRecursiveContract> Children);
-    private sealed record Schema(int Value);
-    private sealed record RpcMethods(int Value);
-    private sealed record BridgeEvents(int Value);
 
     private static class FirstContract
     {
@@ -731,14 +658,6 @@ public class HostTests : HostTestBase
     private static class SecondContract
     {
         public sealed record Duplicate(string Value);
-    }
-
-    private static class ReservedContractEnums
-    {
-        public enum Schema { Value }
-        public enum RpcMethods { Value }
-        public enum BridgeEvents { Value }
-        public enum Duplicate { Value }
     }
 
     [JsonPolymorphic]

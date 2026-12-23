@@ -7,9 +7,9 @@ using Zeroframe.Core.Scan;
 
 namespace Zeroframe.Host.Contract;
 
-// The wire contract between the UI and this host: camelCase JSON written with ZeroframeJson, nulls included, so no field
-// is ever missing. ui/src/bridge/contract.ts is generated from these records (TypeScriptContract), and a test fails when
-// it is out of date. A constructor parameter with a default is optional in a request.
+// The wire contract between the native desktop UI and this host: camelCase JSON written with ZeroframeJson, nulls included,
+// so no field is ever missing. crates/zeroframe-rpc mirrors these records for the Rust client over stdio NDJSON.
+// A constructor parameter with a default is optional in a request.
 
 /// <summary>Optimize's tabs: a catalog profile without expert tweaks, or every expert tweak.</summary>
 public enum ProfileId { Debloat, Competitive, Expert }

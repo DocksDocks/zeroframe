@@ -8,9 +8,10 @@ on:
 permissions:
   contents: read
 
-# Bun sends crash reports on Windows unless this is set.
+# Suppress telemetry and automatic update network checks during CI runs.
 env:
   DO_NOT_TRACK: "1"
+  CARGO_TERM_COLOR: always
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -20,7 +21,7 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      # Git for Windows checks text out with CRLF (core.autocrlf true); bun fmt wants the repository's LF.
+      # Git for Windows checks text out with CRLF (core.autocrlf true); keep repository LF line endings.
       - name: Keep LF line endings
         run: git config --global core.autocrlf false
 
@@ -47,13 +48,32 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      # Without bun-version-file it reads the root package.json, which doesn't exist, and installs the latest Bun.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Install Rust toolchain (1.99.1)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          bun-version-file: ui/.bun-version
+          toolchain: 1.99.1
+          components: clippy, rustfmt
+
+      - name: Remove unused preinstalled toolchains
+        shell: pwsh
+        run: |
+          rustup toolchain list | ForEach-Object {
+            $tc = ($_ -split '\s+')[0]
+            if ($tc -and $tc -notlike '1.99.1*') {
+              rustup toolchain uninstall $tc
+            }
+          }
+
+      - name: Restore Rust cache
+        id: rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: win-ci-v1
+          cache-all-crates: false
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The checks are scripts/gates.ps1, which developers run before landing, so CI and a local run can't drift apart.
-      # UI: install exactly what bun.lock lists (no install scripts), typecheck, lint, format check, tests, build.
       - name: Check hosted trace cleanup with a locked file
         shell: pwsh
         run: ./scripts/test-cleanup-host-trace.ps1
@@ -62,11 +82,12 @@ jobs:
         shell: powershell
         run: ./scripts/test-undo-check-comparison.ps1
 
+      # UI (Rust + Rune): formatting check, clippy -D warnings, workspace tests, Debug & Release builds.
       - name: UI checks
         shell: pwsh
         run: ./scripts/gates.ps1 -Ui
 
-      # Debug and Release builds with warnings as errors, then the tests. The Release build copies ui/dist, built above.
+      # Debug and Release .NET builds with warnings as errors, then the tests.
       # The runner is a throwaway VM, so the tests that change Windows itself (MachineFact) run here, and only here.
       - name: .NET checks
         shell: pwsh
@@ -79,7 +100,7 @@ jobs:
         run: ./scripts/test-undo-check.ps1
 
       # Publish still runs its own output safety checks and runtime verification.
-      # CI already built ui/dist in UI checks above, so publish reuses it via -SkipUiBuild.
+      # CI already built target\release\zeroframe-app.exe in UI checks above, so publish reuses it via -SkipUiBuild.
       - name: Self-contained publish
         shell: pwsh
         run: |
@@ -100,10 +121,8 @@ jobs:
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $duration
           }
 
-      # Edge Stable in the hosted image is NOT the WebView2 Runtime:
-      # https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution#detect-if-a-webview2-runtime-is-already-installed
-      # Smoke needs a registered Runtime and a desktop session. Report missing prerequisites rather than
-      # installing anything or claiming smoke coverage; an attempted smoke failure still fails the job.
+      # Smoke needs an interactive desktop session. Report missing prerequisites rather than
+      # claiming smoke coverage; an attempted smoke failure still fails the job.
       - name: Debug UI smoke (when supported)
         shell: pwsh
         timeout-minutes: 5
@@ -111,69 +130,63 @@ jobs:
           $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
           $principal = [Security.Principal.WindowsPrincipal]::new($identity)
           $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-          $runtimeKeys = @(
-            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-            'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-          )
-          # Like the app, an elevated runner must not load a user-writable, per-user Runtime.
-          if (-not $elevated) {
-            $runtimeKeys += 'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-          }
-          $runtimes = @(
-            foreach ($key in $runtimeKeys) {
-              $pv = Get-ItemPropertyValue -LiteralPath $key -Name pv -ErrorAction SilentlyContinue
-              $version = $null
-              if ([version]::TryParse($pv, [ref]$version) -and $version -gt [version]'0.0.0.0') {
-                "$key : $version"
-              }
-            }
-          )
-          $reasons = @()
-          if ($runtimes.Count -eq 0) {
-            $reasons += "no eligible Evergreen WebView2 Runtime registration with pv > 0.0.0.0 (elevated: $elevated); Edge Stable is not a Runtime"
-            $runtimeKeys | ForEach-Object { Write-Host "Checked Runtime pv: $_" }
-          }
-          else {
-            $runtimes | ForEach-Object { Write-Host "WebView2 Runtime: $_" }
-          }
           $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
           if (-not [Environment]::UserInteractive -or $sessionId -eq 0) {
-            $reasons += "no interactive desktop session (UserInteractive: $([Environment]::UserInteractive), session: $sessionId)"
-          }
-          if ($reasons.Count -gt 0) {
-            $message = 'Debug UI smoke NOT RUN: ' + ($reasons -join '; ') + '. Nothing was downloaded or installed.'
+            $message = "Debug UI smoke NOT RUN: no interactive desktop session (UserInteractive: $([Environment]::UserInteractive), session: $sessionId)."
             Write-Host "::notice::$message"
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message
             exit 0
           }
 
-          $app = Join-Path $env:GITHUB_WORKSPACE 'src\Zeroframe.App\bin\Debug\net10.0-windows\win-x64\Zeroframe.App.exe'
+          $debugApp = Join-Path $env:GITHUB_WORKSPACE 'target\debug\zeroframe-app.exe'
           $dataRoot = if ($elevated) { $env:ProgramData } else { $env:LOCALAPPDATA }
           $logFolder = Join-Path $dataRoot 'Zeroframe\logs'
-          $process = Start-Process -FilePath $app -ArgumentList '--smoke', '--dist' -PassThru
+          $smokeStage = $null
+          $appToRun = $debugApp
           try {
-            if (-not $process.WaitForExit(180000)) {
-              $process.Kill($true)
-              throw 'Debug UI smoke exceeded 180 seconds; the desktop/WebView2 session may be unusable.'
+            # Elevated processes strictly require sibling zeroframe.exe (debug fallback is disabled when elevated).
+            if ($elevated) {
+              $smokeStage = Join-Path $env:RUNNER_TEMP ('zeroframe-debug-smoke-' + [Guid]::NewGuid().ToString('N'))
+              [void][IO.Directory]::CreateDirectory($smokeStage)
+              $debugCliDir = Join-Path $env:GITHUB_WORKSPACE 'src\Zeroframe.Cli\bin\Debug\net10.0-windows'
+              Copy-Item -Path (Join-Path $debugCliDir '*') -Destination $smokeStage -Recurse -Force
+              Copy-Item -LiteralPath $debugApp -Destination (Join-Path $smokeStage 'zeroframe-app.exe') -Force
+              $appToRun = Join-Path $smokeStage 'zeroframe-app.exe'
             }
-            if ($process.ExitCode -ne 0) {
-              throw "Debug UI smoke failed (exit code $($process.ExitCode))."
+
+            $process = Start-Process -FilePath $appToRun -ArgumentList '--smoke' -PassThru
+            try {
+              if (-not $process.WaitForExit(180000)) {
+                $process.Kill($true)
+                throw 'Debug UI smoke exceeded 180 seconds; the desktop session may be unusable.'
+              }
+              if ($process.ExitCode -ne 0) {
+                throw "Debug UI smoke failed (exit code $($process.ExitCode))."
+              }
+              $smokeLog = Join-Path $logFolder 'smoke.log'
+              if (-not (Test-Path -LiteralPath $smokeLog -PathType Leaf)) {
+                throw 'Debug UI smoke exited without producing smoke.log.'
+              }
+              $lastLine = (Get-Content -LiteralPath $smokeLog | Where-Object { $_.Trim() } | Select-Object -Last 1)
+              if ($lastLine -cne 'Result: 0 (passed)') {
+                throw "Debug UI smoke did not end with 'Result: 0 (passed)' (last line: '$lastLine')."
+              }
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Debug UI smoke passed (--smoke).'
             }
-            $smokeLog = Join-Path $logFolder 'smoke.log'
-            if (-not (Test-Path -LiteralPath $smokeLog) -or
-                -not (Select-String -LiteralPath $smokeLog -Pattern '^Result: 0 \(passed\)$' -Quiet)) {
-              throw 'Debug UI smoke exited without a passing smoke.log.'
+            finally {
+              $process.Dispose()
             }
-            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Debug UI smoke passed (--smoke --dist).'
           }
           finally {
-            $process.Dispose()
             foreach ($name in 'smoke.log', 'app.log') {
               $log = Join-Path $logFolder $name
               if (Test-Path -LiteralPath $log) {
                 Write-Host "== $name"
                 Get-Content -LiteralPath $log
               }
+            }
+            if ($smokeStage -and (Test-Path -LiteralPath $smokeStage -PathType Container)) {
+              Remove-Item -LiteralPath $smokeStage -Recurse -Force -ErrorAction SilentlyContinue
             }
           }
 
@@ -191,24 +204,8 @@ jobs:
           if (-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) {
             $reasons += 'no interactive desktop session'
           }
-          $runtimeKeys = @(
-            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-            'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-          )
-          $hasRuntime = $false
-          foreach ($key in $runtimeKeys) {
-            $pv = Get-ItemPropertyValue -LiteralPath $key -Name pv -ErrorAction SilentlyContinue
-            $version = $null
-            if ([version]::TryParse($pv, [ref]$version) -and $version -gt [version]'0.0.0.0') {
-              $hasRuntime = $true
-              break
-            }
-          }
-          if (-not $hasRuntime) {
-            $reasons += 'no machine-wide Evergreen WebView2 Runtime registration'
-          }
           if ($reasons.Count -gt 0) {
-            $message = 'Packaged Release UI startup NOT RUN: ' + ($reasons -join '; ') + '. No elevation or installation attempted.'
+            $message = 'Packaged Release UI startup NOT RUN: ' + ($reasons -join '; ') + '. No elevation attempted.'
             Write-Host "::notice::$message"
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message
             exit 0
@@ -221,7 +218,8 @@ jobs:
           $process.StartInfo.FileName = Join-Path $folder 'Zeroframe.App.exe'
           $process.StartInfo.WorkingDirectory = $folder
           $process.StartInfo.UseShellExecute = $false
-          # Isolate only this child from the installed SDK. Keep its trace out of the packaged artifact.
+          # Isolate only this child tree (including sibling zeroframe.exe) from the installed .NET SDK.
+          # Keep the host trace out of the packaged artifact.
           $scratch = Join-Path $env:RUNNER_TEMP ('zeroframe-gui-host-' + [Guid]::NewGuid().ToString('N'))
           $emptyRuntime = Join-Path $scratch 'empty-dotnet'
           $trace = Join-Path $scratch 'host-trace.txt'
@@ -256,20 +254,20 @@ jobs:
               }
               if (-not $ready) { Start-Sleep -Milliseconds 250 }
             }
-            if (-not $ready) { throw 'The packaged Release GUI did not render its bundled UI within 90 seconds.' }
+            if (-not $ready) { throw 'The packaged Release GUI did not render its UI within 90 seconds.' }
             if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {
               throw 'The packaged Release GUI did not close normally.'
             }
             # Same hostpolicy proof as Test-PublishedCli in scripts/publish.ps1: only the static
-            # resolver uses empty CoreCLR paths. Pair the trace with the managed UI-readiness check.
+            # resolver uses empty CoreCLR paths. Proves sibling zeroframe.exe used its bundled CoreCLR.
             if (-not (Test-Path -LiteralPath $trace -PathType Leaf)) {
-              throw 'The packaged Release GUI did not produce a .NET host trace.'
+              throw 'Sibling zeroframe.exe did not produce a .NET host trace during packaged Release GUI startup.'
             }
             $choices = @(Get-Content -LiteralPath $trace -Encoding UTF8 | Where-Object { $_ -like 'CoreCLR path = *' })
             if ($choices.Count -ne 1 -or $choices[0] -cne "CoreCLR path = '', CoreCLR dir = ''") {
-              throw 'The packaged Release GUI did not prove use of its statically linked CoreCLR.'
+              throw "Sibling zeroframe.exe did not prove use of its statically linked CoreCLR: $($choices -join '; ')."
             }
-            $message = 'Packaged Release GUI rendered and closed normally using its bundled CoreCLR with child-only .NET roots empty (hosted Windows).'
+            $message = 'Packaged Release GUI rendered and closed normally with sibling zeroframe.exe using its bundled CoreCLR and child-only .NET roots empty (hosted Windows).'
             Write-Host $message
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message
           }
@@ -283,5 +281,16 @@ jobs:
             finally {
               $process.Dispose()
               Remove-HostedGuiTrace -Scratch $scratch
+            }
+          }
+
+      - name: Prune non-workspace rune docs before cache save
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Get-ChildItem "$env:USERPROFILE\.cargo\git\checkouts\rune-*\*" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            foreach ($d in @('.github','changelog','demo','docs','ios','perf','research','scripts','site','tools')) {
+              $p = Join-Path $_.FullName $d
+              if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }
             }
           }

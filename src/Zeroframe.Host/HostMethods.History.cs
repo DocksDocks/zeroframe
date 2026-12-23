@@ -238,7 +238,7 @@ internal sealed partial class HostMethods
         }
         catch (Exception e)
         {
-            // Out of memory too: the app goes on after it (App.OnDispatcherUnhandledException), so the undo must still end.
+            // Out of memory too: the host process may keep serving requests, so the undo must still end cleanly.
             undo = undo with { Running = false, Error = RpcDispatcher.ErrorOf(e) };
             throw;
         }
