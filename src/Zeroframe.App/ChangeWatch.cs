@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.Collections.Frozen;
 using Zeroframe.Host.Contract;
 
 namespace Zeroframe.App;
@@ -9,9 +9,9 @@ namespace Zeroframe.App;
 /// </summary>
 internal sealed class ChangeWatch
 {
-    /// <summary>The methods that change the PC; the apply methods go on in the background after they reply.</summary>
-    private static readonly HashSet<string> ChangeMethods =
-        new(["plan.apply", "setup.apply", "scan.fix", "history.revert", "history.revertAll"], StringComparer.Ordinal);
+    /// <summary>The methods that change the PC, derived from <see cref="RpcContract.Methods"/>; apply methods continue in the background after they reply.</summary>
+    private static readonly FrozenSet<string> ChangeMethods =
+        RpcContract.Methods.Where(m => m.Mutates).Select(m => m.Name).ToFrozenSet(StringComparer.Ordinal);
 
     private readonly HashSet<string> _runs = new(StringComparer.Ordinal);
     /// <summary>Runs whose apply.finished arrived before their reply: both reach the UI thread in no set order.</summary>
@@ -20,40 +20,30 @@ internal sealed class ChangeWatch
 
     public bool Busy => _requests > 0 || _runs.Count > 0;
 
-    /// <summary>True for a change request; its reply then goes to <see cref="Answered"/>.</summary>
-    public bool Started(string requestJson)
+    /// <summary>Whether <paramref name="methodName"/> is a mutating RPC tracked by this watch.</summary>
+    public static bool IsChange(string methodName) => ChangeMethods.Contains(methodName);
+
+    /// <summary>True for a change request; its completion then goes to <see cref="Answered"/>.</summary>
+    public bool Started(string methodName)
     {
-        using var request = JsonDocument.Parse(requestJson);
-        var root = request.RootElement;
-        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("method", out var method)
-            || method.ValueKind != JsonValueKind.String || method.GetString() is not { } name || !ChangeMethods.Contains(name))
+        if (!ChangeMethods.Contains(methodName))
             return false;
         _requests++;
         return true;
     }
 
-    public void Answered(string replyJson)
+    /// <summary>Notes that a tracked change request finished; non-null <paramref name="batchId"/> tracks its background apply run.</summary>
+    public void Answered(string? batchId)
     {
         _requests--;
-        using var reply = JsonDocument.Parse(replyJson);
-        if (BatchId(reply.RootElement, "result") is { } batchId && !_finished.Remove(batchId))
+        if (batchId is not null && !_finished.Remove(batchId))
             _runs.Add(batchId);
     }
 
-    /// <summary>Notes an event the dispatcher published; apply.finished ends its run.</summary>
-    public void Published(string eventJson)
+    /// <summary>Notes that an apply.finished event arrived for <paramref name="batchId"/>, ending its tracked run.</summary>
+    public void Finished(string batchId)
     {
-        using var message = JsonDocument.Parse(eventJson);
-        var root = message.RootElement;
-        if (root.GetProperty("event").GetString() == RpcContract.ApplyFinishedEvent
-            && BatchId(root, "payload") is { } batchId && !_runs.Remove(batchId))
+        if (!_runs.Remove(batchId))
             _finished.Add(batchId);
     }
-
-    /// <summary>The batchId in a reply's result or an event's payload; null when there is none.</summary>
-    private static string? BatchId(JsonElement message, string property) =>
-        message.TryGetProperty(property, out var body) && body.ValueKind == JsonValueKind.Object
-        && body.TryGetProperty("batchId", out var batchId) && batchId.ValueKind == JsonValueKind.String
-            ? batchId.GetString()
-            : null;
 }

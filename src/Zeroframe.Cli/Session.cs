@@ -19,6 +19,7 @@ internal sealed class Session
     /// <summary>The name the CLI's runs take the change lease under.</summary>
     public const string LeaseHolder = "cli";
 
+    private readonly Lazy<TweakCatalog> _catalog = new(TweakCatalog.LoadEmbedded);
     private readonly Lazy<PlatformContext> _platform;
     private readonly Lazy<ZeroframeDatabase> _database;
     private readonly Func<IScanSources> _scanSources;
@@ -26,19 +27,25 @@ internal sealed class Session
     private readonly Lazy<OtherAccount?> _otherAccount;
     private readonly Func<Action<ChangeWriteStatus>, IChangeLog>? _changeLogFactory;
     private readonly IRegistryBackups? _backups;
+    private readonly INvidiaProfiles? _nvidia;
+    private IReadOnlyList<GameSettingsFolder>? _gameSettingsFolders;
+    private string? _captureFolder;
     private IChangeLog? _changeLog;
 
     public Session()
         : this(WindowsPlatform.Create, WindowsPlatform.IsElevated(), () => new ZeroframeDatabase(ZeroframeDatabase.DefaultPath, secure: true),
             () => new WindowsScanSources(), new WindowsBootInfo(new WindowsRegistry()), WindowsAccounts.OtherAccount,
-            unavailable => JsonChangeLog.Create(ChangeProcess.Cli, unavailable: unavailable), new WindowsRegistryBackups())
+            unavailable => JsonChangeLog.Create(ChangeProcess.Cli, unavailable: unavailable), new WindowsRegistryBackups(),
+            new WindowsNvidiaProfiles())
     {
     }
 
     /// <summary>A session on other parts than this PC's, for tests; diagnostics stay off unless a factory is supplied.</summary>
     /// <param name="backups">The registry backups' folders; the platform's when null.</param>
+    /// <param name="nvidia">The NVIDIA driver profiles; the platform's when null.</param>
     internal Session(Func<PlatformContext> platform, bool elevated, Func<ZeroframeDatabase> database, Func<IScanSources> scanSources, IBootInfo boot,
-        Func<OtherAccount?> otherAccount, Func<Action<ChangeWriteStatus>, IChangeLog>? changeLogFactory = null, IRegistryBackups? backups = null)
+        Func<OtherAccount?> otherAccount, Func<Action<ChangeWriteStatus>, IChangeLog>? changeLogFactory = null, IRegistryBackups? backups = null,
+        INvidiaProfiles? nvidia = null)
     {
         _platform = new(platform);
         IsElevated = elevated;
@@ -48,9 +55,10 @@ internal sealed class Session
         _otherAccount = new(otherAccount);
         _changeLogFactory = changeLogFactory;
         _backups = backups;
+        _nvidia = nvidia;
     }
 
-    public TweakCatalog Catalog { get; } = TweakCatalog.LoadEmbedded();
+    public TweakCatalog Catalog => _catalog.Value;
 
     public bool IsElevated { get; }
 
@@ -59,6 +67,9 @@ internal sealed class Session
     /// <summary>The registry backups' folders, without the hardware detection the platform runs.</summary>
     public IRegistryBackups Backups => _backups ?? Platform.Backups;
 
+    /// <summary>The NVIDIA driver profiles, without the hardware detection the platform runs when available on its own.</summary>
+    public INvidiaProfiles Nvidia => _nvidia ?? Platform.Nvidia;
+
     /// <summary>The account the CLI runs as when it isn't the signed-in user's (<see cref="Core.Engine.OtherAccount"/>); null as usual.</summary>
     public OtherAccount? OtherAccount => _otherAccount.Value;
 
@@ -66,7 +77,11 @@ internal sealed class Session
     /// Each game's settings folder in the %LOCALAPPDATA% of the account the CLI runs as, as the Host's
     /// HostServices.GameSettingsFolders; tests point them at folders of their own.
     /// </summary>
-    public IReadOnlyList<GameSettingsFolder> GameSettingsFolders { get; init; } = GameModules.SettingsFolders();
+    public IReadOnlyList<GameSettingsFolder> GameSettingsFolders
+    {
+        get => _gameSettingsFolders ??= GameModules.SettingsFolders();
+        init => _gameSettingsFolders = value;
+    }
 
     /// <summary>A new checklist source per checklist, as the Host's HostServices.ChecklistSources; tests pass fakes.</summary>
     public Func<IChecklistSources> ChecklistSources { get; init; } = () => new WindowsChecklistSources();
@@ -81,8 +96,11 @@ internal sealed class Session
     /// Where "zeroframe &lt;id&gt; capture" saves the settings that "diff" compares with (<see cref="CaptureFile"/>), beside
     /// the account's own.
     /// </summary>
-    public string CaptureFolder { get; init; } =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Zeroframe");
+    public string CaptureFolder
+    {
+        get => _captureFolder ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Zeroframe");
+        init => _captureFolder = value;
+    }
 
     /// <summary>The game's capture in <see cref="CaptureFolder"/>: <c>&lt;id&gt;-capture.json</c>.</summary>
     public string CaptureFile(IGameModule game) => Path.Combine(CaptureFolder, $"{game.Id}-capture.json");
@@ -109,14 +127,14 @@ internal sealed class Session
 
     /// <summary>An engine that can only read state when <paramref name="journaled"/> is false, so it works without admin.</summary>
     public TweakEngine Engine(bool journaled) =>
-        new(Platform, journaled ? new SqliteJournalStore(Database) : ReadOnlyJournal.Instance);
+        new(Platform, journaled ? new SqliteJournalStore(Database) : ReadOnlyJournal.Instance, catalog: Catalog);
 
     /// <summary>
     /// An engine whose journal leaves alone what a game session holds of <paramref name="hold"/>'s run, and which leaves out
     /// per-user changes when the CLI runs as another account than the signed-in user's.
     /// </summary>
     public TweakEngine Engine(LeaseHold hold) =>
-        new(Platform, hold.Journal(new SqliteJournalStore(Database)),
+        new(Platform, hold.Journal(new SqliteJournalStore(Database)), catalog: Catalog,
             changeLog: _changeLog ??= _changeLogFactory?.Invoke(static _ => Console.Error.WriteLine("Change log unavailable; undo history is separate.")))
         { OtherAccount = OtherAccount };
 
@@ -149,8 +167,9 @@ internal sealed class Session
     {
         if (OtherAccount is { } other)
             Console.Error.WriteLine(other.Notice);
-        new SqliteJournalStore(database).AdoptCurrentUser();
-        var leftovers = SessionLeftovers.Find(new SqliteJournalStore(database), new SqliteSessionStore(database), new ChangeLease(database), _boot);
+        var journal = new SqliteJournalStore(database);
+        journal.AdoptCurrentUser();
+        var leftovers = SessionLeftovers.Find(journal, new SqliteSessionStore(database), new ChangeLease(database), _boot);
         // The platform only then: reading the service takes the WMI queries every other admin command may not need.
         if (leftovers.Any && Platform.Services.Get(SessionLeftovers.ServiceName)?.Running != true)
             Console.Error.WriteLine($"Game session changes are still on, and Zeroframe's service isn't running to undo them. Undo them with "

@@ -13,6 +13,7 @@ using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
 using Zeroframe.Core.Storage;
 using Zeroframe.Host;
+using Zeroframe.Host.Contract;
 
 namespace Zeroframe.App;
 
@@ -53,6 +54,9 @@ public partial class MainWindow : Window
     private static readonly Color LightPage = Color.FromRgb(0xFA, 0xF9, 0xF5);
     private static readonly Color DarkPage = Color.FromRgb(0x26, 0x26, 0x24);
     private static readonly Color LightInk = Color.FromRgb(0x14, 0x14, 0x13);
+    private static readonly SolidColorBrush LightPageBrush = FrozenBrush(LightPage);
+    private static readonly SolidColorBrush DarkPageBrush = FrozenBrush(DarkPage);
+    private static readonly SolidColorBrush LightInkBrush = FrozenBrush(LightInk);
 
     /// <summary>
     /// The account WebView2's processes run as. They never run elevated: for an elevated app, WebView2 starts them through
@@ -71,6 +75,8 @@ public partial class MainWindow : Window
 
     private readonly UiSource _source;
     private readonly ChangeWatch _changes = new();
+    /// <summary>Cancelled when the window closes, aborting in-flight read-only RPCs without ever cancelling active mutations.</summary>
+    private readonly CancellationTokenSource _closing = new();
     /// <summary>Windows' shutdown screen has this window's reason while a change runs.</summary>
     private bool _blockingShutdown;
     /// <summary>After a page loads, checks that the UI started: a missing or blocked script leaves it blank.</summary>
@@ -132,6 +138,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _closing.Cancel();
         SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         _startCheck.Stop();
         _core = null;
@@ -246,7 +253,31 @@ public partial class MainWindow : Window
             failure = NotStarted;
             // WMI has no timeout of its own; a read still going is kept, so Try again waits on it some more.
             _rpc ??= new RpcDispatcher(await services.WaitAsync(ServicesWait), new WebViewEvents(this),
-                readTiming: SmokeReadTiming);
+                readTiming: SmokeReadTiming, observer: new RpcObserver
+                {
+                    OnRequestStart = info => RunOnUi(() =>
+                    {
+                        if (_changes.Started(info.Name))
+                            UpdateShutdownBlock();
+                    }),
+                    OnRequestEnd = (info, result, _) => RunOnUi(() =>
+                    {
+                        if (ChangeWatch.IsChange(info.Name))
+                        {
+                            _changes.Answered(result is ApplyStarted started ? started.BatchId : null);
+                            UpdateShutdownBlock();
+                        }
+                    }),
+                    OnEvent = (_, payload) =>
+                    {
+                        if (payload is ApplyFinished finished)
+                            Dispatcher.InvokeAsync(() =>
+                            {
+                                _changes.Finished(finished.BatchId);
+                                UpdateShutdownBlock();
+                            }, DispatcherPriority.Normal);
+                    },
+                });
             if (_web != web)
                 return;
             _core = core;
@@ -379,28 +410,36 @@ public partial class MainWindow : Window
 
     private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
-        if (_rpc is not { } rpc || !AppOrigin.IsTrusted(_source.Start, e.Source))
-            return;
-        _unresponsive = 0;
-        var core = _core;
-        // Always the JSON: TryGetWebMessageAsString throws for the objects the UI posts.
-        var request = e.WebMessageAsJson;
-#if DEBUG
-        if (_smoke is not null && _smoke.TakeReport(request))
-            return;
-#endif
-        var change = _changes.Started(request);
-        UpdateShutdownBlock();
-        var reply = await rpc.HandleAsync(request);
-        if (change)
+        try
         {
-            _changes.Answered(reply);
-            UpdateShutdownBlock();
-        }
+            if (_rpc is not { } rpc || !AppOrigin.IsTrusted(_source.Start, e.Source))
+                return;
+            _unresponsive = 0;
+            var core = _core;
+            // Always the JSON: TryGetWebMessageAsString throws for the objects the UI posts.
+            var request = e.WebMessageAsJson;
 #if DEBUG
-        _smoke?.Answered(request, reply);
+            if (_smoke is not null && _smoke.TakeReport(request))
+                return;
 #endif
-        Post(core, reply);
+            var reply = await rpc.HandleAsync(request, _closing.Token);
+#if DEBUG
+            _smoke?.Answered(request, reply);
+#endif
+            Post(core, reply);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            AppLog.Write($"Unhandled error while handling a web message: {ex}");
+        }
+    }
+
+    private void RunOnUi(Action action)
+    {
+        if (Dispatcher.CheckAccess())
+            action();
+        else
+            _ = Dispatcher.InvokeAsync(action, DispatcherPriority.Normal);
     }
 
     /// <summary>Posts to the page, on the UI thread; dropped when <paramref name="core"/> is gone or no longer shows the UI.</summary>
@@ -419,13 +458,8 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>An event from the dispatcher: noted for <see cref="_changes"/> even when no page is there to get it.</summary>
-    private void Deliver(string eventJson)
-    {
-        _changes.Published(eventJson);
-        UpdateShutdownBlock();
-        Post(_core, eventJson);
-    }
+    /// <summary>An event from the dispatcher, forwarded to the page on the UI thread.</summary>
+    private void Deliver(string eventJson) => Post(_core, eventJson);
 
     /// <summary>
     /// While a change runs, Windows' "apps are preventing shutdown" screen says why; App.OnSessionEnding does the
@@ -617,14 +651,21 @@ public partial class MainWindow : Window
 
     private Color Page => _dark ? DarkPage : LightPage;
 
+    private static SolidColorBrush FrozenBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
     /// <summary>Follows Windows' app theme: the title bar, the window behind the WebView and the WebView's own background.</summary>
     private void ApplyTheme()
     {
         _dark = Registry.GetValue(PersonalizeKey, "AppsUseLightTheme", 1) is 0;
         var dark = _dark ? 1 : 0;
         _ = NativeMethods.DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, NativeMethods.DwmwaUseImmersiveDarkMode, dark, sizeof(int));
-        Background = new SolidColorBrush(Page);
-        Foreground = new SolidColorBrush(_dark ? LightPage : LightInk);
+        Background = _dark ? DarkPageBrush : LightPageBrush;
+        Foreground = _dark ? LightPageBrush : LightInkBrush;
         if (_web is { } web)
             web.DefaultBackgroundColor = ToDrawing(Page);
     }
