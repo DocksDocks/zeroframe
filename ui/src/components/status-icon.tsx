@@ -7,7 +7,7 @@ import {
 
 import { cn } from "@/lib/utils"
 
-export type Status = "ok" | "action" | "unknown" | "failed"
+type Status = "ok" | "action" | "unknown" | "failed"
 
 const icons = {
   ok: { Icon: CircleCheckIcon, className: "text-success", label: "OK" },

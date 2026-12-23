@@ -38,8 +38,3 @@ export interface RpcError {
   code: string
   message: string
 }
-
-export type HostMessage =
-  | { id: string; result: unknown }
-  | { id: string; error: RpcError }
-  | { event: string; payload: unknown }

@@ -99,7 +99,7 @@ public sealed class WindowsUpdateAgent : IWindowsUpdate
             if (code != Succeeded || !(bool)update.IsDownloaded)
             {
                 int hr = ErrorCode(result);
-                throw WindowsUpdateErrors.Describe(hr, "download it");
+                throw WindowsUpdateInfo.Describe(hr, "download it");
             }
             return true;
         });
@@ -183,7 +183,7 @@ public sealed class WindowsUpdateAgent : IWindowsUpdate
                 }
                 catch (Exception e) when (e is COMException or UnauthorizedAccessException)
                 {
-                    failure = WindowsUpdateErrors.Describe(e.HResult, action, e);
+                    failure = WindowsUpdateInfo.Describe(e.HResult, action, e);
                 }
                 catch (Exception e)
                 {

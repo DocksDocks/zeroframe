@@ -272,7 +272,7 @@ internal static partial class Commands
 
     private static string UndoTitle(JournalBatch batch, string id, TweakCatalog catalog) =>
         catalog.Find(id) is { } tweak
-            ? RevertSelection.Title(catalog, tweak, batch.Entries)
+            ? RevertSelection.Title(tweak, batch.Entries)
             : batch.Entries.First(e => e.TweakId == id).Description;
 
     private static int ChangedUndoScope()

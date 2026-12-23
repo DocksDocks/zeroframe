@@ -39,8 +39,8 @@ executables and before writing `.zeroframe-publish`:
 - Writes `licenses/INVENTORY.txt` with the Git SHA, `.NET` SDK version, resolved runtime packs, shipped NuGet packages
   (including `.nuspec` copyright lines), staged UI notices, and a pointer to `ui/THIRD_PARTY_LICENSES.md`.
 
-Pass `-CompressSingleFile` to `scripts/publish.ps1` to opt in to `-p:EnableCompressionInSingleFile=true`. Use
-`scripts/bench-publish.ps1` (optionally with `-IncludeReadyToRun`) to benchmark folder/ZIP size and `zeroframe.exe`
+`scripts/publish.ps1` enables `-p:EnableCompressionInSingleFile=true` by default (pass `-NoCompress` to disable it).
+Use `scripts/bench-publish.ps1` (optionally with `-IncludeReadyToRun`) to benchmark folder/ZIP size and `zeroframe.exe`
 `status`/`plan` startup latency across packaging variants in an isolated temp folder.
 
 ## Verify the extracted ZIP

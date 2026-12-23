@@ -565,10 +565,6 @@ internal sealed class FakePower : IPower
 
     public string? ReadDescription(Guid scheme) => SchemeExists(scheme) ? _descriptions.GetValueOrDefault(scheme, "") : null;
 
-    /// <summary>Changes a plan's description, as powercfg /changename does.</summary>
-    public void SetDescription(Guid scheme, string description) =>
-        _descriptions[scheme] = SchemeExists(scheme) ? description : throw new InvalidOperationException($"No scheme {scheme}.");
-
     public void DeleteScheme(Guid scheme)
     {
         if (scheme == Active)
@@ -719,12 +715,6 @@ internal sealed class FakePciDevices : IPciDevices
     {
         Unplugged.Add(Get(instanceId));
         Devices.RemoveAll(d => d.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase));
-    }
-
-    public void PlugIn(string instanceId)
-    {
-        Devices.Add(Get(instanceId));
-        Unplugged.RemoveAll(d => d.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase));
     }
 
     public IReadOnlyList<PciDevice> List() => Devices.ToList();
@@ -1057,8 +1047,6 @@ internal sealed class FakeNvidia : INvidiaProfiles
         public List<NvidiaProgram> Programs { get; } = [];
         public Dictionary<uint, uint> Shipped { get; } = [];
         public Dictionary<uint, uint> User { get; } = [];
-        /// <summary>NVIDIA's values of the other setting types. DWORD values go in <see cref="Shipped"/>.</summary>
-        public Dictionary<uint, NvidiaTypedValue> ShippedTyped { get; } = [];
         /// <summary>User values of the other setting types. DWORD values go in <see cref="User"/>.</summary>
         public Dictionary<uint, NvidiaTypedValue> UserTyped { get; } = [];
 
@@ -1078,24 +1066,23 @@ internal sealed class FakeNvidia : INvidiaProfiles
         [
             .. SettingIds().Order().Select(id =>
             {
-                var user = Value(User, UserTyped, id);
-                var shipped = Value(Shipped, ShippedTyped, id);
+                var user = UserValue(id);
+                NvidiaTypedValue? shipped = Shipped.TryGetValue(id, out var number) ? new NvidiaTypedValue.Dword(number) : null;
                 return new NvidiaStoredSetting(id, NvidiaSettings.All.FirstOrDefault(s => s.Id == id)?.Label ?? "", (user ?? shipped)!,
                     UserValue: user is not null, shipped);
             }),
         ];
 
         /// <summary>The ID of each setting that the profile stores, NVIDIA's or the user's, once.</summary>
-        private IEnumerable<uint> SettingIds() => Shipped.Keys.Concat(User.Keys).Concat(ShippedTyped.Keys).Concat(UserTyped.Keys).Distinct();
+        private IEnumerable<uint> SettingIds() => Shipped.Keys.Concat(User.Keys).Concat(UserTyped.Keys).Distinct();
 
-        // UpdateApp writes and removes DWORD values in User, so a DWORD value goes in Shipped or User, and the typed
-        // dictionaries hold the other types.
-        private static NvidiaTypedValue? Value(Dictionary<uint, uint> dwords, Dictionary<uint, NvidiaTypedValue> others, uint id)
+        // UpdateApp writes and removes DWORD values in User, so a DWORD user value goes in User, and UserTyped holds the other types.
+        private NvidiaTypedValue? UserValue(uint id)
         {
-            var dword = dwords.TryGetValue(id, out var number);
-            if (others.TryGetValue(id, out var other))
+            var dword = User.TryGetValue(id, out var number);
+            if (UserTyped.TryGetValue(id, out var other))
                 return dword || other is NvidiaTypedValue.Dword
-                    ? throw new InvalidOperationException($"Give the DWORD value of setting 0x{id:X8} in Shipped or User only.")
+                    ? throw new InvalidOperationException($"Give the DWORD value of setting 0x{id:X8} in User only.")
                     : other;
             return dword ? new NvidiaTypedValue.Dword(number) : null;
         }
@@ -1213,7 +1200,6 @@ internal sealed class FakeNvidia : INvidiaProfiles
     public IEnumerable<string> Dump() => Profiles.SelectMany(p =>
         p.Shipped.Select(s => $"nvidia {p.Name} shipped {s.Key:X8} = {s.Value}")
             .Concat(p.User.Select(s => $"nvidia {p.Name} user {s.Key:X8} = {s.Value}"))
-            .Concat(p.ShippedTyped.Select(s => $"nvidia {p.Name} shipped {s.Key:X8} = {s.Value}"))
             .Concat(p.UserTyped.Select(s => $"nvidia {p.Name} user {s.Key:X8} = {s.Value}"))
             .Append($"nvidia profile {p.Name} apps={string.Join(",", p.Apps.Order(StringComparer.OrdinalIgnoreCase))}")
             .Concat(p.Programs.Select(program => $"nvidia profile {p.Name} program {program}")));

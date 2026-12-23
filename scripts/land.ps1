@@ -18,9 +18,6 @@
 .PARAMETER NoPush
     Merge locally only; nothing leaves this PC.
 
-.PARAMETER NoWatch
-    Accepted for compatibility. The script no longer waits for CI.
-
 .PARAMETER NoRebuild
     Leave the Release app as it is.
 
@@ -35,7 +32,6 @@ param(
     [Parameter(Mandatory)] [string]$Branch,
     [Parameter(Mandatory)] [string]$MessageFile,
     [switch]$NoPush,
-    [switch]$NoWatch, # Legacy: CI is always manual.
     [switch]$NoRebuild,
     [switch]$LowPriority
 )

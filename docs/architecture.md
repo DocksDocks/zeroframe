@@ -4,9 +4,12 @@ Where things are and how a change flows through them. Names are files or types; 
 README's Development section has the commands, and the
 [tweak-catalog skill](../.agents/skills/tweak-catalog/SKILL.md) the rules for tweaks, operations and handlers.
 
+The desktop app uses WPF and WebView2 for its React interface, and the app and CLI share the same engine. The service,
+automatic game sessions, and temporary display layout planning are not part of the portable release.
+
 ## How a change flows
 
-1. **Entry.** `zeroframe.exe` (`src/Zeroframe.Cli`: `Program.cs` → `CommandLine.cs` parses → `Commands.cs` runs; `Session.cs`
+1. **Entry.** `zeroframe.exe` (`src/Zeroframe.Cli`: `Program.cs` → `CommandLine.cs` parses → `Commands*.cs` runs; `Session.cs`
    creates what a command needs on first use) or the window (`src/Zeroframe.App`: `MainWindow.xaml.cs` hosts the UI in
    WebView2 and hands each web message to `RpcDispatcher` in `src/Zeroframe.Host`).
 2. **What to change.** `TweakCatalog` loads and validates `Catalog/*.json` at startup and refuses to run on any error.
@@ -149,9 +152,9 @@ state, and an absent diagnostic record is not evidence that no change occurred.
 
 | Project | What it holds |
 | --- | --- |
-| `src/Zeroframe.Host` | `HostMethods.cs` (every method the UI calls), `Contract.cs` (the records they exchange), `RpcDispatcher.cs` (requests, replies, events, error codes), `HostServices.cs`, `AppOrigin.cs` (which origin may call), `TypeScriptContract.cs` (writes `ui/src/bridge/contract.ts`) |
+| `src/Zeroframe.Host` | `HostMethods*.cs` (every method the UI calls, registered in `HostMethods.cs` and split by area across `HostMethods.Apply.cs`, `History.cs`, `Inventory.cs`, `Selection.cs`, `System.cs`), `Contract.cs` (the records they exchange), `RpcDispatcher.cs` (requests, replies, events, error codes), `HostServices.cs`, `AppOrigin.cs` (which origin may call), `TypeScriptContract.cs` (writes `ui/src/bridge/contract.ts`) |
 | `src/Zeroframe.App` | WPF window: `MainWindow.xaml.cs` (WebView2, web messages), `UiSource.cs` (dev server, `--dist` or the `ui` folder), `SmokeRun.cs`, `AppLog.cs`, `ShellLauncher.cs` (opens links as the signed-in user, unelevated, through Explorer) |
-| `src/Zeroframe.Cli` | `zeroframe.exe`: `CommandLine.cs`, `Commands.cs`, `Session.cs`, `PrintableWriter.cs` (the output rule: a control or format character from the PC prints as its code) |
+| `src/Zeroframe.Cli` | `zeroframe.exe`: `CommandLine.cs`, `Commands*.cs` (verb dispatch in `Commands.cs` and handlers in `Commands.Apply.cs`, `History.cs`, `Inspect.cs`, `Selection.cs`), `CliOutput.cs`, `Session.cs`, `PrintableWriter.cs` (the output rule: a control or format character from the PC prints as its code) |
 | `ui` | React UI. `src/bridge`: `index.ts` picks the WebView2 bridge (`webview.ts`) or the mock (`mock.ts` + `fixtures.ts`) in a browser; `contract.ts` is generated, `types.ts` adds the UI's own. `src/screens` (one per sidebar page), `src/components` (`ui/` holds the shadcn/Base UI parts), `src/lib` (state, labels, routing, and `apply-flow.ts`, which follows runs and undos and takes up the one running when the page loads again, from `changes.status`) |
 | `tests/Zeroframe.Core.Tests` | xUnit, one file per area (`EngineTests`, `CatalogTests`, `GuardrailTests`, `Session*Tests`, `DriftGuardTests`, `PipeTests`, `HostTests`, `CliChangeTests` (CLI commands on a fake PC) …). `Fakes/` holds the fake platform and sources; `TempDatabase`/`TempFolder` give each test its own files |
 
@@ -179,7 +182,7 @@ apply completion releases an external apply's lock, never an undo completion.
 
 - **A tweak or an operation kind:** the tweak-catalog skill's checklists (record, handler, fake, `HandlerSet`, guardrail,
   drift route, fresh-install seed).
-- **A method the UI calls:** the record in `Contract.cs`, the method in `HostMethods.cs`, rewrite `contract.ts`, the mock in
+- **A method the UI calls:** the record in `Contract.cs`, the method in `HostMethods*.cs` (registered in `HostMethods.cs`), rewrite `contract.ts`, the mock in
   `ui/src/bridge/mock.ts` and `fixtures.ts`, then the screen.
 - **A checklist item:** Add supported settings to `ChecklistBuilder`. Add instructions to `Checklist/*.json`, or a game's to its `<id>.checklist.json`, with `appliesWhen`: the facts the row needs, in the tweaks' language (`[]` for every PC, a game's settings fact for a row that reads them). The builder shows a row only where they hold, so no rule tests a fact in code. Write the steps by hand, since the builder puts Setup's step first, and give the row its tweak only where the engine would make that tweak (`TweakEngine.Makes`: it applies to the PC, and isn't a user tweak while Zeroframe runs as another account). Omit the item when the probe fails, the device does not match, the result is informational, or it depends on an assumed default. Only visible tasks accept new marks.
 - **A game:** a module in `src/Zeroframe.Core/Games/<Game>/` implementing `IGameModule` (a part the game lacks is null), its line in `GameModules.All`, its `<id>.tweaks.json` and `<id>.checklist.json`; nothing else changes. A game Zeroframe supports only with game sessions is a `SessionOnlyGame`. The tweak-catalog skill's Game modules section has the rules; game policy (anti-cheat guards, the Defender exclusion) stays in core.

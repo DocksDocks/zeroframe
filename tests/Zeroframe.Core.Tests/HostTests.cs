@@ -1254,10 +1254,10 @@ public class HostHistoryAndUndoTests : HostTestBase
         var engine = new TweakEngine(host.Platform.Context, store);
         var id = engine.Apply([Catalog.Find("telemetry.diagnostic-data")!], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
 
-        Assert.Equal(FakeRegistryBackups.PathOf(id), Assert.Single(HostMethods.ListHistory(store, Catalog, engine)).BackupFolder);
+        Assert.Equal(FakeRegistryBackups.PathOf(id), Assert.Single(HostMethods.ListHistory(store, Catalog, host.Platform.Context.Backups)).BackupFolder);
 
         engine.Revert(store.Load(id)!);
-        var undone = Assert.Single(HostMethods.ListHistory(store, Catalog, engine));
+        var undone = Assert.Single(HostMethods.ListHistory(store, Catalog, host.Platform.Context.Backups));
         Assert.Equal(HistoryStatus.Reverted, undone.Status);
         Assert.Null(undone.BackupFolder);
     }
@@ -1283,7 +1283,7 @@ public class HostHistoryAndUndoTests : HostTestBase
         batch.Entries.Add(Extra(batch.Entries.Count, EntryStatus.RolledBack));
         var race = new HistoryReadRace(batch, earlier);
 
-        var history = Assert.Single(HostMethods.ListHistory(race, Catalog, engine));
+        var history = Assert.Single(HostMethods.ListHistory(race, Catalog, host.Platform.Context.Backups));
 
         Assert.Equal(1, race.Loads);
         Assert.Equal(batch.Entries.Max(e => e.Seq), history.LastEntry);

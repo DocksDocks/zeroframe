@@ -455,14 +455,6 @@ public static class NvidiaAudit
     public static bool Escaped(Rune rune) => Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
         or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
 
-    /// <summary>
-    /// A BMP character that <see cref="Printable"/> writes as its code: a control character, a line or paragraph separator,
-    /// or a format character. The CLI's <c>PrintableWriter</c> escapes control characters (including CR, LF, and TAB) via
-    /// <see cref="Escaped(Rune)"/> and emits line breaks only through its <c>WriteLine</c> methods.
-    /// </summary>
-    public static bool Escaped(char c) => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
-        or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
-
     private static Dictionary<uint, NvidiaSetting> NameSettings()
     {
         NvidiaSetting[] named =

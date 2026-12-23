@@ -7,7 +7,7 @@ import { plural, quoted } from "@/lib/labels"
 /** How HostMethods words a batch it can't read: "Batch {id} can't be read here: …". Undoing again won't help it. */
 const UNREADABLE_BATCH = /^Batch \S+ can't be read here/
 
-export function isUnreadableBatchError(error: string): boolean {
+function isUnreadableBatchError(error: string): boolean {
   return UNREADABLE_BATCH.test(error)
 }
 

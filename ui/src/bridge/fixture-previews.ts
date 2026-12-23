@@ -80,7 +80,7 @@ function registryValue(
   )
 }
 
-export interface TweakPreview {
+interface TweakPreview {
   id: string
   changes: TweakChange[]
   /** An authored applicability reason when the fictional PC doesn't meet the catalog's conditions. */

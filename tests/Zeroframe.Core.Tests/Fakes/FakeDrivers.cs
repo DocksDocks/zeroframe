@@ -52,9 +52,6 @@ internal sealed class FakeDeviceDrivers : IDeviceDrivers
     /// <summary>Deleting a package takes a restart to finish (pnputil's 3010).</summary>
     public bool DeleteNeedsRestart { get; set; }
 
-    /// <summary>Deleting a package also drops this one from the store.</summary>
-    public string? LoseOnDelete { get; set; }
-
     /// <summary>
     /// While set, Windows keeps devices on this package: a delete moves them here rather than to the best one, and
     /// /add-driver /install finds them on a better driver (259).
@@ -248,8 +245,6 @@ internal sealed class FakeDeviceDrivers : IDeviceDrivers
             throw new InvalidOperationException("pnputil /delete-driver failed (5).");
         if (!Packages.Remove(publishedName))
             throw new InvalidOperationException("pnputil /delete-driver failed (2).");
-        if (LoseOnDelete is { } lost)
-            Packages.Remove(lost);
         foreach (var device in Devices.Values.Where(d => publishedName.Equals(d.PublishedInf, StringComparison.OrdinalIgnoreCase)).ToList())
         {
             var next = PickInsteadAfterDelete is { } pick && Packages.TryGetValue(pick, out var picked)
@@ -536,8 +531,6 @@ internal sealed class FakeWindowsUpdate(FakeDeviceDrivers drivers) : IWindowsUpd
     public bool Busy { get; set; }
     /// <summary>An earlier update waits for a restart.</summary>
     public bool RestartPending { get; set; }
-    /// <summary>The search never returns.</summary>
-    public bool HangSearch { get; set; }
     /// <summary>The download never returns.</summary>
     public bool HangDownload { get; set; }
     /// <summary>The installer fails without changing anything (OperationResultCode 4), with <see cref="InstallError"/>.</summary>
@@ -583,14 +576,19 @@ internal sealed class FakeWindowsUpdate(FakeDeviceDrivers drivers) : IWindowsUpd
     public IReadOnlyList<DriverOffer> SearchDrivers()
     {
         Searches++;
-        Reachable(HangSearch, 5);
+        Reachable();
         return Offers.Select(o => o.Offer).ToList();
     }
 
     public void Download(string updateId, int revision)
     {
         Downloads++;
-        Reachable(HangDownload, 10);
+        Reachable();
+        if (HangDownload)
+        {
+            _hung = true;
+            throw new WindowsUpdateUnavailableException(string.Format(CultureInfo.InvariantCulture, WindowsUpdateAgent.DidntAnswer, 10));
+        }
         var index = Offers.FindIndex(o => Is(o.Offer, updateId, revision));
         if (index < 0)
             throw new WindowsUpdateUnavailableException(WindowsUpdateAgent.NoLongerOffered);
@@ -650,14 +648,10 @@ internal sealed class FakeWindowsUpdate(FakeDeviceDrivers drivers) : IWindowsUpd
             throw new WindowsUpdateUnavailableException(WindowsUpdateAgent.StillBusy);
     }
 
-    private void Reachable(bool hangs, int minutes)
+    private void Reachable()
     {
         Ready();
         if (Offline)
-            throw WindowsUpdateErrors.Describe(NoConnection);
-        if (!hangs)
-            return;
-        _hung = true;
-        throw new WindowsUpdateUnavailableException(string.Format(CultureInfo.InvariantCulture, WindowsUpdateAgent.DidntAnswer, minutes));
+            throw WindowsUpdateInfo.Describe(NoConnection);
     }
 }

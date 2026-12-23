@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react"
 
-export const routes = [
+const routes = [
   "overview",
   "optimize",
   "review",

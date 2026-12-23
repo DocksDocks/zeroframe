@@ -44,6 +44,7 @@ internal static class AppLog
         }
     }
 
+#if DEBUG
     /// <summary>
     /// Makes <see cref="Folder"/> and says whether <paramref name="path"/> in it may be written. Throws IOException or
     /// UnauthorizedAccessException.
@@ -53,6 +54,7 @@ internal static class AppLog
         lock (Gate)
             return Prepare(path);
     }
+#endif
 
     /// <summary>Elevated: only once the folders are locked, and never to a link or a file someone else owns.</summary>
     private static bool Prepare(string path)
