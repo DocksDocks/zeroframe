@@ -47,13 +47,18 @@ export function installDomHost(): DomHost {
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         scheduled.delete(id)
-        try {
-          answered.add(id)
-          act(() => fake.send({ id, ...reply }))
-          resolve()
-        } catch (error) {
-          reject(error)
-        }
+        void (async () => {
+          try {
+            answered.add(id)
+            await act(async () => {
+              fake.send({ id, ...reply })
+              await Promise.resolve()
+            })
+            resolve()
+          } catch (error) {
+            reject(error)
+          }
+        })()
       }, 0)
       scheduled.set(id, () => {
         clearTimeout(timer)

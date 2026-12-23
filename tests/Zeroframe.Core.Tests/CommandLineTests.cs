@@ -166,22 +166,15 @@ public class CommandLineTests
         Assert.Null(Record.Exception(() => line.Allow("include", "exclude", "yes", "no-restore-point", "restart")));
     }
 
-    [Fact]
-    public void Allow_names_a_flag_the_verb_doesnt_take()
+    [Theory]
+    [InlineData(new[] { "apply", "--restart" }, new[] { "profile", "yes", "dry-run", "no-restore-point" }, "\"apply\" doesn't take --restart.")]
+    [InlineData(new[] { "status", "--tier", "safe" }, new string[0], "\"status\" doesn't take --tier.")]
+    public void Allow_names_an_option_the_verb_doesnt_take(string[] args, string[] allowed, string expected)
     {
-        var line = CommandLine.Parse(["apply", "--restart"]);
+        var line = CommandLine.Parse(args);
 
-        var e = Assert.Throws<UsageException>(() => line.Allow("profile", "yes", "dry-run", "no-restore-point"));
-        Assert.Equal("\"apply\" doesn't take --restart.", e.Message);
-    }
-
-    [Fact]
-    public void Allow_names_a_value_option_the_verb_doesnt_take()
-    {
-        var line = CommandLine.Parse(["status", "--tier", "safe"]);
-
-        var e = Assert.Throws<UsageException>(() => line.Allow());
-        Assert.Equal("\"status\" doesn't take --tier.", e.Message);
+        var e = Assert.Throws<UsageException>(() => line.Allow(allowed));
+        Assert.Equal(expected, e.Message);
     }
 
     [Fact]

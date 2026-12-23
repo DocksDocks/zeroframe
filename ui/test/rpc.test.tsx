@@ -10,14 +10,15 @@ import {
   vi,
 } from "@effect/vitest"
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
-import { systemInfo, tweaks } from "@/bridge/fixtures"
-import type { SelectionChange, TweakDetails } from "@/bridge/types"
+import type { PlanPreview, SelectionChange, TweakDetails } from "@/bridge/types"
 import { installDomHost } from "./dom-harness"
+import { makeTweak, systemInfo } from "./test-fixtures"
 
 const host = installDomHost()
 // These modules capture the installed host; keep this one graph with the real React renderer.
 const { bridge } = await import("@/bridge")
-const { refetch, updateCached, useRpc, useRpcEach } = await import("@/lib/rpc")
+const { invalidate, refetch, updateCached, useRpc, useRpcEach } =
+  await import("@/lib/rpc")
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
@@ -32,9 +33,14 @@ afterAll(async () => {
   await host.dispose()
 })
 
+const knownTweaks = new Map<string, TweakDetails>()
+
 function fixture(id: string): TweakDetails {
-  const tweak = tweaks.find((candidate) => candidate.id === id)
-  if (!tweak) throw new Error(`Missing fictional tweak fixture: ${id}`)
+  let tweak = knownTweaks.get(id)
+  if (!tweak) {
+    tweak = makeTweak(id)
+    knownTweaks.set(id, tweak)
+  }
   return tweak
 }
 
@@ -85,19 +91,24 @@ async function refreshOtherFixtures(...ids: string[]) {
     refetch("tweaks.")
   })
   const requests = host.posted.slice(since)
-  await act(async () => {
-    for (const [offset, request] of requests.entries()) {
-      if (request.method !== "tweaks.get") {
-        throw new Error(`Unexpected refresh method: ${request.method}`)
-      }
-      if (ids.some((id) => isReadOf(request.params, id))) continue
-      const other = tweaks.find((candidate) =>
-        isReadOf(request.params, candidate.id)
-      )
-      if (!other) throw new Error("A refresh did not name a fictional fixture.")
-      await host.replyAfterTurn(since + offset, "tweaks.get", other)
+  const replies: Promise<void>[] = []
+  for (const [offset, request] of requests.entries()) {
+    if (request.method !== "tweaks.get") {
+      throw new Error(`Unexpected refresh method: ${request.method}`)
     }
-  })
+    if (ids.some((id) => isReadOf(request.params, id))) continue
+    const id =
+      typeof request.params === "object" &&
+      request.params !== null &&
+      "id" in request.params &&
+      typeof request.params.id === "string"
+        ? request.params.id
+        : undefined
+    const other = id === undefined ? undefined : knownTweaks.get(id)
+    if (!other) throw new Error("A refresh did not name a fictional fixture.")
+    replies.push(host.replyAfterTurn(since + offset, "tweaks.get", other))
+  }
+  await Promise.all(replies)
   return since
 }
 
@@ -596,5 +607,343 @@ describe("RPC consumers", () => {
       "tweaks.select",
       "tweaks.get",
     ])
+  })
+
+  it("isolates per-key subscriptions so updating key A does not re-render a subscriber on key B", async () => {
+    const keyA = fixture("ai.click-to-do")
+    const keyB = fixture("ai.click-to-do-user")
+    const since = host.posted.length
+    let rendersA = 0
+    let rendersB = 0
+    const subA = renderHook(() => {
+      rendersA++
+      return useRpc("tweaks.get", { id: keyA.id })
+    })
+    const subB = renderHook(() => {
+      rendersB++
+      return useRpc("tweaks.get", { id: keyB.id })
+    })
+
+    await act(async () => {
+      await host.replyAfterTurn(readIndex(keyA.id, since), "tweaks.get", keyA)
+      await host.replyAfterTurn(readIndex(keyB.id, since), "tweaks.get", keyB)
+    })
+    expect(subA.result.current.data).toEqual(keyA)
+    expect(subB.result.current.data).toEqual(keyB)
+
+    const rendersABefore = rendersA
+    const rendersBBefore = rendersB
+    const write = host.posted.length
+    const optimisticTitle = `${keyA.title} local`
+    const saved = saveTitle(keyA.id, optimisticTitle)
+    expect(subA.result.current.data?.title).toBe(optimisticTitle)
+    expect(rendersA).toBeGreaterThan(rendersABefore)
+    expect(rendersB).toBe(rendersBBefore)
+
+    await act(async () => {
+      await host.replyAfterTurn(write, "tweaks.select", selectionSaved)
+    })
+    await expect(saved).resolves.toEqual({ result: selectionSaved })
+
+    const reloadStart = host.posted.length
+    await act(async () => {
+      refetch(`tweaks.get ${JSON.stringify({ id: keyA.id })}`)
+    })
+    expect(subA.result.current.loading).toBe(true)
+    expect(rendersB).toBe(rendersBBefore)
+
+    const refreshedA = { ...keyA, title: `${keyA.title} refreshed` }
+    await act(async () => {
+      await host.replyAfterTurn(
+        readIndex(keyA.id, reloadStart),
+        "tweaks.get",
+        refreshedA
+      )
+    })
+    expect(subA.result.current.data).toEqual(refreshedA)
+    expect(subB.result.current.data).toEqual(keyB)
+    expect(rendersB).toBe(rendersBBefore)
+  })
+
+  it("invalidates matching keys by eagerly reloading active subscribers, dropping unsubscribed plan previews, and marking other unsubscribed keys stale", async () => {
+    const active = fixture("ai.copilot")
+    const idle = fixture("ai.copilot-button")
+    const previewParams = { tweakIds: [active.id] }
+    const preview: PlanPreview = {
+      items: [],
+      rebootRequired: false,
+      addedDependencies: [],
+      warnings: [],
+      memoryIntegrityBlockers: [],
+    }
+
+    const activeHook = await loadedTweak(active)
+    const idleHook = await loadedTweak(idle)
+    idleHook.unmount()
+
+    const previewStart = host.posted.length
+    const previewHook = renderHook(
+      () => useRpc("plan.preview", previewParams),
+      { reactStrictMode: true }
+    )
+    expect(host.posted[previewStart]?.method).toBe("plan.preview")
+    await act(async () => {
+      await host.replyAfterTurn(previewStart, "plan.preview", preview)
+    })
+    expect(previewHook.result.current).toEqual({
+      data: preview,
+      error: undefined,
+      loading: false,
+    })
+    previewHook.unmount()
+
+    const afterInvalidateTweaks = host.posted.length
+    await act(async () => {
+      invalidate("tweaks.")
+    })
+    expect(host.posted.slice(afterInvalidateTweaks)).toHaveLength(1)
+    expect(host.posted[afterInvalidateTweaks]).toMatchObject({
+      method: "tweaks.get",
+      params: { id: active.id },
+    })
+    expect(activeHook.result.current).toEqual({
+      data: active,
+      error: undefined,
+      loading: true,
+    })
+
+    const refreshedActive = { ...active, title: `${active.title} fresh` }
+    await act(async () => {
+      await host.replyAfterTurn(
+        afterInvalidateTweaks,
+        "tweaks.get",
+        refreshedActive
+      )
+    })
+    expect(activeHook.result.current).toEqual({
+      data: refreshedActive,
+      error: undefined,
+      loading: false,
+    })
+
+    const afterInvalidatePlan = host.posted.length
+    await act(async () => {
+      invalidate("plan.")
+    })
+    expect(host.posted.slice(afterInvalidatePlan)).toHaveLength(0)
+
+    const remountPreviewStart = host.posted.length
+    const remountedPreview = renderHook(
+      () => useRpc("plan.preview", previewParams),
+      { reactStrictMode: true }
+    )
+    expect(remountedPreview.result.current).toEqual({
+      data: undefined,
+      error: undefined,
+      loading: true,
+    })
+    expect(host.posted.slice(remountPreviewStart)).toHaveLength(1)
+    expect(host.posted[remountPreviewStart]?.method).toBe("plan.preview")
+    await act(async () => {
+      await host.replyAfterTurn(remountPreviewStart, "plan.preview", preview)
+    })
+    expect(remountedPreview.result.current).toEqual({
+      data: preview,
+      error: undefined,
+      loading: false,
+    })
+
+    const remountIdleStart = host.posted.length
+    const remountedIdle = renderTweak(idle.id)
+    expect(remountedIdle.result.current).toEqual({
+      data: idle,
+      error: undefined,
+      loading: true,
+    })
+    expect(host.posted.slice(remountIdleStart)).toHaveLength(1)
+    expect(host.posted[remountIdleStart]).toMatchObject({
+      method: "tweaks.get",
+      params: { id: idle.id },
+    })
+
+    const refreshedIdle = { ...idle, title: `${idle.title} fresh` }
+    await act(async () => {
+      await host.replyAfterTurn(remountIdleStart, "tweaks.get", refreshedIdle)
+    })
+    expect(remountedIdle.result.current).toEqual({
+      data: refreshedIdle,
+      error: undefined,
+      loading: false,
+    })
+  })
+
+  it("does not fire an orphaned queued load after invalidate when an in-flight write settles", async () => {
+    const subscribed = fixture("rpc.orphaned-subscribed")
+    const subscribedHook = await loadedTweak(subscribed)
+    const writeSubscribed = host.posted.length
+    const savedSubscribed = saveTitle(
+      subscribed.id,
+      `${subscribed.title} saved`
+    )
+    const afterWriteStart = host.posted.length
+    await act(async () => {
+      refetch(`tweaks.get ${JSON.stringify({ id: subscribed.id })}`)
+      invalidate("tweaks.")
+    })
+    expect(
+      host.posted
+        .slice(afterWriteStart)
+        .filter((request) => isReadOf(request.params, subscribed.id))
+    ).toEqual([])
+
+    await act(async () => {
+      await host.replyAfterTurn(
+        writeSubscribed,
+        "tweaks.select",
+        selectionSaved
+      )
+    })
+    await expect(savedSubscribed).resolves.toEqual({ result: selectionSaved })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    const subscribedReloads = host.posted
+      .slice(afterWriteStart)
+      .filter(
+        (request) =>
+          request.method === "tweaks.get" &&
+          isReadOf(request.params, subscribed.id)
+      )
+    expect(subscribedReloads).toHaveLength(1)
+    const persistedSubscribed = {
+      ...subscribed,
+      title: `${subscribed.title} persisted`,
+    }
+    await act(async () => {
+      await host.replyAfterTurn(
+        readIndex(subscribed.id, afterWriteStart),
+        "tweaks.get",
+        persistedSubscribed
+      )
+    })
+    expect(subscribedHook.result.current).toEqual({
+      data: persistedSubscribed,
+      error: undefined,
+      loading: false,
+    })
+    subscribedHook.unmount()
+
+    const unsubscribed = fixture("rpc.orphaned-unsubscribed")
+    const unsubscribedHook = await loadedTweak(unsubscribed)
+    const writeUnsubscribed = host.posted.length
+    const savedUnsubscribed = saveTitle(
+      unsubscribed.id,
+      `${unsubscribed.title} saved`
+    )
+    await act(async () => {
+      refetch(`tweaks.get ${JSON.stringify({ id: unsubscribed.id })}`)
+    })
+    unsubscribedHook.unmount()
+    await act(async () => {
+      invalidate("tweaks.")
+    })
+    const beforeUnsubscribedSettle = host.posted.length
+    await act(async () => {
+      await host.replyAfterTurn(
+        writeUnsubscribed,
+        "tweaks.select",
+        selectionSaved
+      )
+    })
+    await expect(savedUnsubscribed).resolves.toEqual({ result: selectionSaved })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(host.posted.slice(beforeUnsubscribedSettle)).toEqual([])
+  })
+
+  it("marks a stale useRpcEach remount loading on the first render and clears stale after a failed reload", async () => {
+    const first = fixture("rpc.each-stale-first")
+    const second = fixture("rpc.each-stale-second")
+    const initialStart = host.posted.length
+    const initialHook = renderHook(
+      () => useRpcEach("tweaks.get", [{ id: first.id }]),
+      { reactStrictMode: true }
+    )
+    await act(async () => {
+      await host.replyAfterTurn(
+        readIndex(first.id, initialStart),
+        "tweaks.get",
+        first
+      )
+    })
+    expect(initialHook.result.current).toEqual([
+      { data: first, error: undefined, loading: false },
+    ])
+    initialHook.unmount()
+
+    await act(async () => {
+      invalidate("tweaks.")
+    })
+
+    const remountStart = host.posted.length
+    const renderLoading: boolean[] = []
+    const { result, rerender } = renderHook(
+      ({ ids }) => {
+        const rows = useRpcEach(
+          "tweaks.get",
+          ids.map((id) => ({ id }))
+        )
+        const firstRow = rows[0]
+        if (firstRow) renderLoading.push(firstRow.loading)
+        return rows
+      },
+      { initialProps: { ids: [first.id] }, reactStrictMode: true }
+    )
+    expect(renderLoading.length).toBeGreaterThan(0)
+    expect(renderLoading.every(Boolean)).toBe(true)
+    expect(result.current).toEqual([
+      { data: first, error: undefined, loading: true },
+    ])
+    expect(host.posted.slice(remountStart)).toHaveLength(1)
+
+    const failure = "Reload of stale key failed."
+    await Promise.all([
+      waitFor(() => {
+        expect(result.current[0]?.loading).toBe(false)
+        expect(result.current[0]?.error?.message).toBe(failure)
+      }),
+      host.rejectAfterTurn(readIndex(first.id, remountStart), {
+        code: "storage",
+        message: failure,
+      }),
+    ])
+    expect(result.current[0]?.data).toEqual(first)
+
+    const expandStart = host.posted.length
+    rerender({ ids: [first.id, second.id] })
+    const expandedRequests = host.posted.slice(expandStart)
+    expect(expandedRequests).toHaveLength(1)
+    expect(expandedRequests[0]).toMatchObject({
+      method: "tweaks.get",
+      params: { id: second.id },
+    })
+
+    await act(async () => {
+      await host.replyAfterTurn(
+        readIndex(second.id, expandStart),
+        "tweaks.get",
+        second
+      )
+    })
+    expect(result.current[0]?.data).toEqual(first)
+    expect(result.current[0]?.error?.message).toBe(failure)
+    expect(result.current[0]?.loading).toBe(false)
+    expect(result.current[1]).toEqual({
+      data: second,
+      error: undefined,
+      loading: false,
+    })
   })
 })

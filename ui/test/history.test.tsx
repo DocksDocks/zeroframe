@@ -18,10 +18,10 @@ import {
   within,
 } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { systemInfo } from "@/bridge/fixtures"
 import type { ApplyFinished, HistoryBatch, RevertSummary } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { installDomHost } from "./dom-harness"
+import { systemInfo } from "./test-fixtures"
 
 // Bridge consumers capture their host on import, so install the boundary before loading them.
 const host = installDomHost()
@@ -114,13 +114,19 @@ async function renderHistory(batch: HistoryBatch) {
     "history.list",
     "system.getInfo",
   ])
-  for (const [offset, request] of reads.entries()) {
-    if (request.method === "history.list") {
-      await host.replyAfterTurn(start + offset, "history.list", [batch])
-    } else if (request.method === "system.getInfo") {
-      await host.replyAfterTurn(start + offset, "system.getInfo", systemInfo)
-    }
-  }
+  await Promise.all(
+    reads.flatMap((request, offset) => {
+      if (request.method === "history.list") {
+        return [host.replyAfterTurn(start + offset, "history.list", [batch])]
+      }
+      if (request.method === "system.getInfo") {
+        return [
+          host.replyAfterTurn(start + offset, "system.getInfo", systemInfo),
+        ]
+      }
+      return []
+    })
+  )
   return view
 }
 

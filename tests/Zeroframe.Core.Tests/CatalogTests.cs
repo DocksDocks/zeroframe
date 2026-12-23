@@ -263,7 +263,7 @@ public class CatalogTests
     {
         var atStart = Catalog.Tweaks.Where(t => t.Operations.Any(ExplorerRestart.ReadAtStart)).Select(t => t.Id).Order(StringComparer.Ordinal);
 
-        Assert.Equal(["ads.start-recommended", "shell.classic-context-menu", "shell.file-extensions", "shell.hidden-files"], atStart);
+        Assert.Equal(["ads.start-recommended", "shell.classic-context-menu", "shell.file-extensions", "shell.hidden-files", "shell.hide-gallery", "shell.taskbar-left"], atStart);
         // The policy counts in either hive, as winutil sets it in HKLM.
         Assert.True(ExplorerRestart.ReadAtStart(new RegistryOp
         {
@@ -292,8 +292,8 @@ public class CatalogTests
         Assert.Contains(new TweakCatalog([unasked]).Validate(), e => e.Contains("only askInSetup tweaks can suggestRemove"));
         // Suggestions for first runs, not saved answers or proof that a feature is unused.
         Assert.Equal(
-            ["ads.start-recommended", "apps.outlook", "apps.phone-link", "apps.xbox-components",
-                "services.print-spooler-off", "telemetry.find-my-device", "telemetry.location"],
+            ["ads.start-recommended", "apps.m365-companions", "apps.outlook", "apps.phone-link", "apps.xbox-components",
+                "services.print-spooler-off", "telemetry.cloud-search", "telemetry.find-my-device", "telemetry.location"],
             Catalog.Tweaks.Where(t => t.SuggestRemove).Select(t => t.Id).Order(StringComparer.Ordinal));
     }
 

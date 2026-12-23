@@ -23,65 +23,39 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
     private const string PageWithoutMarker = "<!doctype html><html><head><script type=\"module\" src=\"/somewhere-else/@vite/client\"></script></head><body></body></html>";
     private const string InstanceId = "6f1c8f0d1d3e4b52a3c1b1f2e9a8d7c6";
     private const string RaceText = "the whole log";
-    private const int NeverWindowMilliseconds = 300;
+    private const int NeverWindowMilliseconds = 120;
 
     // Confirm-PageReady, the acceptance after a probe's last read, with the page whole and the marker in it unless the
     // case says otherwise.
 
-    [Fact]
-    public void A_whole_page_with_the_marker_and_nothing_against_it_is_ready() => Assert.Equal("True", run.Unit("confirm-clear"));
-
-    [Fact]
-    public void A_whole_page_without_the_marker_is_not_ready() => Assert.Equal("False", run.Unit("confirm-no-marker"));
-
-    [Fact]
-    public void A_page_short_of_its_declared_length_is_not_ready() => Assert.Equal("False", run.Unit("confirm-short"));
-
-    [Fact]
-    public void A_stop_already_set_wins_over_a_whole_page() => Assert.Equal("False", run.Unit("confirm-stopped"));
-
-    [Fact]
-    public void An_ended_server_program_wins_over_a_whole_page() => Assert.Equal("False", run.Unit("confirm-ended"));
-
-    [Fact]
-    public void A_spent_budget_wins_over_a_whole_page() => Assert.Equal("False", run.Unit("confirm-deadline"));
+    [Theory]
+    [InlineData("confirm-clear", "True")]
+    [InlineData("confirm-no-marker", "False")]
+    [InlineData("confirm-short", "False")]
+    [InlineData("confirm-stopped", "False")]
+    [InlineData("confirm-ended", "False")]
+    [InlineData("confirm-deadline", "False")]
+    public void Confirm_page_ready(string name, string expected) => Assert.Equal(expected, run.Unit(name));
 
     // Read-PageBody over a stream that hands out the page in three reads, each result "<ready>|<reads>".
 
-    [Fact]
-    public void A_body_read_whole_without_interruption_is_ready() => Assert.Equal("True|3", run.Unit("body-clear"));
-
-    [Fact]
-    public void A_stop_during_the_read_that_ends_the_body_wins() => Assert.Equal("False|3", run.Unit("body-stop-final"));
-
-    [Fact]
-    public void An_ended_server_program_during_the_read_that_ends_the_body_wins() => Assert.Equal("False|3", run.Unit("body-end-final"));
-
-    [Fact]
-    public void A_stop_during_a_middle_read_ends_the_body_before_the_next_read() =>
-        Assert.Equal("False|2", run.Unit("body-stop-middle"));
-
-    [Fact]
-    public void An_ended_server_program_during_a_middle_read_ends_the_body_before_the_next_read() =>
-        Assert.Equal("False|2", run.Unit("body-end-middle"));
-
-    [Fact]
-    public void A_budget_spent_during_a_middle_read_ends_the_body_before_the_next_read() =>
-        Assert.Equal("False|2", run.Unit("body-limit-middle"));
+    [Theory]
+    [InlineData("body-clear", "True|3")]
+    [InlineData("body-stop-final", "False|3")]
+    [InlineData("body-end-final", "False|3")]
+    [InlineData("body-stop-middle", "False|2")]
+    [InlineData("body-end-middle", "False|2")]
+    [InlineData("body-limit-middle", "False|2")]
+    public void Read_page_body(string name, string expected) => Assert.Equal(expected, run.Unit(name));
 
     // Test-PageServes answered by a scripted response that hands out the page in three reads: a stop or an ended program
     // inside the final read reaches the reads only through what Test-PageServes passes on. Each result "<ready>|<reads>".
 
-    [Fact]
-    public void A_probe_whose_page_is_read_whole_without_interruption_is_ready() =>
-        Assert.Equal("True|3", run.Unit("serves-clear"));
-
-    [Fact]
-    public void A_stop_during_the_final_read_of_a_probe_wins() => Assert.Equal("False|3", run.Unit("serves-stop-final"));
-
-    [Fact]
-    public void An_ended_server_program_during_the_final_read_of_a_probe_wins() =>
-        Assert.Equal("False|3", run.Unit("serves-end-final"));
+    [Theory]
+    [InlineData("serves-clear", "True|3")]
+    [InlineData("serves-stop-final", "False|3")]
+    [InlineData("serves-end-final", "False|3")]
+    public void Scripted_probe_page_serves(string name, string expected) => Assert.Equal(expected, run.Unit(name));
 
     // Find-InstanceId and Read-LogText: a missing file is absence, retried within the window; other errors surface.
 
@@ -134,60 +108,25 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
     // acknowledgement event and an instance file naming it. Each case looks once and waits 0 ms; each result is
     // "<answer>|<stops sent>".
 
-    [Fact]
-    public void A_supervisor_that_finishes_between_the_lookup_and_the_wait_still_acknowledges_the_stop() =>
-        Assert.Equal("acknowledged|1", run.Unit("stop-finished"));
-
-    [Fact]
-    public void An_instance_file_naming_no_live_supervisor_sends_no_stop() =>
-        Assert.Equal("no-instance|0", run.Unit("stop-stale"));
-
-    [Fact]
-    public void A_supervisor_that_never_acknowledges_leaves_the_stop_unacknowledged() =>
-        Assert.Equal("no-acknowledgement|1", run.Unit("stop-unanswered"));
+    [Theory]
+    [InlineData("stop-finished", "acknowledged|1")]
+    [InlineData("stop-stale", "no-instance|0")]
+    [InlineData("stop-unanswered", "no-acknowledgement|1")]
+    public void Wait_stop_acknowledgement(string name, string expected) => Assert.Equal(expected, run.Unit(name));
 
     // Test-PageServes against servers that answer each their own way.
 
-    [Fact]
-    public void A_complete_page_with_its_length_and_the_marker_is_ready()
+    [Theory]
+    [InlineData("complete", true, "True")]
+    [InlineData("no-marker", false, "False")]
+    [InlineData("stall", true, "False")]
+    [InlineData("reset", true, "False")]
+    [InlineData("early-close", true, "False")]
+    [InlineData("no-length", true, "False")]
+    public void Loopback_page_serves(string name, bool marker, string expected)
     {
-        run.AssertServed("complete");
-        Assert.Equal("True", run.Probe("complete"));
-    }
-
-    [Fact]
-    public void A_complete_page_without_the_marker_is_not_ready()
-    {
-        run.AssertServed("no-marker", marker: false);
-        Assert.Equal("False", run.Probe("no-marker"));
-    }
-
-    [Fact]
-    public void A_page_that_stalls_after_the_marker_is_not_ready()
-    {
-        run.AssertServed("stall");
-        Assert.Equal("False", run.Probe("stall"));
-    }
-
-    [Fact]
-    public void A_page_reset_after_the_marker_is_not_ready()
-    {
-        run.AssertServed("reset");
-        Assert.Equal("False", run.Probe("reset"));
-    }
-
-    [Fact]
-    public void A_page_closed_before_its_declared_length_is_not_ready()
-    {
-        run.AssertServed("early-close");
-        Assert.Equal("False", run.Probe("early-close"));
-    }
-
-    [Fact]
-    public void A_page_without_a_declared_length_is_not_ready()
-    {
-        run.AssertServed("no-length");
-        Assert.Equal("False", run.Probe("no-length"));
+        run.AssertServed(name, marker);
+        Assert.Equal(expected, run.Probe(name));
     }
 
     // Remove-VerifyFolder on the folder of a run, after its job ended the CLI: the count of new files that the CLI wrote
@@ -300,7 +239,7 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
                 {
                     server.Send(socket, Headers(1000) + Page);
                     server.Served();
-                    Thread.Sleep(200);
+                    Thread.Sleep(25);
                     socket.LingerState = new LingerOption(true, 0);
                     socket.Close();
                 }),
@@ -308,7 +247,7 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
                 {
                     server.Send(socket, Headers(1000) + Page);
                     server.Served();
-                    Thread.Sleep(200);
+                    Thread.Sleep(25);
                     ShutdownQuietly(socket);
                 }),
                 ["no-length"] = new((server, socket) =>
@@ -418,7 +357,7 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
                 Read-Scripted 'end-final' 3 { param($Stop, $Ended) [VerifyTestStream]::SetEvent($Ended) }
                 Read-Scripted 'stop-middle' 2 { param($Stop) [VerifyTestStream]::SetEvent($Stop) }
                 Read-Scripted 'end-middle' 2 { param($Stop, $Ended) [VerifyTestStream]::SetEvent($Ended) }
-                Read-Scripted 'limit-middle' 2 { param($Stop, $Ended, $Clock, $LimitMs) [VerifyTestStream]::RunPast($Clock, $LimitMs) } 100
+                Read-Scripted 'limit-middle' 2 { param($Stop, $Ended, $Clock, $LimitMs) [VerifyTestStream]::RunPast($Clock, $LimitMs) } 40
 
                 # Test-PageServes with its request answered by a scripted response: 200, the page's length and the page
                 # in three reads, with the action inside read $At. The request never goes out; the case's stop event and
@@ -510,7 +449,11 @@ public sealed class VerifyScriptTests(VerifyScriptTests.ScriptRun run) : IClassF
 
                 # Test-PageServes against each loopback server, with nothing to stop it early.
                 foreach ($case in @({{probes}})) {
-                    $ready = Test-PageServes $case[1] '{{Marker}}' ([Diagnostics.Stopwatch]::StartNew()) 30000 (New-Event $false) (New-JobStandIn (New-Event $false))
+                    $ready = if ($case[0] -eq 'stall') {
+                        Test-PageServes $case[1] '{{Marker}}' ([Diagnostics.Stopwatch]::StartNew()) 30000 (New-Event $false) (New-JobStandIn (New-Event $false)) { param($Request) $Request.ReadWriteTimeout = 200; $Request.GetResponse() }
+                    } else {
+                        Test-PageServes $case[1] '{{Marker}}' ([Diagnostics.Stopwatch]::StartNew()) 30000 (New-Event $false) (New-JobStandIn (New-Event $false))
+                    }
                     "probe:$($case[0])=$ready"
                 }
 

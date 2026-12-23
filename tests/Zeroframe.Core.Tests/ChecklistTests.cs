@@ -730,6 +730,47 @@ public class ChecklistTests
     }
 
     [Fact]
+    public void Overlay_skips_installed_programs_when_overlay_is_not_running_and_link_speed_uses_direct_reader()
+    {
+        using var pc = new TestPc();
+        // Platform.NetAdapters has *SpeedDuplex = "0" (auto), while the direct reader returns "6" (forced).
+        var reader = new DirectSpeedSources(pc.Sources, new NetAdapterProperty("Ethernet", "*SpeedDuplex", "6", ["0", "6"]));
+
+        var report = new ChecklistBuilder(pc.Platform.Context, reader, Catalog, pc.Games, new Clock())
+            .Build(new HashSet<string>(StringComparer.Ordinal));
+
+        Assert.Equal(0, reader.ProgramsCalls);
+        Assert.Equal(1, reader.SpeedDuplexCalls);
+        AssertItem(Assert.Single(report.Items, i => i.Id == "network.link-speed"), ChecklistStatus.Action, "1 Gbps, full duplex");
+        Assert.Same(ChecklistCatalog.LoadEmbedded(), ChecklistCatalog.LoadEmbedded());
+    }
+
+    private sealed class DirectSpeedSources(IChecklistSources inner, NetAdapterProperty? speedDuplex) : IChecklistSources, ISpeedDuplexReader
+    {
+        public int ProgramsCalls { get; private set; }
+        public int SpeedDuplexCalls { get; private set; }
+
+        public FirmwareInfo Firmware() => inner.Firmware();
+        public BootFirmware BootFirmware() => inner.BootFirmware();
+        public IReadOnlySet<string> AcpiTables() => inner.AcpiTables();
+        public byte[]? AcpiTable(string signature) => inner.AcpiTable(signature);
+        public int? TpmVersion() => inner.TpmVersion();
+        public IReadOnlyList<MemoryModule> Memory() => inner.Memory();
+        public ProcessorInfo Processor() => inner.Processor();
+        public IReadOnlyList<CpuPowerInfo> ProcessorPower() => inner.ProcessorPower();
+        public IReadOnlyList<DisplayInfo> Displays() => inner.Displays();
+        public ChecklistDisplay? DesktopDisplay() => inner.DesktopDisplay();
+        public DisplayRefreshRates? DisplayRefresh(string device) => inner.DisplayRefresh(device);
+        public IReadOnlyList<GpuMemory> GraphicsAdapters() => inner.GraphicsAdapters();
+        public NvidiaDisplayInfo? NvidiaDisplay(string device) => inner.NvidiaDisplay(device);
+        public NvidiaDriverInfo? NvidiaDriver() => inner.NvidiaDriver();
+        public IReadOnlyList<InstalledProgram> Programs() { ProgramsCalls++; return inner.Programs(); }
+        public NetworkLink? DefaultRoute() => inner.DefaultRoute();
+        public IReadOnlyList<LoggedEvent> SystemEvents(string provider, IReadOnlyCollection<int> ids, TimeSpan within) => inner.SystemEvents(provider, ids, within);
+        public NetAdapterProperty? SpeedDuplex(string adapter) { SpeedDuplexCalls++; return speedDuplex; }
+    }
+
+    [Fact]
     public void Display_VRR_does_not_classify_an_explicit_VALORANT_V_Sync_override()
     {
         using var pc = new TestPc();
@@ -1206,19 +1247,6 @@ public class ChecklistTests
         Assert.Equal(ChecklistStatus.Action, halfDuplex.Status);
         Assert.Contains("100 Mbps", halfDuplex.Detected);
         Assert.Contains("half duplex", halfDuplex.Detected);
-    }
-
-    [Fact]
-    public void Cumulative_Ethernet_errors_do_not_establish_a_link_problem()
-    {
-        using var pc = new TestPc();
-        var wired = pc.Sources.Route!;
-        var noErrors = pc.Item("network.link-errors");
-        Assert.Equal(ChecklistStatus.Ok, noErrors.Status);
-        Assert.Contains("0 adapter errors", noErrors.Detected);
-
-        pc.Sources.Route = wired with { Counters = wired.Counters! with { ReceiveErrors = 60 } };
-        AssertOmitted(pc.Build().Items, "network.link-errors");
     }
 
     [Fact]

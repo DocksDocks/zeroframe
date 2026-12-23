@@ -248,12 +248,12 @@ public sealed class UpdatePauseProbeTests : IDisposable
         try
         {
             Assert.False(Find().Any);
-            var timeout = Assert.Throws<TimeoutException>(() => Eventually.WhileHeld(Find, found => !found.Any, TimeSpan.FromMilliseconds(300)));
+            var timeout = Assert.Throws<TimeoutException>(() => Eventually.WhileHeld(Find, found => !found.Any, TimeSpan.FromMilliseconds(120)));
             Assert.Contains(nameof(SessionLeftovers), timeout.Message);
 
             var release = Task.Run(async () =>
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(200));
+                await Task.Delay(TimeSpan.FromMilliseconds(60));
                 scanner.Dispose();
             });
             Assert.True(Eventually.WhileHeld(Find, found => !found.Any).Any);

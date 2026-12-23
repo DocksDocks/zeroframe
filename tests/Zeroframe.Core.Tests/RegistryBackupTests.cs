@@ -20,19 +20,21 @@ public sealed class RegistryBackupTests : IDisposable
     private const string Hklm = "HKEY_LOCAL_MACHINE";
     private const string NewLine = "\r\n";
 
-    private readonly TempDatabase _db = new();
-    private readonly SqliteJournalStore _journal;
+    private readonly Lazy<TempDatabase> _db = new(() => new TempDatabase());
+    private SqliteJournalStore? _journal;
     private readonly FakePlatform _fake = new();
 
-    public RegistryBackupTests()
+    public RegistryBackupTests() => _fake.Registry.CreateKey(RegHive.HKLM, @"SOFTWARE\Policies\Microsoft");
+
+    private SqliteJournalStore Journal => _journal ??= new SqliteJournalStore(_db.Value.Database);
+
+    public void Dispose()
     {
-        _journal = new SqliteJournalStore(_db.Database);
-        _fake.Registry.CreateKey(RegHive.HKLM, @"SOFTWARE\Policies\Microsoft");
+        if (_db.IsValueCreated)
+            _db.Value.Dispose();
     }
 
-    public void Dispose() => _db.Dispose();
-
-    private TweakEngine Engine(PlatformContext? platform = null) => new(platform ?? _fake.Context, _journal);
+    private TweakEngine Engine(PlatformContext? platform = null) => new(platform ?? _fake.Context, Journal);
 
     private static Tweak Tweak(string id, params Operation[] operations) => new()
     {
@@ -240,15 +242,15 @@ public sealed class RegistryBackupTests : IDisposable
         var first = engine.Apply(tweaks, new ApplyOptions(), log.Add).BatchId!;
         Assert.Contains($"Registry backup: {FakeRegistryBackups.PathOf(first)}", log);
 
-        engine.Revert(_journal.Load(first)!, new HashSet<string>(["test.a"], StringComparer.Ordinal));
+        engine.Revert(Journal.Load(first)!, new HashSet<string>(["test.a"], StringComparer.Ordinal));
         Assert.Equal(FakeRegistryBackups.PathOf(first), engine.BackupFolder(first));
-        engine.Revert(_journal.Load(first)!);
+        engine.Revert(Journal.Load(first)!);
         Assert.Null(engine.BackupFolder(first));
 
         // Something someone else put in the folder stays, and the folder with it, but it is no backup.
         var second = engine.Apply(tweaks, new ApplyOptions()).BatchId!;
         _fake.Backups.Folders[second].Files["notes.txt"] = [1];
-        engine.Revert(_journal.Load(second)!);
+        engine.Revert(Journal.Load(second)!);
         Assert.Equal(["notes.txt"], _fake.Backups.Folders[second].Files.Keys);
         Assert.Null(engine.BackupFolder(second));
 
@@ -258,7 +260,7 @@ public sealed class RegistryBackupTests : IDisposable
         files[RegistryBackup.FileName + WindowsRegistryBackups.PartialSuffix] = files[RegistryBackup.FileName][..4];
         files.Remove(RegistryBackup.FileName);
         Assert.Null(engine.BackupFolder(third));
-        engine.Revert(_journal.Load(third)!);
+        engine.Revert(Journal.Load(third)!);
         Assert.False(_fake.Backups.Folders.ContainsKey(third));
     }
 
@@ -509,9 +511,9 @@ public sealed class RegistryBackupTests : IDisposable
         Assert.Equal(FakeRegistryBackups.PathOf(id), Engine().BackupFolder(id));
 
         // A run that dies between changes (here its journal) leaves no file: the journal and the restore point cover it.
-        Engine().Revert(_journal.Load(id)!);
+        Engine().Revert(Journal.Load(id)!);
         Assert.Empty(_fake.Backups.Folders);
-        var dying = new TweakEngine(_fake.Context, new DyingJournal(_journal));
+        var dying = new TweakEngine(_fake.Context, new DyingJournal(Journal));
         Assert.Throws<IOException>(() => dying.Apply(tweaks, new ApplyOptions()));
         Assert.Empty(_fake.Backups.Folders);
     }
@@ -549,7 +551,7 @@ public sealed class RegistryBackupTests : IDisposable
 
         var result = Engine().Apply([Tweak("test.made", Set(RegHive.HKLM, DataCollection, "Made", 1)), Tweak("test.msi", new MsiModeOp())], new ApplyOptions());
 
-        Assert.Equal(EntryStatus.RevertFailed, _journal.Load(result.BatchId!)!.Entries.Single(e => e.TweakId == "test.msi").Status);
+        Assert.Equal(EntryStatus.RevertFailed, Journal.Load(result.BatchId!)!.Entries.Single(e => e.TweakId == "test.msi").Status);
         Assert.Equal(1u, _fake.PciDevices.Get(gpu.InstanceId).MsiSupported);
         var text = _fake.Backups.Text(result.BatchId!);
         Assert.Contains($@"[{Hklm}\{DataCollection}]{NewLine}""Made""=-{NewLine}", text, StringComparison.Ordinal);
@@ -599,7 +601,7 @@ public sealed class RegistryBackupTests : IDisposable
 
         var result = Engine().Apply([Tweak("test.msi", new MsiModeOp())], new ApplyOptions());
 
-        Assert.Equal(EntryStatus.RevertFailed, _journal.Load(result.BatchId!)!.Entries.Single().Status);
+        Assert.Equal(EntryStatus.RevertFailed, Journal.Load(result.BatchId!)!.Entries.Single().Status);
         Assert.Null(_fake.PciDevices.Get(gpu.InstanceId).MsiSupported);
         Assert.Equal(1u, _fake.PciDevices.Get(nic.InstanceId).MsiSupported);
         var text = _fake.Backups.Text(result.BatchId!);
@@ -620,7 +622,7 @@ public sealed class RegistryBackupTests : IDisposable
 
         var result = Engine().Apply([Tweak("test.msi", new MsiModeOp())], new ApplyOptions());
 
-        Assert.Equal(EntryStatus.RevertFailed, _journal.Load(result.BatchId!)!.Entries.Single().Status);
+        Assert.Equal(EntryStatus.RevertFailed, Journal.Load(result.BatchId!)!.Entries.Single().Status);
         Assert.Null(_fake.PciDevices.Get(gpu.InstanceId).MsiSupported);
         var text = _fake.Backups.Text(result.BatchId!);
         // The value is gone: an import has nothing of it to put back.
@@ -643,7 +645,7 @@ public sealed class RegistryBackupTests : IDisposable
 
         var id = Engine().Apply([tweak], new ApplyOptions()).BatchId!;
 
-        Assert.Equal(EntryStatus.RevertFailed, _journal.Load(id)!.Entries.Single(e => e.OpIndex == 0).Status);
+        Assert.Equal(EntryStatus.RevertFailed, Journal.Load(id)!.Entries.Single(e => e.OpIndex == 0).Status);
         Assert.Null(_fake.Registry.Get(RegHive.HKLM, $@"{DataCollection}\New", "Made"));
         var text = _fake.Backups.Text(id);
         Assert.DoesNotContain("\"Made\"", text, StringComparison.Ordinal);
@@ -714,9 +716,9 @@ public sealed class RegistryBackupTests : IDisposable
 
         // Undoes test.made; test.eee's rollback left nothing to undo, but the driver's default where Ethernet 3 had no value.
         var log = new List<string>();
-        engine.Revert(_journal.Load(id)!, log: log.Add);
+        engine.Revert(Journal.Load(id)!, log: log.Add);
 
-        Assert.DoesNotContain(_journal.Load(id)!.Entries, e => e.NeedsUndo);
+        Assert.DoesNotContain(Journal.Load(id)!.Entries, e => e.NeedsUndo);
         Assert.Null(_fake.Registry.Get(RegHive.HKLM, DataCollection, "Made"));
         Assert.Equal(FakeRegistryBackups.PathOf(id), engine.BackupFolder(id));
         var text = _fake.Backups.Text(id);
@@ -737,7 +739,7 @@ public sealed class RegistryBackupTests : IDisposable
         _fake.Backups.ReplaceFailure = new IOException("There is not enough space on the disk.");
 
         var log = new List<string>();
-        engine.Revert(_journal.Load(id)!, log: log.Add);
+        engine.Revert(Journal.Load(id)!, log: log.Add);
 
         // No file with lines an import mustn't apply stays.
         Assert.Null(engine.BackupFolder(id));
@@ -756,7 +758,7 @@ public sealed class RegistryBackupTests : IDisposable
         Assert.Contains(string.Join(NewLine, "; test.eee: Title of test.eee", $@"[{Hklm}\{NicKey}\0001]", "\"*EEE\"=\"1\"") + Ethernet3,
             _fake.Backups.Text(id), StringComparison.Ordinal);
 
-        engine.Revert(_journal.Load(id)!);
+        engine.Revert(Journal.Load(id)!);
 
         Assert.Equal("1", _fake.NetAdapters.Properties.Single(p => p.Adapter == "Ethernet 3").Value);
         Assert.Equal(FakeRegistryBackups.PathOf(id), engine.BackupFolder(id));
@@ -780,7 +782,7 @@ public sealed class RegistryBackupTests : IDisposable
         Assert.Contains($@"[{Hklm}\{NicKey}\0001]", text, StringComparison.Ordinal);
         Assert.DoesNotContain(Unresolved, text, StringComparison.Ordinal);
 
-        engine.Revert(_journal.Load(id)!);
+        engine.Revert(Journal.Load(id)!);
 
         Assert.Null(engine.BackupFolder(id));
         Assert.False(_fake.Backups.Folders.ContainsKey(id));
@@ -795,7 +797,7 @@ public sealed class RegistryBackupTests : IDisposable
         var engine = Engine();
         var id = engine.Apply([Eee()], new ApplyOptions()).BatchId!;
 
-        engine.Revert(_journal.Load(id)!);
+        engine.Revert(Journal.Load(id)!);
 
         // Two blocks in a row, each in its adapter's key: each stands alone, marked.
         Assert.EndsWith(Ethernet3 + Marked("test.eee", 0, "Ethernet 4", $@"[{Hklm}\{NicKey}\0004]", "\"*EEE\"=-") + NewLine, _fake.Backups.Text(id),
@@ -814,7 +816,7 @@ public sealed class RegistryBackupTests : IDisposable
                 _fake.PciDevices.Locked.Add(gpu.InstanceId);
         };
         var batch = engine.Apply([.. before, Tweak("test.msi", new MsiModeOp())], new ApplyOptions()).BatchId!;
-        Assert.Equal(EntryStatus.RevertFailed, _journal.Load(batch)!.Entries.Single(e => e.TweakId == "test.msi").Status);
+        Assert.Equal(EntryStatus.RevertFailed, Journal.Load(batch)!.Entries.Single(e => e.TweakId == "test.msi").Status);
         Assert.Contains($"{Unresolved}{NewLine}; Zeroframe change: {{\"Tweak\":\"test.msi\"", _fake.Backups.Text(batch), StringComparison.Ordinal);
         // Windows lets go: the next undo puts the GPU back.
         _fake.PciDevices.Locked.Clear();
@@ -828,7 +830,7 @@ public sealed class RegistryBackupTests : IDisposable
         var engine = Engine();
         var id = MsiRollbackFailed(engine);
 
-        engine.Revert(_journal.Load(id)!);
+        engine.Revert(Journal.Load(id)!);
 
         Assert.Null(_fake.PciDevices.Get(@"PCI\VEN_GPU\1").MsiSupported);
         // Nothing is left that undo couldn't put back: the file goes.
@@ -843,12 +845,12 @@ public sealed class RegistryBackupTests : IDisposable
         var engine = Engine();
         var id = MsiRollbackFailed(engine, Tweak("test.made", Set(RegHive.HKLM, DataCollection, "Made", 1)));
 
-        engine.Revert(_journal.Load(id)!, new HashSet<string>(["test.msi"], StringComparer.Ordinal));
+        engine.Revert(Journal.Load(id)!, new HashSet<string>(["test.msi"], StringComparer.Ordinal));
 
         var text = _fake.Backups.Text(id);
         Assert.DoesNotContain("test.msi", text, StringComparison.Ordinal);
         Assert.Contains($@"[{Hklm}\{DataCollection}]{NewLine}""Made""=-{NewLine}", text, StringComparison.Ordinal);
-        engine.Revert(_journal.Load(id)!);
+        engine.Revert(Journal.Load(id)!);
         Assert.False(_fake.Backups.Folders.ContainsKey(id));
     }
 
@@ -876,9 +878,9 @@ public sealed class RegistryBackupTests : IDisposable
         _fake.PciDevices.Locked.Remove(gpu.InstanceId);
 
         // The retry puts the GPU back, then Windows still refuses the NIC.
-        engine.Revert(_journal.Load(id)!);
+        engine.Revert(Journal.Load(id)!);
 
-        Assert.Equal(EntryStatus.RevertFailed, _journal.Load(id)!.Entries.Single().Status);
+        Assert.Equal(EntryStatus.RevertFailed, Journal.Load(id)!.Entries.Single().Status);
         Assert.Null(_fake.PciDevices.Get(gpu.InstanceId).MsiSupported);
         var text = _fake.Backups.Text(id);
         Assert.DoesNotContain("VEN_GPU", text, StringComparison.Ordinal);
@@ -895,9 +897,9 @@ public sealed class RegistryBackupTests : IDisposable
         // The retry deletes the GPU's value, then Windows refuses to delete the keys the switch made.
         _fake.PciDevices.Pruning = device => _fake.PciDevices.Locked.Add(device);
 
-        engine.Revert(_journal.Load(id)!);
+        engine.Revert(Journal.Load(id)!);
 
-        Assert.Equal(EntryStatus.RevertFailed, _journal.Load(id)!.Entries.Single().Status);
+        Assert.Equal(EntryStatus.RevertFailed, Journal.Load(id)!.Entries.Single().Status);
         Assert.Null(_fake.PciDevices.Get(@"PCI\VEN_GPU\1").MsiSupported);
         var text = _fake.Backups.Text(id);
         // The value is back, so its line goes; the keys are still there, so their notes stay.
@@ -960,24 +962,6 @@ public sealed class RegistryBackupTests : IDisposable
         Assert.Contains($@"; Not in this file: {Hklm}\{classKey}\0005 ""*EEE"": the key isn't there.", text, StringComparison.Ordinal);
         Assert.DoesNotContain(text.Split(NewLine), line => line.StartsWith("[-", StringComparison.Ordinal));
         Assert.Contains("a network adapter's property when the adapter restarts", text, StringComparison.Ordinal);
-    }
-
-    /// <summary>Reads this PC: each adapter's keyword value is where the backup reads it, in the driver key Windows names.</summary>
-    [Fact]
-    public void Windows_names_the_driver_key_that_holds_each_adapters_keyword_values()
-    {
-        var registry = new WindowsRegistry();
-        var adapters = new WindowsNetAdapters();
-        foreach (var keyword in new[] { "*EEE", "*FlowControl", "*InterruptModeration", "*SpeedDuplex" })
-        {
-            foreach (var property in adapters.Get(keyword).Where(p => p.Value is not null))
-            {
-                Assert.NotNull(property.DriverKey);
-                Assert.Matches(@"^\{[0-9a-fA-F-]{36}\}\\\d{4}$", property.DriverKey);
-                if (registry.Get(RegHive.HKLM, $@"SYSTEM\CurrentControlSet\Control\Class\{property.DriverKey}", keyword) is { Kind: RegKind.String } stored)
-                    Assert.Equal(property.Value, (string)stored.ToNative());
-            }
-        }
     }
 
     /// <summary>The Windows adapter on CI's elevated runner: the folders' descriptor, the file's bytes, and what removal leaves.</summary>
@@ -1105,5 +1089,26 @@ public sealed class RegistryBackupTests : IDisposable
     {
         Assert.Equal([0, 0], bytes[^2..]);
         return Encoding.Unicode.GetString(bytes[..^2]);
+    }
+}
+
+public sealed class RegistryBackupIntegrationTests
+{
+    /// <summary>Reads this PC: each adapter's keyword value is where the backup reads it, in the driver key Windows names.</summary>
+    [Fact]
+    public void Windows_names_the_driver_key_that_holds_each_adapters_keyword_values()
+    {
+        var registry = new WindowsRegistry();
+        var adapters = new WindowsNetAdapters();
+        foreach (var keyword in new[] { "*EEE", "*FlowControl", "*InterruptModeration", "*SpeedDuplex" })
+        {
+            foreach (var property in adapters.Get(keyword).Where(p => p.Value is not null))
+            {
+                Assert.NotNull(property.DriverKey);
+                Assert.Matches(@"^\{[0-9a-fA-F-]{36}\}\\\d{4}$", property.DriverKey);
+                if (registry.Get(RegHive.HKLM, $@"SYSTEM\CurrentControlSet\Control\Class\{property.DriverKey}", keyword) is { Kind: RegKind.String } stored)
+                    Assert.Equal(property.Value, (string)stored.ToNative());
+            }
+        }
     }
 }

@@ -10,26 +10,14 @@ import {
   it,
   vi,
 } from "@effect/vitest"
-import {
-  act,
-  cleanup,
-  render,
-  renderHook,
-  screen,
-  waitFor,
-} from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { tweaks } from "@/bridge/fixtures"
-import type {
-  ApplyFinished,
-  PlanPreview,
-  ProfileId,
-  TweakSummary,
-} from "@/bridge/types"
+import type { ApplyFinished, PlanPreview, TweakSummary } from "@/bridge/types"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { setActiveProfile, useActiveProfile } from "@/lib/optimize-view"
-import { addPending, clearPending, usePending } from "@/lib/pending"
+import { setActiveProfile } from "@/lib/optimize-view"
+import { clearPending } from "@/lib/pending"
 import { installDomHost } from "./dom-harness"
+import { makeTweakSummary } from "./test-fixtures"
 
 const host = installDomHost()
 
@@ -38,10 +26,56 @@ const { OptimizeScreen } = await import("@/screens/optimize")
 const { applyPlan, getApplyFlow, resetApply } = await import("@/lib/apply-flow")
 const { refetch } = await import("@/lib/rpc")
 
+const optimizeFixtures: Record<string, TweakSummary> = {
+  "graphics.game-mode": makeTweakSummary("graphics.game-mode", {
+    title: "Game Mode on",
+    category: "graphics",
+    requiresReboot: false,
+    state: "notApplied",
+  }),
+  "graphics.hags-on": makeTweakSummary("graphics.hags-on", {
+    title: "Hardware-accelerated GPU scheduling",
+    category: "graphics",
+    requiresReboot: true,
+    state: "notApplied",
+  }),
+  "memory.compression-off": makeTweakSummary("memory.compression-off", {
+    title: "Memory compression off",
+    category: "memory",
+    requiresReboot: true,
+    state: "unknown",
+    stateReason: "Needs admin to read",
+  }),
+  "memory.sysmain-off": makeTweakSummary("memory.sysmain-off", {
+    title: "SysMain off",
+    category: "memory",
+    requiresReboot: false,
+    state: "notApplied",
+  }),
+  "input.mouse-acceleration-off": makeTweakSummary(
+    "input.mouse-acceleration-off",
+    {
+      title: "Mouse acceleration off",
+      category: "input",
+      requiresReboot: false,
+      state: "applied",
+    }
+  ),
+  "input.pointer-speed-default": makeTweakSummary(
+    "input.pointer-speed-default",
+    {
+      title: "Pointer speed default",
+      category: "input",
+      requiresReboot: false,
+      state: "applied",
+    }
+  ),
+}
+
 function fixture(id: string): TweakSummary {
-  const tweak = tweaks.find((candidate) => candidate.id === id)
+  const tweak = optimizeFixtures[id]
   if (!tweak) throw new Error(`Missing fictional tweak fixture: ${id}`)
-  return { ...tweak, leftOut: false }
+  return { ...tweak }
 }
 
 function preview(rows: readonly TweakSummary[]): PlanPreview {
@@ -107,24 +141,16 @@ function expectNoPendingBar() {
   expect(screen.queryByRole("button", { name: "Review changes" })).toBeNull()
 }
 
-let previousProfile: ProfileId
-let previousPending: ReadonlyMap<string, TweakSummary>
 let previousUrl: string
 let previousDismissed: string | null
 
 beforeAll(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
   await host.replyAfterTurn(0, "changes.status", { run: null, undo: null })
 })
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
-  const snapshot = renderHook(() => ({
-    profile: useActiveProfile(),
-    pending: usePending(),
-  }))
-  previousProfile = snapshot.result.current.profile
-  previousPending = snapshot.result.current.pending
-  snapshot.unmount()
   previousUrl = window.location.href
   previousDismissed = sessionStorage.getItem("zeroframe.dismissedRun")
   clearPending()
@@ -151,8 +177,7 @@ afterEach(async () => {
   }
   resetApply()
   clearPending()
-  if (previousPending.size > 0) addPending([...previousPending.values()])
-  setActiveProfile(previousProfile)
+  setActiveProfile("competitive")
   window.history.replaceState(null, "", previousUrl)
   if (previousDismissed === null)
     sessionStorage.removeItem("zeroframe.dismissedRun")

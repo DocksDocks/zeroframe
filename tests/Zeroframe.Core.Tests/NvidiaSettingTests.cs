@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Globalization;
+using System.Management;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -23,13 +24,26 @@ namespace Zeroframe.Core.Tests;
 /// </summary>
 internal sealed class NvidiaGpuFactAttribute : FactAttribute
 {
-    // The facts come from WMI queries. A test run makes them once, for all the tests with this attribute.
-    private static readonly Lazy<bool> NvidiaGpu = new(() => WindowsPlatform.DetectFacts(new WindowsRegistry()).Contains(Facts.GpuNvidia));
+    // Matches WindowsPlatform.DetectFacts's NVIDIA rule without running its other WMI queries. A test run checks once.
+    private static readonly Lazy<bool> NvidiaGpu = new(HasNvidiaGpu);
 
     public NvidiaGpuFactAttribute()
     {
         if (!NvidiaGpu.Value)
             Skip = "Reads the NVIDIA driver: runs only on a PC with an NVIDIA GPU.";
+    }
+
+    private static bool HasNvidiaGpu()
+    {
+        using var searcher = new ManagementObjectSearcher(new ManagementScope(@"root\cimv2"), new ObjectQuery("SELECT PNPDeviceID FROM Win32_VideoController"));
+        using var results = searcher.Get();
+        foreach (var obj in results)
+        {
+            using var item = (ManagementObject)obj;
+            if ((item["PNPDeviceID"] as string ?? "").Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 }
 

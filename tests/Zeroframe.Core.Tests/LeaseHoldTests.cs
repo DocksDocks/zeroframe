@@ -157,4 +157,29 @@ public sealed class LeaseHoldTests : IDisposable
         Assert.Equal(["driverUpdate|AMD-PSP"], waiting.Journal(new SqliteJournalStore(_db.Database)).SessionClaims());
         Assert.Equal(LeaseHold.InstallsWait, waiting.Explain("drivers.amd-psp", TweakEngine.SessionHolds));
     }
+
+    [Fact]
+    public void Deleted_lease_row_fails_save_entry_immediately_without_waiting_for_renewal()
+    {
+        var store = new SqliteJournalStore(_db.Database);
+        using var hold = LeaseHold.Apply(_db.Database, "cli", [], _clock);
+        var journal = hold.Journal(store);
+        var at = _clock.GetUtcNow();
+        journal.CreateBatch(new JournalBatch { Id = "b1", CreatedAt = at, Machine = "PC", User = "me" });
+
+        using (var connection = _db.Database.Open())
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "DELETE FROM change_lease;";
+            command.ExecuteNonQuery();
+        }
+
+        var entry = new JournalEntry
+        {
+            Seq = 0, TweakId = TailscaleOff.Id, OpIndex = 0, Description = "d",
+            Operation = TailscaleDisabled, At = at, Status = EntryStatus.Pending,
+        };
+        Assert.Throws<IOException>(() => journal.SaveEntry("b1", entry));
+        Assert.Empty(store.Load("b1")!.Entries);
+    }
 }

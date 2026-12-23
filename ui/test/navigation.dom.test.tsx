@@ -1,14 +1,51 @@
 // @vitest-environment happy-dom
 
-import { afterEach, expect, it } from "@effect/vitest"
-import { cleanup, render, screen, within } from "@testing-library/react"
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  it,
+  vi,
+} from "@effect/vitest"
+import { act, cleanup, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import { App } from "@/App"
+import { installDomHost } from "./dom-harness"
 
-afterEach(() => {
+const host = installDomHost()
+const { App } = await import("@/App")
+const { refetch } = await import("@/lib/rpc")
+
+function findRequest(method: string, from = 0) {
+  const index = host.posted.findIndex(
+    (entry, i) => i >= from && entry.method === method
+  )
+  if (index < 0) throw new Error(`No ${method} request from ${from}.`)
+  return index
+}
+
+beforeAll(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+  await host.replyAfterTurn(findRequest("changes.status"), "changes.status", {
+    run: null,
+    undo: null,
+  })
+})
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true)
+})
+
+afterEach(async () => {
   cleanup()
+  await host.settlePending()
   window.location.hash = ""
+})
+
+afterAll(async () => {
+  await host.dispose()
 })
 
 it("falls back to Overview for a retired hash and still navigates to Optimize", async () => {
@@ -39,7 +76,12 @@ it("falls back to Overview for a retired hash and still navigates to Optimize", 
 
 it("keeps an old Game session bookmark honest without advertising it in navigation", async () => {
   window.location.hash = "#/game-session"
+  const start = host.posted.length
+  await act(async () => {
+    refetch("games.list")
+  })
   render(<App />)
+  await host.replyAfterTurn(findRequest("games.list", start), "games.list", [])
 
   const nav = within(screen.getByRole("navigation", { name: "Main" }))
   const main = within(screen.getByRole("main"))

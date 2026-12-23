@@ -12,9 +12,13 @@ public sealed class AppPackagesTests : IDisposable
 {
     private static readonly TweakCatalog Catalog = TweakCatalog.LoadEmbedded();
 
-    private readonly TempDatabase _db = new();
+    private readonly Lazy<TempDatabase> _db = new(() => new TempDatabase());
 
-    public void Dispose() => _db.Dispose();
+    public void Dispose()
+    {
+        if (_db.IsValueCreated)
+            _db.Value.Dispose();
+    }
 
     [Fact]
     public void Another_installed_package_is_a_tweak_rated_as_Win11Debloat_rates_it()
@@ -163,7 +167,7 @@ public sealed class AppPackagesTests : IDisposable
         fake.Registry.CreateKey(RegHive.HKLM, AppxRemoveHandler.DeprovisionedRoot);
         fake.Appx.Installed.Add(FakeAppx.Package("Contoso.Notes", displayName: "Contoso Notes"));
         fake.Appx.Provisioned.Add(FakeAppx.Provisioning("Contoso.Notes"));
-        var journal = new SqliteJournalStore(_db.Database);
+        var journal = new SqliteJournalStore(_db.Value.Database);
         var engine = new TweakEngine(fake.Context, journal);
         var tweak = Catalog.Find("apps.package.Contoso.Notes")!;
         var marker = AppxRemoveHandler.MarkerKey("Contoso.Notes_8wekyb3d8bbwe");
@@ -190,7 +194,7 @@ public sealed class AppPackagesTests : IDisposable
         var fake = new FakePlatform();
         fake.Appx.Installed.Add(FakeAppx.Package("Contoso.Runtime", framework: true));
         fake.Appx.Installed.Add(FakeAppx.Package("Contoso.Shell", systemSigned: true));
-        var engine = new TweakEngine(fake.Context, new SqliteJournalStore(_db.Database));
+        var engine = new TweakEngine(fake.Context, new SqliteJournalStore(_db.Value.Database));
         Tweak[] tweaks = [Catalog.Find("apps.package.Contoso.Runtime")!, Catalog.Find("apps.package.Contoso.Shell")!];
 
         var reports = tweaks.Select(engine.Evaluate).ToList();
@@ -228,7 +232,7 @@ public sealed class AppPackagesTests : IDisposable
         fake.Registry.CreateKey(RegHive.HKLM, AppxRemoveHandler.DeprovisionedRoot);
         fake.Appx.Installed.Add(EdgeStable());
         fake.Appx.Provisioned.Add(FakeAppx.Provisioning("Microsoft.MicrosoftEdge.Stable"));
-        var engine = new TweakEngine(fake.Context, new SqliteJournalStore(_db.Database));
+        var engine = new TweakEngine(fake.Context, new SqliteJournalStore(_db.Value.Database));
         // As an earlier version made it for a pick of Edge, whatever the id came from.
         var edge = new Tweak
         {

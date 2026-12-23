@@ -268,6 +268,11 @@ public class MsiModeTests
         Assert.Equal(12, (int)Marshal.OffsetOf<NativeMethods.IrqDes64>(nameof(NativeMethods.IrqDes64.AllocNum)));
     }
 
+    private static JsonNode? Roundtrip(JsonNode? snapshot) => snapshot is null ? null : JsonNode.Parse(snapshot.ToJsonString());
+}
+
+public sealed class MsiModeIntegrationTests
+{
     [Fact]
     public void Pci_devices_and_their_msi_settings_are_read_without_changing_anything()
     {
@@ -306,6 +311,4 @@ public class MsiModeTests
         }
         Assert.Null(new WindowsPciDevices().GetMsiSupported(@"PCI\VEN_FFFF&DEV_FFFF\0"));
     }
-
-    private static JsonNode? Roundtrip(JsonNode? snapshot) => snapshot is null ? null : JsonNode.Parse(snapshot.ToJsonString());
 }

@@ -7,13 +7,70 @@ using Zeroframe.Core.Tests.Fakes;
 
 namespace Zeroframe.Core.Tests;
 
-/// <summary>Replay at the service's start, Windows shutting down, and waking from sleep, on fakes.</summary>
-public sealed class SessionRecoveryTests : IDisposable
+/// <summary>Shared harness and killed-pause-test helpers for session recovery tests.</summary>
+public abstract class SessionRecoveryTestBase : IDisposable
 {
-    private readonly SessionHarness _h = new();
+    internal readonly SessionHarness _h = new();
 
     public void Dispose() => _h.Dispose();
 
+    protected bool Paused() => _h.Fake.Registry.Get(Model.RegHive.HKLM, UpdatePauseHandler.PolicyKey, UpdatePauseHandler.QualityValue) is not null;
+
+    /// <summary>The change lease's lock file, which a crashed child leaves behind.</summary>
+    protected string OwnerFile => _h.Db.FilePath + LeaseOwnerFile.Suffix;
+
+    /// <summary>The lock file, held as a scanner holds it: once another program holding it lets go.</summary>
+    protected FileStream HoldOwnerFile() => Eventually.WhileHeld(() => new FileStream(OwnerFile, FileMode.Open, FileAccess.Read, FileShare.None));
+
+    /// <summary>The pause test's batch on, under its lease, as a test that was killed (its process gone, the lease left to expire).</summary>
+    /// <returns>When the killed test's lease expires.</returns>
+    internal async Task<DateTimeOffset> KilledPauseTest(LeaseProcessFixture process)
+    {
+        _h.Engine.Apply([SessionCatalog.Default.PauseTestTweak()], new ApplyOptions { Kind = BatchKind.Probe, CreateRestorePoint = false });
+        Assert.True(Paused());
+        var expiry = _h.Lease.Current()!.ExpiresAt;
+        await process.CrashAsync();
+        return expiry;
+    }
+
+    /// <summary>What the coordinator logs when the killed test's lease refuses its idle poll.</summary>
+    private static readonly string RefusedByTheKilledTest = $"another Zeroframe change ({LeasePurpose.Probe}) holds the change lease";
+
+    /// <summary>The most idle polls another program's handle may refuse after the first it refused.</summary>
+    protected const int MoreHeldPolls = 10;
+
+    /// <summary>
+    /// The pause after <paramref name="span"/> more of the service's ticks, the last of them its next idle poll, and when the
+    /// polls another program's handle refused ran. Another program may hold the lock file the killed test left for a moment. A
+    /// poll that logs the killed test's lease busy at or after <paramref name="expiry"/> was refused by such a holder, since
+    /// nothing else keeps an expired lease busy: the same coordinator then ticks on to its next idle poll, one
+    /// <see cref="SessionCoordinator.IdlePoll"/> later, for up to <see cref="MoreHeldPolls"/> more polls. Any other result
+    /// stands.
+    /// </summary>
+    protected (bool Paused, IReadOnlyList<DateTimeOffset> Held) PausedAfter(TimeSpan span, DateTimeOffset expiry)
+    {
+        var second = TimeSpan.FromSeconds(1);
+        var held = new List<DateTimeOffset>();
+        var next = span;
+        var last = Eventually.WhileHeld(() =>
+        {
+            _h.Wait(next - second);
+            next = SessionCoordinator.IdlePoll;
+            var logged = _h.Log.Count;
+            _h.Wait(second);
+            var polledAt = _h.Clock.GetUtcNow();
+            var refused = polledAt >= expiry && _h.Log.Skip(logged).Any(line => line.Contains(RefusedByTheKilledTest, StringComparison.Ordinal));
+            if (refused)
+                held.Add(polledAt);
+            return (Paused: Paused(), Held: refused);
+        }, poll => poll.Held && held.Count <= MoreHeldPolls);
+        return (last.Paused, held);
+    }
+}
+
+/// <summary>Replay at the service's start, Windows shutting down, and waking from sleep, on fakes.</summary>
+public sealed class SessionRecoveryTests : SessionRecoveryTestBase
+{
     /// <summary>A session with VALORANT running, then the service gone without a word (a crash or a kill).</summary>
     private string Crashed()
     {
@@ -247,128 +304,6 @@ public sealed class SessionRecoveryTests : IDisposable
         Assert.False(Paused());
     }
 
-    private bool Paused() => _h.Fake.Registry.Get(Model.RegHive.HKLM, UpdatePauseHandler.PolicyKey, UpdatePauseHandler.QualityValue) is not null;
-
-    /// <summary>The change lease's lock file, which a crashed child leaves behind.</summary>
-    private string OwnerFile => _h.Db.FilePath + LeaseOwnerFile.Suffix;
-
-    /// <summary>The lock file, held as a scanner holds it: once another program holding it lets go.</summary>
-    private FileStream HoldOwnerFile() => Eventually.WhileHeld(() => new FileStream(OwnerFile, FileMode.Open, FileAccess.Read, FileShare.None));
-
-    /// <summary>The pause test's batch on, under its lease, as a test that was killed (its process gone, the lease left to expire).</summary>
-    /// <returns>When the killed test's lease expires.</returns>
-    private async Task<DateTimeOffset> KilledPauseTest(LeaseProcessFixture process)
-    {
-        _h.Engine.Apply([SessionCatalog.Default.PauseTestTweak()], new ApplyOptions { Kind = BatchKind.Probe, CreateRestorePoint = false });
-        Assert.True(Paused());
-        var expiry = _h.Lease.Current()!.ExpiresAt;
-        await process.CrashAsync();
-        return expiry;
-    }
-
-    [Fact]
-    public async Task A_pause_test_killed_while_the_service_runs_is_undone_once_its_lease_expires()
-    {
-        _h.Coordinator.Recover();
-        await using var process = await LeaseProcessFixture.StartAsync(_h.Db, _h.Clock.GetUtcNow(), new LeaseRequest("probe", LeasePurpose.Probe, []));
-        var expiry = await KilledPauseTest(process);
-
-        _h.Wait(SessionCoordinator.IdlePoll);
-        Assert.True(Paused());
-
-        Assert.False(PausedAfter(ChangeLease.Expiry + SessionCoordinator.IdlePoll, expiry).Paused);
-        Assert.All(_h.Journal.ListOf(BatchKind.Probe), b => Assert.Equal(0, b.Active));
-        // A lease past its expiry is reported live only while another handle holds its lock file.
-        Assert.Null(Eventually.WhileHeld(_h.Lease.Current, current => current?.ExpiresAt <= _h.Clock.GetUtcNow()));
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    public async Task A_program_holding_the_killed_tests_lock_file_at_idle_polls_delays_the_undo_to_the_next_one(int polls)
-    {
-        _h.Coordinator.Recover();
-        await using var process = await LeaseProcessFixture.StartAsync(_h.Db, _h.Clock.GetUtcNow(), new LeaseRequest("probe", LeasePurpose.Probe, []));
-        var expiry = await KilledPauseTest(process);
-        // A scanner takes the lock file as each of the first idle polls after the lease's expiry runs, and lets go a second later.
-        var now = _h.Clock.GetUtcNow();
-        var scanners = new List<FileStream>();
-        var timers = new List<ITimer>();
-        for (var poll = 0; poll < polls; poll++)
-        {
-            var takes = expiry + SessionCoordinator.IdlePoll * poll - now;
-            timers.Add(_h.Clock.CreateTimer(_ => scanners.Add(HoldOwnerFile()), null, takes, Timeout.InfiniteTimeSpan));
-            timers.Add(_h.Clock.CreateTimer(_ => scanners[^1].Dispose(), null, takes + TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan));
-        }
-        try
-        {
-            var (paused, held) = PausedAfter(expiry - now, expiry);
-
-            Assert.False(paused);
-            // The scanner's polls were refused, and any later one another program refused: the same coordinator undid it at its
-            // next idle poll after the last.
-            Assert.Equal(Enumerable.Range(0, polls).Select(index => expiry + SessionCoordinator.IdlePoll * index), held.Take(polls));
-            Assert.InRange(held.Count - 1, polls - 1, MoreHeldPolls);
-            Assert.Equal(expiry + SessionCoordinator.IdlePoll * held.Count, _h.Clock.GetUtcNow());
-        }
-        finally
-        {
-            scanners.ForEach(scanner => scanner.Dispose());
-            timers.ForEach(timer => timer.Dispose());
-        }
-    }
-
-    /// <summary>What the coordinator logs when the killed test's lease refuses its idle poll.</summary>
-    private static readonly string RefusedByTheKilledTest = $"another Zeroframe change ({LeasePurpose.Probe}) holds the change lease";
-
-    /// <summary>The most idle polls another program's handle may refuse after the first it refused.</summary>
-    private const int MoreHeldPolls = 10;
-
-    /// <summary>
-    /// The pause after <paramref name="span"/> more of the service's ticks, the last of them its next idle poll, and when the
-    /// polls another program's handle refused ran. Another program may hold the lock file the killed test left for a moment. A
-    /// poll that logs the killed test's lease busy at or after <paramref name="expiry"/> was refused by such a holder, since
-    /// nothing else keeps an expired lease busy: the same coordinator then ticks on to its next idle poll, one
-    /// <see cref="SessionCoordinator.IdlePoll"/> later, for up to <see cref="MoreHeldPolls"/> more polls. Any other result
-    /// stands.
-    /// </summary>
-    private (bool Paused, IReadOnlyList<DateTimeOffset> Held) PausedAfter(TimeSpan span, DateTimeOffset expiry)
-    {
-        var second = TimeSpan.FromSeconds(1);
-        var held = new List<DateTimeOffset>();
-        var next = span;
-        var last = Eventually.WhileHeld(() =>
-        {
-            _h.Wait(next - second);
-            next = SessionCoordinator.IdlePoll;
-            var logged = _h.Log.Count;
-            _h.Wait(second);
-            var polledAt = _h.Clock.GetUtcNow();
-            var refused = polledAt >= expiry && _h.Log.Skip(logged).Any(line => line.Contains(RefusedByTheKilledTest, StringComparison.Ordinal));
-            if (refused)
-                held.Add(polledAt);
-            return (Paused: Paused(), Held: refused);
-        }, poll => poll.Held && held.Count <= MoreHeldPolls);
-        return (last.Paused, held);
-    }
-
-    [Fact]
-    public async Task A_pause_test_lease_from_before_a_restart_of_windows_doesnt_hold_its_undo()
-    {
-        await using var process = await LeaseProcessFixture.StartAsync(_h.Db, _h.Clock.GetUtcNow(), new LeaseRequest("probe", LeasePurpose.Probe, []));
-        await KilledPauseTest(process);
-        // The PC lost power during the test; Windows is back within the lease's two minutes.
-        _h.Clock.Advance(TimeSpan.FromSeconds(30));
-        _h.Session.Boot.LastBootUpTime = _h.Clock.GetUtcNow();
-        _h.Clock.Advance(TimeSpan.FromSeconds(45));
-        Assert.Equal(LeasePurpose.Probe, _h.Lease.Current()?.Purpose);
-
-        // Recovery undoes without the lease, and a lease renewed before Windows started holds nothing: no retry is needed.
-        _h.NewCoordinator().Recover();
-
-        Assert.False(Paused());
-    }
-
     [Fact]
     public void A_session_undo_that_failed_is_tried_again_at_the_idle_poll()
     {
@@ -410,5 +345,83 @@ public sealed class SessionRecoveryTests : IDisposable
         Assert.Single(_h.Store.OpenSessions());
         Assert.False(_h.TailscaleRunning);
         Assert.Equal(SessionPhase.Active, _h.Coordinator.Phase);
+    }
+}
+
+public sealed class SessionRecoveryKilledPauseTests : SessionRecoveryTestBase
+{
+    [Fact]
+    public async Task A_pause_test_killed_while_the_service_runs_is_undone_once_its_lease_expires()
+    {
+        _h.Coordinator.Recover();
+        await using var process = await LeaseProcessFixture.StartAsync(_h.Db, _h.Clock.GetUtcNow(), new LeaseRequest("probe", LeasePurpose.Probe, []));
+        var expiry = await KilledPauseTest(process);
+
+        _h.Wait(SessionCoordinator.IdlePoll);
+        Assert.True(Paused());
+
+        Assert.False(PausedAfter(ChangeLease.Expiry + SessionCoordinator.IdlePoll, expiry).Paused);
+        Assert.All(_h.Journal.ListOf(BatchKind.Probe), b => Assert.Equal(0, b.Active));
+        // A lease past its expiry is reported live only while another handle holds its lock file.
+        Assert.Null(Eventually.WhileHeld(_h.Lease.Current, current => current?.ExpiresAt <= _h.Clock.GetUtcNow()));
+    }
+}
+
+public sealed class SessionRecoveryContendedPauseTests : SessionRecoveryTestBase
+{
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_program_holding_the_killed_tests_lock_file_at_idle_polls_delays_the_undo_to_the_next_one(int polls)
+    {
+        _h.Coordinator.Recover();
+        await using var process = await LeaseProcessFixture.StartAsync(_h.Db, _h.Clock.GetUtcNow(), new LeaseRequest("probe", LeasePurpose.Probe, []));
+        var expiry = await KilledPauseTest(process);
+        // A scanner takes the lock file as each of the first idle polls after the lease's expiry runs, and lets go a second later.
+        var now = _h.Clock.GetUtcNow();
+        var scanners = new List<FileStream>();
+        var timers = new List<ITimer>();
+        for (var poll = 0; poll < polls; poll++)
+        {
+            var takes = expiry + SessionCoordinator.IdlePoll * poll - now;
+            timers.Add(_h.Clock.CreateTimer(_ => scanners.Add(HoldOwnerFile()), null, takes, Timeout.InfiniteTimeSpan));
+            timers.Add(_h.Clock.CreateTimer(_ => scanners[^1].Dispose(), null, takes + TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan));
+        }
+        try
+        {
+            var (paused, held) = PausedAfter(expiry - now, expiry);
+
+            Assert.False(paused);
+            // The scanner's polls were refused, and any later one another program refused: the same coordinator undid it at its
+            // next idle poll after the last.
+            Assert.Equal(Enumerable.Range(0, polls).Select(index => expiry + SessionCoordinator.IdlePoll * index), held.Take(polls));
+            Assert.InRange(held.Count - 1, polls - 1, MoreHeldPolls);
+            Assert.Equal(expiry + SessionCoordinator.IdlePoll * held.Count, _h.Clock.GetUtcNow());
+        }
+        finally
+        {
+            scanners.ForEach(scanner => scanner.Dispose());
+            timers.ForEach(timer => timer.Dispose());
+        }
+    }
+}
+
+public sealed class SessionRecoveryRebootPauseTests : SessionRecoveryTestBase
+{
+    [Fact]
+    public async Task A_pause_test_lease_from_before_a_restart_of_windows_doesnt_hold_its_undo()
+    {
+        await using var process = await LeaseProcessFixture.StartAsync(_h.Db, _h.Clock.GetUtcNow(), new LeaseRequest("probe", LeasePurpose.Probe, []));
+        await KilledPauseTest(process);
+        // The PC lost power during the test; Windows is back within the lease's two minutes.
+        _h.Clock.Advance(TimeSpan.FromSeconds(30));
+        _h.Session.Boot.LastBootUpTime = _h.Clock.GetUtcNow();
+        _h.Clock.Advance(TimeSpan.FromSeconds(45));
+        Assert.Equal(LeasePurpose.Probe, _h.Lease.Current()?.Purpose);
+
+        // Recovery undoes without the lease, and a lease renewed before Windows started holds nothing: no retry is needed.
+        _h.NewCoordinator().Recover();
+
+        Assert.False(Paused());
     }
 }

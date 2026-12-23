@@ -22,12 +22,16 @@ public sealed class EngineTests : IDisposable
     /// <summary>The fake's facts: a desktop, on which every selected catalog tweak the tests use applies.</summary>
     private static readonly IReadOnlySet<string> DesktopFacts = new FakePlatform().Facts;
 
-    private readonly TempDatabase _db = new();
-    private readonly SqliteJournalStore _journal;
+    private readonly Lazy<TempDatabase> _db = new(() => new TempDatabase());
+    private SqliteJournalStore? _journal;
 
-    public EngineTests() => _journal = new SqliteJournalStore(_db.Database);
+    private SqliteJournalStore Journal => _journal ??= new SqliteJournalStore(_db.Value.Database);
 
-    public void Dispose() => _db.Dispose();
+    public void Dispose()
+    {
+        if (_db.IsValueCreated)
+            _db.Value.Dispose();
+    }
 
     [Theory]
     [InlineData(1u, FeatureState.Enabled)]
@@ -46,7 +50,7 @@ public sealed class EngineTests : IDisposable
     {
         var fake = new FakePlatform();
         fake.Features.State["Recall"] = state;
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var tweak = OneOff("t.feature", new OptionalFeatureOp { Name = "Recall", Enabled = false });
 
         Assert.Equal(expected, engine.Evaluate(tweak).State);
@@ -61,7 +65,7 @@ public sealed class EngineTests : IDisposable
     {
         var fake = new FakePlatform();
         var features = new CaptureFeatureState(state);
-        var engine = new TweakEngine(fake.Context with { Features = features }, _journal);
+        var engine = new TweakEngine(fake.Context with { Features = features }, Journal);
         var tweak = OneOff("t.feature", new OptionalFeatureOp { Name = "Recall", Enabled = false });
 
         var result = engine.Apply([tweak], new ApplyOptions { CreateRestorePoint = false });
@@ -70,7 +74,7 @@ public sealed class EngineTests : IDisposable
         Assert.Equal(0, features.Writes);
         Assert.StartsWith(reason, Assert.Single(result.Tweaks).Skipped);
         Assert.NotNull(result.BatchId);
-        Assert.Empty(_journal.Load(result.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(result.BatchId!)!.Entries);
     }
 
     [Fact]
@@ -78,13 +82,13 @@ public sealed class EngineTests : IDisposable
     {
         var fake = new FakePlatform();
         fake.Features.State["Recall"] = FeatureState.Enabled;
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var tweak = OneOff("t.feature", new OptionalFeatureOp { Name = "Recall", Enabled = false });
 
         var result = engine.Apply([tweak], new ApplyOptions { CreateRestorePoint = false });
 
         Assert.Equal(FeatureState.Disabled, fake.Features.State["Recall"]);
-        var undone = engine.Revert(_journal.Load(result.BatchId!)!);
+        var undone = engine.Revert(Journal.Load(result.BatchId!)!);
         Assert.Empty(undone.Errors);
         Assert.Equal(1, undone.Restored);
         Assert.Equal(FeatureState.Enabled, fake.Features.State["Recall"]);
@@ -102,7 +106,7 @@ public sealed class EngineTests : IDisposable
     [Fact]
     public void Fresh_install_has_every_telemetry_tweak_pending()
     {
-        var engine = new TweakEngine(FakePlatform.FreshInstall(Catalog).Context, _journal);
+        var engine = new TweakEngine(FakePlatform.FreshInstall(Catalog).Context, Journal);
 
         var states = Catalog.Tweaks.Where(t => t.Category == "telemetry").Select(engine.Evaluate).ToList();
 
@@ -122,7 +126,7 @@ public sealed class EngineTests : IDisposable
         Assert.Matches("^20261030-180001-[0-9a-f]{8}$", next);
         Assert.True(string.CompareOrdinal(first, next) < 0);
         // An id an older version made still names a run.
-        var engine = new TweakEngine(FakePlatform.FreshInstall(Catalog).Context, _journal);
+        var engine = new TweakEngine(FakePlatform.FreshInstall(Catalog).Context, Journal);
         var older = engine.Apply([Catalog.Find("telemetry.diagnostic-data")!], new ApplyOptions { CreateRestorePoint = false, BatchId = "20261028-142501-3fa9" });
         Assert.Equal("20261028-142501-3fa9", older.BatchId);
         Assert.Throws<ArgumentException>(() => engine.Apply([], new ApplyOptions { CreateRestorePoint = false, BatchId = "20261028-142501-3fa9c" }));
@@ -160,7 +164,7 @@ public sealed class EngineTests : IDisposable
     {
         var fake = FakePlatform.FreshInstall(Catalog);
         var other = new OtherAccount(@"PC\admin", @"PC\you");
-        var engine = new TweakEngine(fake.Context, _journal) { OtherAccount = other };
+        var engine = new TweakEngine(fake.Context, Journal) { OtherAccount = other };
         var user = Catalog.Find("ai.copilot-button")!;
         var machine = Catalog.Find("telemetry.diagnostic-data")!;
 
@@ -172,8 +176,8 @@ public sealed class EngineTests : IDisposable
         Assert.Equal(TweakState.Applied, engine.Evaluate(machine).State);
 
         // A batch the signed-in user made: undone as another account, its per-user change stays as it is, to undo from theirs.
-        var mine = new TweakEngine(fake.Context, _journal).Apply([user], new ApplyOptions { CreateRestorePoint = false, UserSid = SignedInSid }).BatchId!;
-        var undo = engine.Revert(_journal.Load(mine)!);
+        var mine = new TweakEngine(fake.Context, Journal).Apply([user], new ApplyOptions { CreateRestorePoint = false, UserSid = SignedInSid }).BatchId!;
+        var undo = engine.Revert(Journal.Load(mine)!);
         Assert.Equal(0, undo.Restored);
         Assert.Empty(undo.Errors);
         var left = Assert.Single(undo.OtherAccounts);
@@ -182,12 +186,12 @@ public sealed class EngineTests : IDisposable
         Assert.StartsWith($"It changed {Environment.UserName}'s own settings, and Zeroframe runs as ", left.Why);
         Assert.Equal(TweakState.Applied, engine.Evaluate(user).State);
         // Untouched in the journal: still applied, so DriftGuard keeps it in place and History doesn't count a failed undo.
-        var entry = Assert.Single(_journal.Load(mine)!.Entries);
+        var entry = Assert.Single(Journal.Load(mine)!.Entries);
         Assert.Equal(EntryStatus.Applied, entry.Status);
         Assert.Null(entry.Error);
-        Assert.Equal(0, Assert.Single(_journal.List(), b => b.Id == mine).Failed);
+        Assert.Equal(0, Assert.Single(Journal.List(), b => b.Id == mine).Failed);
         // The machine's change undoes as usual.
-        Assert.Empty(engine.Revert(_journal.Load(result.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(result.BatchId!)!).Errors);
         Assert.Equal(TweakState.NotApplied, engine.Evaluate(machine).State);
     }
 
@@ -198,10 +202,10 @@ public sealed class EngineTests : IDisposable
         // the one this process writes, so undoing it here is right.
         var fake = FakePlatform.FreshInstall(Catalog);
         var user = Catalog.Find("ai.copilot-button")!;
-        var theirs = new TweakEngine(fake.Context, _journal).Apply([user], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
-        var engine = new TweakEngine(fake.Context, _journal) { OtherAccount = new OtherAccount(@"PC\admin", @"PC\you") };
+        var theirs = new TweakEngine(fake.Context, Journal).Apply([user], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
+        var engine = new TweakEngine(fake.Context, Journal) { OtherAccount = new OtherAccount(@"PC\admin", @"PC\you") };
 
-        var undo = engine.Revert(_journal.Load(theirs)!);
+        var undo = engine.Revert(Journal.Load(theirs)!);
 
         Assert.Equal((1, 0, 0), (undo.Restored, undo.Errors.Count, undo.OtherAccounts.Count));
         Assert.Equal(TweakState.NotApplied, engine.Evaluate(user).State);
@@ -216,12 +220,12 @@ public sealed class EngineTests : IDisposable
         var fake = FakePlatform.FreshInstall(Catalog);
         var user = Catalog.Find("ai.copilot-button")!;
         var machine = Catalog.Find("telemetry.diagnostic-data")!;
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var id = engine.Apply([user, machine], new ApplyOptions { CreateRestorePoint = false, UserSid = sid }).BatchId!;
         if (unlinkedUser is not null)
             Unlink(id, unlinkedUser);
 
-        var undo = engine.Revert(_journal.Load(id)!);
+        var undo = engine.Revert(Journal.Load(id)!);
 
         Assert.Equal(user.Id, Assert.Single(undo.OtherAccounts).TweakId);
         Assert.Contains($"It changed {unlinkedUser ?? Environment.UserName}'s own settings", undo.OtherAccounts[0].Why);
@@ -229,14 +233,14 @@ public sealed class EngineTests : IDisposable
         Assert.Equal((TweakState.Applied, TweakState.NotApplied), (engine.Evaluate(user).State, engine.Evaluate(machine).State));
         // An older batch of this account's own undoes whole.
         Unlink(id, Environment.UserName);
-        Assert.Empty(engine.Revert(_journal.Load(id)!).OtherAccounts);
+        Assert.Empty(engine.Revert(Journal.Load(id)!).OtherAccounts);
         Assert.Equal(TweakState.NotApplied, engine.Evaluate(user).State);
     }
 
     /// <summary>The batch as an older version wrote it: no SID, only the account's name.</summary>
     private void Unlink(string batchId, string user)
     {
-        using var connection = _db.Database.Open();
+        using var connection = _db.Value.Database.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "UPDATE batch SET user_sid = NULL, user_name = $user WHERE id = $id;";
         command.Parameters.AddWithValue("$user", user);
@@ -249,18 +253,18 @@ public sealed class EngineTests : IDisposable
     {
         // Windows would register the app again only for the account Zeroframe runs as, not for the signed-in user.
         var fake = FakePlatform.FreshInstall(Catalog);
-        var app = Catalog.Tweaks.First(t => t.Operations.Any(o => o is AppxRemoveOp) && new TweakEngine(fake.Context, _journal).Evaluate(t).State == TweakState.NotApplied);
-        var removed = new TweakEngine(fake.Context, _journal).Apply([app], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
+        var app = Catalog.Tweaks.First(t => t.Operations.Any(o => o is AppxRemoveOp) && new TweakEngine(fake.Context, Journal).Evaluate(t).State == TweakState.NotApplied);
+        var removed = new TweakEngine(fake.Context, Journal).Apply([app], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
         var other = new OtherAccount(@"PC\admin", @"PC\you");
-        var engine = new TweakEngine(fake.Context, _journal) { OtherAccount = other };
+        var engine = new TweakEngine(fake.Context, Journal) { OtherAccount = other };
 
-        var undo = engine.Revert(_journal.Load(removed)!);
+        var undo = engine.Revert(Journal.Load(removed)!);
 
         Assert.All(undo.OtherAccounts, c => Assert.Equal(other.AppMessage, c.Why));
         Assert.NotEmpty(undo.OtherAccounts);
         Assert.Equal(TweakState.Applied, engine.Evaluate(app).State);
         // Undone as the signed-in user, it comes back.
-        Assert.Empty(new TweakEngine(fake.Context, _journal).Revert(_journal.Load(removed)!).OtherAccounts);
+        Assert.Empty(new TweakEngine(fake.Context, Journal).Revert(Journal.Load(removed)!).OtherAccounts);
         Assert.Equal(TweakState.NotApplied, engine.Evaluate(app).State);
     }
 
@@ -269,7 +273,7 @@ public sealed class EngineTests : IDisposable
     {
         var fake = FakePlatform.FreshInstall(Catalog);
         var other = new OtherAccount(@"PC\admin", @"PC\you");
-        var engine = new TweakEngine(fake.Context, _journal) { OtherAccount = other };
+        var engine = new TweakEngine(fake.Context, Journal) { OtherAccount = other };
         var user = Catalog.Find("ai.copilot-button")!;
         Assert.Contains(engine.Evaluate(user, newUsers: true).Ops, o => o.ForNewAccounts);
         var before = fake.Dump();
@@ -287,7 +291,7 @@ public sealed class EngineTests : IDisposable
         var fake = FakePlatform.FreshInstall(Catalog);
         fake.Facts.Remove(ValorantModule.Instance.Detection.Fact);
         var user = Catalog.Find("ai.copilot-button")! with { AppliesWhen = [ValorantModule.Instance.Detection.Fact] };
-        var engine = new TweakEngine(fake.Context, _journal) { OtherAccount = new OtherAccount(@"PC\admin", @"PC\you") };
+        var engine = new TweakEngine(fake.Context, Journal) { OtherAccount = new OtherAccount(@"PC\admin", @"PC\you") };
         Assert.Equal(TweakState.NotApplicable, engine.Evaluate(user).State);
 
         var result = engine.Apply([user], new ApplyOptions { CreateRestorePoint = false });
@@ -342,16 +346,24 @@ public sealed class EngineTests : IDisposable
             fake.Tasks.Enabled[@"\Microsoft\Windows\" + task] = false;
         // Microsoft Compatibility Appraiser, ProgramDataUpdater and KernelCeipTask aren't on this build.
         fake.Tasks.Enabled[@"\Microsoft\Windows\Application Experience\PcaPatchDbTask"] = true;
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         var states = Catalog.Tweaks.Where(t => t.Category == "telemetry").ToDictionary(t => t.Id, t => engine.Evaluate(t).State);
 
-        // PcaPatchDbTask joined telemetry.tasks after this PC's setup, and setup leaves Moderate NoGenTicket and the
-        // DiagTrack firewall rule (which this PC doesn't have) out unless asked.
+        // PcaPatchDbTask joined telemetry.tasks after this PC's setup, and setup leaves Moderate NoGenTicket, the
+        // DiagTrack firewall rule (which this PC doesn't have) and telemetry tweaks added after Oct 29, 2026 out unless run.
         Assert.Equal(TweakState.Partial, states["telemetry.tasks"]);
         Assert.Equal(TweakState.NotApplied, states["telemetry.activation-ticket"]);
         Assert.Equal(TweakState.NotApplied, states["telemetry.diagtrack-firewall"]);
-        Assert.All(states.Where(s => s.Key is not ("telemetry.tasks" or "telemetry.activation-ticket" or "telemetry.diagtrack-firewall")),
+        string[] addedSince =
+        [
+            "telemetry.app-diagnostics", "telemetry.appcompat-ceip", "telemetry.cloud-clipboard",
+            "telemetry.cloud-search", "telemetry.error-reporting",
+        ];
+        foreach (var id in addedSince)
+            Assert.Equal(TweakState.NotApplied, states[id]);
+        Assert.All(states.Where(s => s.Key is not ("telemetry.tasks" or "telemetry.activation-ticket" or "telemetry.diagtrack-firewall")
+                && !addedSince.Contains(s.Key)),
             s => Assert.True(s.Value == TweakState.Applied, $"{s.Key} is {s.Value}"));
     }
 
@@ -364,7 +376,7 @@ public sealed class EngineTests : IDisposable
         // powerActive changes, whose undo older journals still need.
         var catalog = LegacyPowerTweaks.With(Catalog);
         var fake = FakePlatform.FreshInstall(catalog);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var before = fake.Dump();
         var options = new ApplyOptions { NewUsers = newUsers, AllowInstalls = true };
 
@@ -385,13 +397,13 @@ public sealed class EngineTests : IDisposable
         Assert.NotNull(engine.BackupFolder(applied.BatchId));
 
         // Undo from what the database holds, as a later process would.
-        var batch = _journal.Load(applied.BatchId);
+        var batch = Journal.Load(applied.BatchId);
         Assert.NotNull(batch);
         var reverted = engine.Revert(batch);
 
         Assert.True(reverted.Errors.Count == 0, string.Join(Environment.NewLine, reverted.Errors));
         Assert.Equal(before, fake.Dump());
-        Assert.Equal(0, _journal.List().Single().Active);
+        Assert.Equal(0, Journal.List().Single().Active);
         Assert.Equal(0, fake.Registry.DefaultUserHolds);
         Assert.Empty(fake.Backups.Folders);
     }
@@ -400,7 +412,7 @@ public sealed class EngineTests : IDisposable
     public void New_accounts_get_a_user_tweaks_registry_changes_only_when_asked_and_they_stay_the_tweaks()
     {
         var fake = FakePlatform.FreshInstall(Catalog);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var user = Catalog.Find("telemetry.app-launch-tracking")!;
         var machine = Catalog.Find("telemetry.diagnostic-data")!;
         const string advanced = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
@@ -411,12 +423,12 @@ public sealed class EngineTests : IDisposable
         var second = engine.Apply([user, machine], new ApplyOptions { NewUsers = true });
 
         // Only what the signed-in account has already, made for new accounts; machine tweaks have nothing to copy.
-        var entry = Assert.Single(_journal.Load(second.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(second.BatchId!)!.Entries);
         Assert.Equal(user.Id, entry.TweakId);
         Assert.Equal(1, entry.OpIndex);
         Assert.True(fake.Registry.Get(RegHive.DefaultUser, advanced, "Start_TrackProgs")?.SameAs(RegValue.Dword(0)));
         Assert.Equal(0, fake.Registry.DefaultUserHolds);
-        Assert.Empty(SelectionResolver.Leftovers(_journal.InEffect(), new ResolvedSelection([user, machine], [], [], [], []), DesktopFacts));
+        Assert.Empty(SelectionResolver.Leftovers(Journal.InEffect(), new ResolvedSelection([user, machine], [], [], [], []), DesktopFacts));
     }
 
     [Fact]
@@ -425,7 +437,7 @@ public sealed class EngineTests : IDisposable
         var fake = FakePlatform.FreshInstall(Catalog);
         // The user's own visual effects in the Default user's profile: bit 0 and the second four bytes stay as they are.
         fake.Registry.Set(RegHive.DefaultUser, @"Control Panel\Desktop", "UserPreferencesMask", RegValue.Binary(Convert.FromHexString("9F1E078012010000")));
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         string[] Replay(string id) => [.. NewUsers.Replay(Catalog.Find(id)!, fake.Registry).Select(engine.Describe)];
         const string runOnce = @"Default user\Software\Microsoft\Windows\CurrentVersion\RunOnce\";
 
@@ -459,8 +471,8 @@ public sealed class EngineTests : IDisposable
         var applied = engine.Apply(tweaks, new ApplyOptions { NewUsers = true });
         Assert.NotNull(fake.Registry.Get(RegHive.DefaultUser, NewUsers.RunOnceKey, "Zeroframe.shell.animations-off"));
         Assert.Null(fake.Registry.Get(RegHive.DefaultUser, @"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32", ""));
-        Assert.Empty(SelectionResolver.Leftovers(_journal.InEffect(), new ResolvedSelection(tweaks, [], [], [], []), DesktopFacts));
-        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Empty(SelectionResolver.Leftovers(Journal.InEffect(), new ResolvedSelection(tweaks, [], [], [], []), DesktopFacts));
+        Assert.Empty(engine.Revert(Journal.Load(applied.BatchId!)!).Errors);
         Assert.Equal(before, fake.Dump());
     }
 
@@ -468,7 +480,7 @@ public sealed class EngineTests : IDisposable
     public void A_Default_user_profile_that_cant_be_read_never_holds_back_the_signed_in_accounts_changes()
     {
         var fake = FakePlatform.FreshInstall(Catalog);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var user = Catalog.Find("telemetry.app-launch-tracking")!;
         const string advanced = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
         fake.Registry.DefaultUserLocked = true;
@@ -493,7 +505,7 @@ public sealed class EngineTests : IDisposable
     public void A_copy_for_new_accounts_that_fails_is_undone_alone_and_the_run_warns()
     {
         var fake = FakePlatform.FreshInstall(Catalog);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var user = Catalog.Find("telemetry.app-launch-tracking")!;
         const string advanced = @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
         // Readable when the run checks it, then it can't be written.
@@ -504,7 +516,7 @@ public sealed class EngineTests : IDisposable
         var applied = Assert.Single(result.Tweaks);
         Assert.Equal((1, (string?)null, "Not made for new accounts: Another program has the Default user's profile open."),
             (applied.Changed, applied.Error, applied.Warning));
-        Assert.Equal([EntryStatus.Applied, EntryStatus.RolledBack], _journal.Load(result.BatchId!)!.Entries.Select(e => e.Status));
+        Assert.Equal([EntryStatus.Applied, EntryStatus.RolledBack], Journal.Load(result.BatchId!)!.Entries.Select(e => e.Status));
         Assert.True(fake.Registry.Get(RegHive.HKCU, advanced, "Start_TrackProgs")?.SameAs(RegValue.Dword(0)));
         Assert.Null(fake.Registry.Get(RegHive.DefaultUser, advanced, "Start_TrackProgs"));
     }
@@ -513,7 +525,7 @@ public sealed class EngineTests : IDisposable
     public void Copies_for_new_accounts_alone_need_no_restart_and_leave_Explorers_to_the_run()
     {
         var fake = FakePlatform.FreshInstall(Catalog);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var animations = Catalog.Find("shell.animations-off")!;
         var extensions = Catalog.Find("shell.file-extensions")!;
         var steps = new Steps();
@@ -554,7 +566,7 @@ public sealed class EngineTests : IDisposable
         var tasks = Catalog.Find("telemetry.tasks")!;
         var failing = tasks.Operations.OfType<ScheduledTaskOp>().ElementAt(2).Path;
         fake.Tasks.FailToDisable = failing;
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var others = Catalog.Find("telemetry.diagnostic-data")!;
 
         var result = engine.Apply([tasks, others], new ApplyOptions());
@@ -564,12 +576,12 @@ public sealed class EngineTests : IDisposable
         Assert.Equal(0, taskResult.Changed);
         Assert.All(tasks.Operations.OfType<ScheduledTaskOp>(), op => Assert.True(fake.Tasks.Enabled[op.Path]));
         Assert.Equal(TweakState.Applied, engine.Evaluate(others).State);
-        var entries = _journal.Load(result.BatchId!)!.Entries.Where(e => e.TweakId == tasks.Id).ToList();
+        var entries = Journal.Load(result.BatchId!)!.Entries.Where(e => e.TweakId == tasks.Id).ToList();
         Assert.Equal(3, entries.Count);
         Assert.All(entries, e => Assert.Equal(EntryStatus.RolledBack, e.Status));
         // Only the other tweak's changes count.
-        var summary = _journal.List().Single();
-        Assert.Equal(_journal.Load(result.BatchId!)!.Entries.Count(e => e.TweakId == others.Id), summary.Entries);
+        var summary = Journal.List().Single();
+        Assert.Equal(Journal.Load(result.BatchId!)!.Entries.Count(e => e.TweakId == others.Id), summary.Entries);
         Assert.Equal(summary.Entries, summary.Active);
     }
 
@@ -579,15 +591,15 @@ public sealed class EngineTests : IDisposable
         var fake = FakePlatform.FreshInstall(Catalog);
         var tasks = Catalog.Find("telemetry.tasks")!;
         fake.Tasks.FailToDisable = tasks.Operations.OfType<ScheduledTaskOp>().ElementAt(2).Path;
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         var result = engine.Apply([tasks], new ApplyOptions());
 
-        Assert.All(_journal.Load(result.BatchId!)!.Entries, e => Assert.Equal(EntryStatus.RolledBack, e.Status));
-        var summary = _journal.List().Single();
+        Assert.All(Journal.Load(result.BatchId!)!.Entries, e => Assert.Equal(EntryStatus.RolledBack, e.Status));
+        var summary = Journal.List().Single();
         Assert.Equal(0, summary.Entries);
         Assert.Equal(0, summary.Active);
-        var undo = engine.Revert(_journal.Load(result.BatchId!)!);
+        var undo = engine.Revert(Journal.Load(result.BatchId!)!);
         Assert.Equal(0, undo.Restored);
         Assert.Empty(undo.Errors);
     }
@@ -597,7 +609,7 @@ public sealed class EngineTests : IDisposable
     {
         var fake = FakePlatform.FreshInstall(Catalog);
         fake.RestorePoints.Failure = "System Protection is off";
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var before = fake.Dump();
 
         var result = engine.Apply(Catalog.Tweaks, new ApplyOptions());
@@ -605,7 +617,7 @@ public sealed class EngineTests : IDisposable
         Assert.True(result.Aborted);
         Assert.Equal("System Protection is off", result.RestorePointError);
         Assert.Equal(before, fake.Dump());
-        Assert.Empty(_journal.List());
+        Assert.Empty(Journal.List());
     }
 
     [Fact]
@@ -619,7 +631,7 @@ public sealed class EngineTests : IDisposable
             Evidence = Evidence.Harmful, Tier = Tier.Expert, Profiles = [], EvidenceNote = "e", UndoNote = "u",
             Operations = [new ServiceOp { Name = "vgc", Start = ServiceStart.Disabled, Stop = true }],
         };
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         Assert.Equal(TweakState.NotApplicable, engine.Evaluate(rogue).State);
         Assert.Null(engine.Apply([rogue], new ApplyOptions()).BatchId);
@@ -630,12 +642,12 @@ public sealed class EngineTests : IDisposable
     public void Reverting_part_of_a_batch_leaves_the_rest_applied()
     {
         var fake = FakePlatform.FreshInstall(Catalog);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var keep = Catalog.Find("telemetry.diagnostic-data")!;
         var undo = Catalog.Find("gamebar.capture-off")!;
         var result = engine.Apply([keep, undo], new ApplyOptions());
 
-        engine.Revert(_journal.Load(result.BatchId!)!, new HashSet<string> { undo.Id });
+        engine.Revert(Journal.Load(result.BatchId!)!, new HashSet<string> { undo.Id });
 
         Assert.Equal(TweakState.Applied, engine.Evaluate(keep).State);
         Assert.Equal(TweakState.NotApplied, engine.Evaluate(undo).State);
@@ -649,7 +661,7 @@ public sealed class EngineTests : IDisposable
         fake.Processes.Running.Add(game);
         fake.Nvidia.Profiles.Add(new FakeNvidia.FakeProfile("Game") { Apps = { game + ".exe" } });
         fake.Ini.Set(@"%LOCALAPPDATA%\Game\a\Settings.ini", "S", "Mode", "1");
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var before = fake.Dump();
 
         var result = engine.Apply(
@@ -661,8 +673,8 @@ public sealed class EngineTests : IDisposable
         Assert.Equal(2, result.Tweaks.Count);
         Assert.All(result.Tweaks, t => Assert.StartsWith($"Close {game}", t.Error));
         Assert.Equal(before, fake.Dump());
-        Assert.Empty(_journal.Load(result.BatchId!)!.Entries);
-        Assert.Equal(0, _journal.List().Single().Active);
+        Assert.Empty(Journal.Load(result.BatchId!)!.Entries);
+        Assert.Equal(0, Journal.List().Single().Active);
     }
 
     [Fact]
@@ -672,16 +684,16 @@ public sealed class EngineTests : IDisposable
         var fake = new FakePlatform();
         var profile = new FakeNvidia.FakeProfile("Game") { Apps = { app } };
         fake.Nvidia.Profiles.Add(profile);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var tweak = OneOff("t.nvidia", new NvidiaSettingOp { App = app, Setting = "PREFERRED_PSTATE", Value = "PREFER_MAX" });
         var applied = engine.Apply([tweak], new ApplyOptions { Kind = BatchKind.Session, SessionId = "gaming" });
-        var batch = _journal.Load(applied.BatchId!)!;
+        var batch = Journal.Load(applied.BatchId!)!;
         profile.Apps.Add("Launcher.exe");
 
         var result = engine.Revert(batch, new RevertOptions { SessionUndo = true, SkipChanged = true });
 
         Assert.Contains("shared with another program", Assert.Single(result.Errors));
-        Assert.Equal(EntryStatus.RevertFailed, Assert.Single(_journal.Load(batch.Id)!.Entries).Status);
+        Assert.Equal(EntryStatus.RevertFailed, Assert.Single(Journal.Load(batch.Id)!.Entries).Status);
         Assert.Equal(1u, profile.User[NvidiaSettings.Find("PREFERRED_PSTATE")!.Id]);
     }
 
@@ -695,7 +707,7 @@ public sealed class EngineTests : IDisposable
         var before = fake.Dump();
         // The game starts right after the first change and runs until the test closes it.
         var closed = false;
-        var engine = new TweakEngine(fake.Context with { Processes = new GameStarts(() => !closed && fake.Ini.Get(file, "S", "A") == "0") }, _journal);
+        var engine = new TweakEngine(fake.Context with { Processes = new GameStarts(() => !closed && fake.Ini.Get(file, "S", "A") == "0") }, Journal);
         static IniOp Key(string key) => new() { Path = @"%LOCALAPPDATA%\Game\*\Settings.ini", Section = "S", Key = key, Value = "0", RequiresClosed = ["Game"] };
         var tweak = OneOff("t.ini", Key("A")) with { Operations = [Key("A"), Key("B")] };
 
@@ -705,10 +717,10 @@ public sealed class EngineTests : IDisposable
         Assert.StartsWith("Close Game", failed.Error);
         // A was changed and couldn't be undone; B, refused before it was journaled, isn't counted.
         Assert.Equal(1, failed.Changed);
-        Assert.Equal(1, _journal.List().Single().Active);
+        Assert.Equal(1, Journal.List().Single().Active);
 
         closed = true;
-        Assert.Empty(engine.Revert(_journal.Load(result.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(result.BatchId!)!).Errors);
         Assert.Equal(before, fake.Dump());
     }
 
@@ -717,7 +729,7 @@ public sealed class EngineTests : IDisposable
     {
         var fake = FakePlatform.FreshInstall(Catalog);
         var clock = new Clock();
-        var engine = new TweakEngine(fake.Context, _journal, time: clock);
+        var engine = new TweakEngine(fake.Context, Journal, time: clock);
         static RegistryOp Value(string name) => new() { Hive = RegHive.HKLM, Path = @"SOFTWARE\Test", Name = name, Value = JsonSerializer.SerializeToElement(1) };
         var selected = Catalog.Find("telemetry.diagnostic-data")!;
         var excluded = Catalog.Find("gamebar.capture-off")!;
@@ -728,16 +740,16 @@ public sealed class EngineTests : IDisposable
         var older = current with { Operations = [.. current.Operations, Value("Dropped")] };
         var fix = OneOff(Scanner.FixPrefix + "rule", Value("Fix"));
         var first = engine.Apply([selected, excluded, failedUndo, undone, older], new ApplyOptions());
-        engine.Revert(_journal.Load(first.BatchId!)!, new HashSet<string> { failedUndo.Id, undone.Id });
+        engine.Revert(Journal.Load(first.BatchId!)!, new HashSet<string> { failedUndo.Id, undone.Id });
         // Its undo failed, and a later change was interrupted before it finished: both are still in effect.
-        foreach (var entry in _journal.Load(first.BatchId!)!.Entries.Where(e => e.TweakId == failedUndo.Id))
-            _journal.SaveEntry(first.BatchId!, Mark(entry, EntryStatus.RevertFailed));
+        foreach (var entry in Journal.Load(first.BatchId!)!.Entries.Where(e => e.TweakId == failedUndo.Id))
+            Journal.SaveEntry(first.BatchId!, Mark(entry, EntryStatus.RevertFailed));
         clock.Now += TimeSpan.FromMinutes(1);
         var second = engine.Apply([OneOff("t.later", Value("Later")), fix], new ApplyOptions { CreateRestorePoint = false });
-        _journal.SaveEntry(second.BatchId!, Mark(_journal.Load(second.BatchId!)!.Entries.Single(e => e.TweakId == "t.later"), EntryStatus.Pending));
+        Journal.SaveEntry(second.BatchId!, Mark(Journal.Load(second.BatchId!)!.Entries.Single(e => e.TweakId == "t.later"), EntryStatus.Pending));
         var resolved = SelectionResolver.Resolve(Catalog, new Selection { Profiles = ["debloat"], Exclude = [excluded.Id] });
 
-        var applied = _journal.InEffect();
+        var applied = Journal.InEffect();
         var left = SelectionResolver.Leftovers(applied, resolved, DesktopFacts);
 
         Assert.Equal(["t.later", fix.Id, selected.Id, excluded.Id, failedUndo.Id, current.Id], applied.Select(a => a.TweakId));
@@ -756,7 +768,7 @@ public sealed class EngineTests : IDisposable
         // Applied while this PC read as a desktop. It reads as a laptop now, so setup skips the desktop-only tweak, and its
         // change stays.
         var fake = FakePlatform.FreshInstall(Catalog);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var devices = Catalog.Find("power.device-power-saving")!;
         var fastStartup = Catalog.Find("power.fast-startup-off")!;
         Assert.All(engine.Apply([devices, fastStartup], new ApplyOptions()).Tweaks, t => Assert.Null(t.Error));
@@ -766,14 +778,14 @@ public sealed class EngineTests : IDisposable
         Assert.Contains(resolved.Tweaks, t => t.Id == fastStartup.Id);
         Assert.Equal(TweakState.NotApplicable, engine.Evaluate(devices).State);
 
-        var left = SelectionResolver.Leftovers(_journal.InEffect(), resolved, fake.Facts);
+        var left = SelectionResolver.Leftovers(Journal.InEffect(), resolved, fake.Facts);
 
         // The selected tweak that still applies isn't left over.
         var leftover = Assert.Single(left);
         Assert.Equal(devices.Id, leftover.TweakId);
         Assert.False(leftover.Selected);
         Assert.True(leftover.NoLongerApplies);
-        Assert.Empty(SelectionResolver.Leftovers(_journal.InEffect(), resolved, DesktopFacts));
+        Assert.Empty(SelectionResolver.Leftovers(Journal.InEffect(), resolved, DesktopFacts));
     }
 
     [Fact]
@@ -781,7 +793,7 @@ public sealed class EngineTests : IDisposable
     {
         var fake = new FakePlatform();
         var clock = new Clock();
-        var engine = new TweakEngine(fake.Context, _journal, time: clock);
+        var engine = new TweakEngine(fake.Context, Journal, time: clock);
         static RegistryOp Value(string name, int value) => new() { Hive = RegHive.HKLM, Path = @"SOFTWARE\Test", Name = name, Value = JsonSerializer.SerializeToElement(value) };
         static PowerSettingOp Label(string label) => new()
         {
@@ -797,7 +809,7 @@ public sealed class EngineTests : IDisposable
         clock.Now += TimeSpan.FromMinutes(1);
         engine.Apply([older], new ApplyOptions { CreateRestorePoint = false });
 
-        var left = Assert.Single(SelectionResolver.Leftovers(_journal.InEffect(), new ResolvedSelection([current], [], [], [], []), DesktopFacts));
+        var left = Assert.Single(SelectionResolver.Leftovers(Journal.InEffect(), new ResolvedSelection([current], [], [], [], []), DesktopFacts));
 
         Assert.True(left.Selected);
         // Both batches' entries stay, for undo; the change is listed once.
@@ -809,7 +821,7 @@ public sealed class EngineTests : IDisposable
     public void A_power_setting_side_the_tweak_no_longer_sets_is_left_over()
     {
         var fake = new FakePlatform();
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var both = new PowerSettingOp
         {
             Scheme = PowerSchemes.Balanced, Subgroup = PowerSettings.ProcessorSubgroup, Setting = PowerSettings.MinState,
@@ -819,10 +831,10 @@ public sealed class EngineTests : IDisposable
         fake.Power.AddScheme(PowerSchemes.Balanced);
         engine.Apply([older], new ApplyOptions());
 
-        Assert.Empty(SelectionResolver.Leftovers(_journal.InEffect(), new ResolvedSelection([older], [], [], [], []), DesktopFacts));
+        Assert.Empty(SelectionResolver.Leftovers(Journal.InEffect(), new ResolvedSelection([older], [], [], [], []), DesktopFacts));
         // This version sets it on AC only, so nothing sets the DC value again.
         var current = older with { Operations = [both with { Dc = null }] };
-        var left = Assert.Single(SelectionResolver.Leftovers(_journal.InEffect(), new ResolvedSelection([current], [], [], [], []), DesktopFacts));
+        var left = Assert.Single(SelectionResolver.Leftovers(Journal.InEffect(), new ResolvedSelection([current], [], [], [], []), DesktopFacts));
 
         Assert.True(left.Selected);
         Assert.Equal(both, Assert.Single(left.Changes).Operation);
@@ -831,7 +843,7 @@ public sealed class EngineTests : IDisposable
     [Fact]
     public void A_change_a_split_moved_to_another_selected_tweak_isnt_left_over()
     {
-        var engine = new TweakEngine(new FakePlatform().Context, _journal);
+        var engine = new TweakEngine(new FakePlatform().Context, Journal);
         static RegistryOp Value(string path, string name) => new() { Hive = RegHive.HKLM, Path = path, Name = name, Value = JsonSerializer.SerializeToElement(1) };
         // An older version made the preference and the policy in one tweak; now each has its own.
         var policy = Value(@"SOFTWARE\Policies\Test", "Policy");
@@ -842,30 +854,30 @@ public sealed class EngineTests : IDisposable
         var kept = OneOff("t.split", policy);
         var moved = OneOff("t.split-preference", preference);
 
-        Assert.Empty(SelectionResolver.Leftovers(_journal.InEffect(), new ResolvedSelection([kept, moved], [], [], [], []), DesktopFacts));
+        Assert.Empty(SelectionResolver.Leftovers(Journal.InEffect(), new ResolvedSelection([kept, moved], [], [], [], []), DesktopFacts));
         // Left out, the new tweak no longer sets it, so the old tweak's change is left over again.
-        var left = Assert.Single(SelectionResolver.Leftovers(_journal.InEffect(), new ResolvedSelection([kept], [], [], [], []), DesktopFacts));
+        var left = Assert.Single(SelectionResolver.Leftovers(Journal.InEffect(), new ResolvedSelection([kept], [], [], [], []), DesktopFacts));
         Assert.Equal("Preference", Assert.IsType<RegistryOp>(Assert.Single(left.Changes).Operation).Name);
     }
 
     [Fact]
     public void A_per_user_policy_an_older_version_made_with_the_machines_isnt_left_over_while_its_new_tweak_is_selected()
     {
-        var engine = new TweakEngine(FakePlatform.FreshInstall(Catalog).Context, _journal);
+        var engine = new TweakEngine(FakePlatform.FreshInstall(Catalog).Context, Journal);
         var machine = Catalog.Find("ai.copilot")!;
         var user = Catalog.Find("ai.copilot-user")!;
         // Selection version 2's ai.copilot made both values.
         engine.Apply([machine with { Scope = TweakScope.User, Operations = [.. user.Operations, .. machine.Operations] }], new ApplyOptions());
 
-        Assert.Empty(SelectionResolver.Leftovers(_journal.InEffect(), new ResolvedSelection([machine, user], [], [], [], []), DesktopFacts));
-        var left = Assert.Single(SelectionResolver.Leftovers(_journal.InEffect(), new ResolvedSelection([machine], [], [], [], []), DesktopFacts));
+        Assert.Empty(SelectionResolver.Leftovers(Journal.InEffect(), new ResolvedSelection([machine, user], [], [], [], []), DesktopFacts));
+        var left = Assert.Single(SelectionResolver.Leftovers(Journal.InEffect(), new ResolvedSelection([machine], [], [], [], []), DesktopFacts));
         Assert.Equal((machine.Id, RegHive.HKCU), (left.TweakId, Assert.IsType<RegistryOp>(Assert.Single(left.Changes).Operation).Hive));
     }
 
     [Fact]
     public void A_game_sessions_batch_and_the_pause_tests_are_kept_out_of_history_undo_everything_and_leftovers()
     {
-        var engine = new TweakEngine(new FakePlatform().Context, _journal);
+        var engine = new TweakEngine(new FakePlatform().Context, Journal);
         RegistryOp Value(string name) => new() { Hive = RegHive.HKLM, Path = @"SOFTWARE\Test", Name = name, Value = JsonSerializer.SerializeToElement(1) };
         var noRestorePoint = new ApplyOptions { CreateRestorePoint = false };
 
@@ -873,33 +885,33 @@ public sealed class EngineTests : IDisposable
         var session = engine.Apply([OneOff("session.valorant.test", Value("Session"))], noRestorePoint with { Kind = BatchKind.Session, SessionId = "s1" });
         var probe = engine.Apply([OneOff("session.probe.test", Value("Probe"))], noRestorePoint with { Kind = BatchKind.Probe });
 
-        var stored = _journal.Load(session.BatchId!)!;
+        var stored = Journal.Load(session.BatchId!)!;
         Assert.Equal((BatchKind.Session, "s1"), (stored.Kind, stored.SessionId));
         Assert.Equal(System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value, stored.UserSid);
-        Assert.Equal(BatchKind.Probe, _journal.Load(probe.BatchId!)!.Kind);
-        Assert.Equal([tweaks.BatchId!], _journal.List().Select(b => b.Id));
-        Assert.Equal(["t.tweak"], _journal.InEffect().Select(a => a.TweakId));
-        Assert.Equal(["t.tweak"], SelectionResolver.Leftovers(_journal.InEffect(), new ResolvedSelection([], [], [], [], []), DesktopFacts).Select(l => l.TweakId));
-        Assert.Equal([session.BatchId!], _journal.ListOf(BatchKind.Session, "s1").Select(b => b.Id));
+        Assert.Equal(BatchKind.Probe, Journal.Load(probe.BatchId!)!.Kind);
+        Assert.Equal([tweaks.BatchId!], Journal.List().Select(b => b.Id));
+        Assert.Equal(["t.tweak"], Journal.InEffect().Select(a => a.TweakId));
+        Assert.Equal(["t.tweak"], SelectionResolver.Leftovers(Journal.InEffect(), new ResolvedSelection([], [], [], [], []), DesktopFacts).Select(l => l.TweakId));
+        Assert.Equal([session.BatchId!], Journal.ListOf(BatchKind.Session, "s1").Select(b => b.Id));
     }
 
     [Fact]
     public void Only_Zeroframes_service_undoes_a_game_sessions_batch()
     {
         var fake = new FakePlatform();
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var op = new RegistryOp { Hive = RegHive.HKLM, Path = @"SOFTWARE\Test", Name = "V", Value = JsonSerializer.SerializeToElement(1) };
         var session = engine.Apply([OneOff("session.valorant.test", op)], new ApplyOptions { CreateRestorePoint = false, Kind = BatchKind.Session, SessionId = "s1" });
         var probe = engine.Apply([OneOff("session.probe.test", op with { Name = "P" })], new ApplyOptions { CreateRestorePoint = false, Kind = BatchKind.Probe });
 
         // History's undo and undo everything (which reads List(), where it isn't) are refused.
         Assert.Equal("A game session's changes are undone by Zeroframe's service when the game closes.",
-            Assert.Throws<InvalidOperationException>(() => engine.Revert(_journal.Load(session.BatchId!)!)).Message);
-        Assert.Throws<InvalidOperationException>(() => engine.Revert(_journal.Load(probe.BatchId!)!, new HashSet<string> { "session.probe.test" }));
+            Assert.Throws<InvalidOperationException>(() => engine.Revert(Journal.Load(session.BatchId!)!)).Message);
+        Assert.Throws<InvalidOperationException>(() => engine.Revert(Journal.Load(probe.BatchId!)!, new HashSet<string> { "session.probe.test" }));
         Assert.NotNull(fake.Registry.Get(RegHive.HKLM, @"SOFTWARE\Test", "V"));
 
-        Assert.Equal(1, engine.Revert(_journal.Load(session.BatchId!)!, new RevertOptions { SessionUndo = true }).Restored);
-        Assert.Equal(1, engine.Revert(_journal.Load(probe.BatchId!)!, new RevertOptions { SessionUndo = true }).Restored);
+        Assert.Equal(1, engine.Revert(Journal.Load(session.BatchId!)!, new RevertOptions { SessionUndo = true }).Restored);
+        Assert.Equal(1, engine.Revert(Journal.Load(probe.BatchId!)!, new RevertOptions { SessionUndo = true }).Restored);
         Assert.Null(fake.Registry.Get(RegHive.HKLM, @"SOFTWARE\Test", "V"));
     }
 
@@ -907,13 +919,13 @@ public sealed class EngineTests : IDisposable
     public void A_change_an_open_game_session_holds_waits_until_the_game_closes()
     {
         var fake = FakePlatform.FreshInstall(Catalog);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var maps = Catalog.Find("apps.maps")!;
         var broker = Catalog.Find("services.maps-broker")!;
         var service = Assert.IsType<ServiceOp>(Assert.Single(broker.Operations)).Name;
         var running = fake.Services.State[service];
         // A session that stopped the service for the game holds it.
-        TestSessions.Open(_db.Database, "s1", SessionResources.Keys(new ServiceStopOp { Name = service }).ToArray());
+        TestSessions.Open(_db.Value.Database, "s1", SessionResources.Keys(new ServiceStopOp { Name = service }).ToArray());
 
         var held = engine.Apply([maps, broker], new ApplyOptions());
 
@@ -932,45 +944,45 @@ public sealed class EngineTests : IDisposable
     public void Undoing_a_change_an_open_game_session_holds_fails_until_the_game_closes()
     {
         var fake = FakePlatform.FreshInstall(Catalog);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var broker = Catalog.Find("services.maps-broker")!;
         var service = Assert.IsType<ServiceOp>(Assert.Single(broker.Operations)).Name;
         var running = fake.Services.State[service];
         var applied = engine.Apply([Catalog.Find("apps.maps")!, broker, Catalog.Find("telemetry.diagnostic-data")!], new ApplyOptions());
-        TestSessions.Open(_db.Database, "s1", SessionResources.Keys(new ServiceStopOp { Name = service }).ToArray());
+        TestSessions.Open(_db.Value.Database, "s1", SessionResources.Keys(new ServiceStopOp { Name = service }).ToArray());
 
-        var refused = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var refused = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal($"{engine.Describe(broker.Operations[0])}: Close the game first: a game session is using this.", Assert.Single(refused.Errors));
-        var entry = _journal.Load(applied.BatchId!)!.Entries.Single(e => e.TweakId == broker.Id);
+        var entry = Journal.Load(applied.BatchId!)!.Entries.Single(e => e.TweakId == broker.Id);
         Assert.Equal(EntryStatus.RevertFailed, entry.Status);
         Assert.True(entry.NeedsUndo);
         // The other changes were undone; once the game closed, the held one is too.
-        Assert.Equal([broker.Id], _journal.InEffect().Select(a => a.TweakId));
-        TestSessions.End(_db.Database, "s1");
-        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Equal([broker.Id], Journal.InEffect().Select(a => a.TweakId));
+        TestSessions.End(_db.Value.Database, "s1");
+        Assert.Empty(engine.Revert(Journal.Load(applied.BatchId!)!).Errors);
         Assert.Equal(running, fake.Services.State[service]);
     }
 
     [Fact]
     public void Only_a_game_sessions_batch_has_a_session_id()
     {
-        var engine = new TweakEngine(new FakePlatform().Context, _journal);
+        var engine = new TweakEngine(new FakePlatform().Context, Journal);
         var tweak = OneOff("t.tweak", new RegistryOp { Hive = RegHive.HKLM, Path = @"SOFTWARE\Test", Name = "V", Value = JsonSerializer.SerializeToElement(1) });
 
         Assert.Throws<ArgumentException>(() => engine.Apply([tweak], new ApplyOptions { Kind = BatchKind.Session }));
         Assert.Throws<ArgumentException>(() => engine.Apply([tweak], new ApplyOptions { SessionId = "s1" }));
         Assert.Throws<ArgumentException>(() => engine.Apply([tweak], new ApplyOptions { Kind = BatchKind.Probe, SessionId = "s1" }));
-        Assert.Empty(_journal.List());
+        Assert.Empty(Journal.List());
     }
 
     [Fact]
     public void A_batch_this_version_cant_read_is_skipped_when_listing_whats_in_effect()
     {
-        var engine = new TweakEngine(new FakePlatform().Context, _journal);
+        var engine = new TweakEngine(new FakePlatform().Context, Journal);
         var result = engine.Apply([OneOff("t.one", new RegistryOp { Hive = RegHive.HKLM, Path = @"SOFTWARE\Test", Name = "V", Value = JsonSerializer.SerializeToElement(1) })],
             new ApplyOptions());
-        var unreadable = new UnreadableStore(_journal, result.BatchId!);
+        var unreadable = new UnreadableStore(Journal, result.BatchId!);
 
         var applied = unreadable.InEffect(out var skipped);
 
@@ -1005,14 +1017,14 @@ public sealed class EngineTests : IDisposable
         var nic = fake.PciDevices.Add("NIC", 0x0200, PciInterruptSupport.LineBased | PciInterruptSupport.Msi);
         // Windows refuses to change the NIC: the change fails after switching the GPU, and its rollback fails on the NIC.
         fake.PciDevices.Locked.Add(nic.InstanceId);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         var result = engine.Apply([OneOff("t.msi", new MsiModeOp())], new ApplyOptions());
 
         var failed = result.Tweaks.Single();
         Assert.StartsWith("Windows refused", failed.Error);
         Assert.Equal(1, failed.Changed);
-        Assert.Equal(EntryStatus.RevertFailed, _journal.Load(result.BatchId!)!.Entries.Single().Status);
+        Assert.Equal(EntryStatus.RevertFailed, Journal.Load(result.BatchId!)!.Entries.Single().Status);
     }
 
     private sealed class GameStarts(Func<bool> running) : IProcesses
@@ -1039,15 +1051,15 @@ public sealed class EngineTests : IDisposable
         var fake = new FakePlatform();
         const string run = @"Software\Microsoft\Windows\CurrentVersion\Run";
         fake.Registry.Set(RegHive.DefaultUser, run, "OneDriveSetup", RegValue.String("setup"));
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var delete = OneOff("t.default-user", new RegistryOp { Hive = RegHive.DefaultUser, Path = run, Name = "OneDriveSetup", Delete = true });
         var before = fake.Dump();
 
         var result = engine.Apply([delete], new ApplyOptions());
 
-        Assert.Equal(@"Delete Default user\Software\Microsoft\Windows\CurrentVersion\Run\OneDriveSetup", _journal.Load(result.BatchId!)!.Entries.Single().Description);
+        Assert.Equal(@"Delete Default user\Software\Microsoft\Windows\CurrentVersion\Run\OneDriveSetup", Journal.Load(result.BatchId!)!.Entries.Single().Description);
         Assert.Null(fake.Registry.Get(RegHive.DefaultUser, run, "OneDriveSetup"));
-        Assert.Empty(engine.Revert(_journal.Load(result.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(result.BatchId!)!).Errors);
         Assert.Equal(before, fake.Dump());
         // Loading it needs privileges only administrators have.
         fake.Registry.DefaultUserLocked = true;
@@ -1068,14 +1080,14 @@ public sealed class EngineTests : IDisposable
         fake.OneDrive.Install();
         const string personal = OneDriveHandler.AccountsKey + @"\Personal";
         fake.Registry.Set(RegHive.HKCU, personal, "UserEmail", RegValue.String("someone@example.com"));
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var remove = OneOff("t.onedrive", new OneDriveUninstallOp()) with { Scope = TweakScope.User };
 
         var refused = engine.Apply([remove], new ApplyOptions());
 
         Assert.Contains("signed in", refused.Tweaks.Single().Error);
         Assert.Equal(0, fake.OneDrive.Uninstalls);
-        Assert.Empty(_journal.Load(refused.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(refused.BatchId!)!.Entries);
 
         // Signed out, with a setup from an older install still waiting in Run.
         fake.Registry.Delete(RegHive.HKCU, personal, "UserEmail");
@@ -1089,9 +1101,9 @@ public sealed class EngineTests : IDisposable
         Assert.Equal(TweakState.Applied, engine.Evaluate(remove).State);
         // Without Windows' setup, undo can't install it again and says where to get it; once it's back, undo finishes.
         fake.OneDrive.Present = false;
-        Assert.Contains("Reinstall OneDrive from Microsoft", Assert.Single(engine.Revert(_journal.Load(applied.BatchId!)!).Errors));
+        Assert.Contains("Reinstall OneDrive from Microsoft", Assert.Single(engine.Revert(Journal.Load(applied.BatchId!)!).Errors));
         fake.OneDrive.Present = true;
-        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(applied.BatchId!)!).Errors);
         Assert.Equal(before, fake.Dump());
     }
 
@@ -1101,7 +1113,7 @@ public sealed class EngineTests : IDisposable
         var fake = new FakePlatform();
         // Microsoft's detection rule for a per-machine install: the 32-bit view's SOFTWARE\Microsoft\OneDrive has a Version.
         fake.Registry.Set(RegHive.HKLM, @"SOFTWARE\WOW6432Node\Microsoft\OneDrive", "Version", RegValue.String("25.1.0.0"));
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         var report = engine.Evaluate(OneOff("t.onedrive", new OneDriveUninstallOp()) with { Scope = TweakScope.User });
 
@@ -1113,7 +1125,7 @@ public sealed class EngineTests : IDisposable
     public void Explorer_restarts_after_a_run_or_undo_that_changed_what_it_reads_only_at_start()
     {
         var fake = FakePlatform.FreshInstall(Catalog);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var extensions = Catalog.Find("shell.file-extensions")!;
 
         var atStart = engine.Apply([extensions], new ApplyOptions());
@@ -1122,8 +1134,8 @@ public sealed class EngineTests : IDisposable
 
         Assert.True(atStart.RestartExplorer);
         Assert.False(live.RestartExplorer);
-        Assert.True(engine.Revert(_journal.Load(atStart.BatchId!)!).RestartExplorer);
-        Assert.False(engine.Revert(_journal.Load(live.BatchId!)!).RestartExplorer);
+        Assert.True(engine.Revert(Journal.Load(atStart.BatchId!)!).RestartExplorer);
+        Assert.False(engine.Revert(Journal.Load(live.BatchId!)!).RestartExplorer);
         // The copy for new accounts doesn't count: they start their own Explorer.
         engine.Apply([extensions], new ApplyOptions());
         Assert.False(engine.Apply([extensions], new ApplyOptions { NewUsers = true }).RestartExplorer);
@@ -1169,11 +1181,11 @@ public sealed class EngineTests : IDisposable
     {
         var fake = new FakePlatform();
         fake.Pointer.State = new([6, 10, 1], 12);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var acceleration = engine.Apply([OneOff("t.acceleration", new PointerOp { Acceleration = false })], new ApplyOptions());
         engine.Apply([OneOff("t.speed", new PointerOp { Speed = 10 })], new ApplyOptions());
 
-        engine.Revert(_journal.Load(acceleration.BatchId!)!);
+        engine.Revert(Journal.Load(acceleration.BatchId!)!);
 
         Assert.Equal(new[] { 6, 10, 1 }, fake.Pointer.State.Mouse);
         Assert.Equal(10u, fake.Pointer.State.Speed);
@@ -1185,12 +1197,12 @@ public sealed class EngineTests : IDisposable
         var fake = new FakePlatform();
         const string path = @"Control Panel\Accessibility\StickyKeys";
         fake.Registry.Set(RegHive.HKCU, path, "Flags", RegValue.String("510"));
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var result = engine.Apply([OneOff("t.flags", new RegistryFlagsOp { Hive = RegHive.HKCU, Path = path, Name = "Flags", Clear = 0x4 })], new ApplyOptions());
         // Later the user turns off another bit (0x8) themselves: 506 -> 498.
         fake.Registry.Set(RegHive.HKCU, path, "Flags", RegValue.String("498"));
 
-        engine.Revert(_journal.Load(result.BatchId!)!);
+        engine.Revert(Journal.Load(result.BatchId!)!);
 
         Assert.Equal("502", fake.Registry.Get(RegHive.HKCU, path, "Flags")?.ToNative());
     }
@@ -1206,12 +1218,12 @@ public sealed class EngineTests : IDisposable
         if (before is { } value)
             fake.Registry.Set(RegHive.HKLM, path, "RequirePlatformSecurityFeatures", RegValue.Dword(value));
         var op = Catalog.Find("security.memory-integrity")!.Operations.OfType<RegistryFlagsOp>().Single();
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         var result = engine.Apply([OneOff("t.vbs", op)], new ApplyOptions());
         Assert.Equal(expected, fake.Registry.Get(RegHive.HKLM, path, "RequirePlatformSecurityFeatures")?.ToNative());
         if (result.BatchId is { } id)
-            engine.Revert(_journal.Load(id)!);
+            engine.Revert(Journal.Load(id)!);
 
         Assert.Equal(before, (uint?)fake.Registry.Get(RegHive.HKLM, path, "RequirePlatformSecurityFeatures")?.ToNative());
     }
@@ -1223,11 +1235,11 @@ public sealed class EngineTests : IDisposable
         fake.Services.State["WSearch"] = new ServiceState(ServiceStart.AutomaticDelayed, Running: true);
         fake.Services.State["WMPNetworkSvc"] = new ServiceState(ServiceStart.Manual, Running: true);
         fake.Services.Dependents["WSearch"] = ["WMPNetworkSvc"];
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var result = engine.Apply([OneOff("t.search", new ServiceOp { Name = "WSearch", Start = ServiceStart.Disabled, Stop = true })], new ApplyOptions());
         Assert.False(fake.Services.State["WMPNetworkSvc"].Running);
 
-        engine.Revert(_journal.Load(result.BatchId!)!);
+        engine.Revert(Journal.Load(result.BatchId!)!);
 
         Assert.Equal(new ServiceState(ServiceStart.AutomaticDelayed, Running: true), fake.Services.State["WSearch"]);
         Assert.True(fake.Services.State["WMPNetworkSvc"].Running);
@@ -1239,7 +1251,7 @@ public sealed class EngineTests : IDisposable
         var fake = new FakePlatform();
         fake.Tasks.Enabled[@"\Test\A"] = true;
         fake.Tasks.FailToDisable = @"\Test\A";
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var first = OneOff("t.first", new ScheduledTaskOp { Path = @"\Test\A" });
         var second = OneOff("t.second", new RegistryOp { Hive = RegHive.HKLM, Path = @"SOFTWARE\Test", Name = "V", Value = JsonSerializer.SerializeToElement(1) }, "t.first");
 
@@ -1255,20 +1267,20 @@ public sealed class EngineTests : IDisposable
         var fake = new FakePlatform();
         fake.Appx.Installed.Add(FakeAppx.Package("Microsoft.BingNews"));
         fake.Registry.CreateKey(RegHive.HKLM, AppxRemoveHandler.DeprovisionedRoot);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var result = engine.Apply([OneOff("t.app", new AppxRemoveOp { Name = "Microsoft.BingNews" })], new ApplyOptions());
         fake.Appx.FilesDeleted = true;
 
-        var reverted = engine.Revert(_journal.Load(result.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(result.BatchId!)!);
 
         Assert.Contains("Microsoft Store", Assert.Single(reverted.Errors));
-        Assert.Equal(EntryStatus.RevertFailed, _journal.Load(result.BatchId!)!.Entries.Single().Status);
+        Assert.Equal(EntryStatus.RevertFailed, Journal.Load(result.BatchId!)!.Entries.Single().Status);
 
         // Once the Store has put a newer version back, undoing again succeeds.
         var newer = FakeAppx.Package("Microsoft.BingNews") with { FullName = "Microsoft.BingNews_2.0.0.0_x64__8wekyb3d8bbwe" };
         fake.Appx.Installed.Add(newer);
-        Assert.Empty(engine.Revert(_journal.Load(result.BatchId!)!).Errors);
-        Assert.Equal(EntryStatus.Reverted, _journal.Load(result.BatchId!)!.Entries.Single().Status);
+        Assert.Empty(engine.Revert(Journal.Load(result.BatchId!)!).Errors);
+        Assert.Equal(EntryStatus.Reverted, Journal.Load(result.BatchId!)!.Entries.Single().Status);
     }
 
     /// <summary>The catalog with the power plan tweaks released versions applied, so a fresh install has their settings to change.</summary>
@@ -1279,7 +1291,7 @@ public sealed class EngineTests : IDisposable
     {
         var fake = FakePlatform.FreshInstall(WithPower);
         fake.Power.DeleteScheme(PowerSchemes.HighPerformance);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var plan = LegacyPowerTweaks.Plan;
 
         var result = engine.Apply([plan], new ApplyOptions());
@@ -1298,14 +1310,14 @@ public sealed class EngineTests : IDisposable
         fake.Power.DeleteScheme(PowerSchemes.HighPerformance);
         fake.Power.DeleteScheme(PowerSchemes.Balanced);
         var before = fake.Dump();
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         var result = engine.Apply([LegacyPowerTweaks.Plan], new ApplyOptions());
 
         var tweak = Assert.Single(result.Tweaks);
         Assert.Null(tweak.Error);
         Assert.NotNull(tweak.Skipped);
-        Assert.Empty(_journal.Load(result.BatchId!)?.Entries ?? []);
+        Assert.Empty(Journal.Load(result.BatchId!)?.Entries ?? []);
         Assert.Equal(before, fake.Dump());
     }
 
@@ -1313,7 +1325,7 @@ public sealed class EngineTests : IDisposable
     public void The_plan_always_on_is_skipped_when_the_plan_was_deleted()
     {
         var fake = FakePlatform.FreshInstall(WithPower);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         engine.Apply([LegacyPowerTweaks.Plan], new ApplyOptions());
         // Deleted in Control Panel while the plan's change is still in effect.
         fake.Power.DeleteScheme(LegacyPowerTweaks.Scheme);
@@ -1332,10 +1344,10 @@ public sealed class EngineTests : IDisposable
         var fake = FakePlatform.FreshInstall(WithPower);
         fake.Power.Active = PowerSchemes.HighPerformance;
         // The engine finds a tweak's dependents in the catalog it is given.
-        var engine = new TweakEngine(fake.Context, _journal, catalog: WithPower);
+        var engine = new TweakEngine(fake.Context, Journal, catalog: WithPower);
         var result = engine.Apply([LegacyPowerTweaks.Plan, LegacyPowerTweaks.Always], new ApplyOptions());
 
-        var reverted = engine.Revert(_journal.Load(result.BatchId!)!, new HashSet<string> { LegacyPowerTweaks.PlanId });
+        var reverted = engine.Revert(Journal.Load(result.BatchId!)!, new HashSet<string> { LegacyPowerTweaks.PlanId });
 
         Assert.Empty(reverted.Errors);
         Assert.Equal([LegacyPowerTweaks.AlwaysId], reverted.SucceededDependents);
@@ -1343,20 +1355,20 @@ public sealed class EngineTests : IDisposable
 
         Assert.Equal(PowerSchemes.HighPerformance, fake.Power.Active);
         Assert.False(fake.Power.SchemeExists(LegacyPowerTweaks.Scheme));
-        Assert.All(_journal.Load(result.BatchId!)!.Entries, entry => Assert.False(entry.NeedsUndo));
-        Assert.Equal(0, engine.Revert(_journal.Load(result.BatchId!)!, new HashSet<string> { LegacyPowerTweaks.AlwaysId }).Restored);
+        Assert.All(Journal.Load(result.BatchId!)!.Entries, entry => Assert.False(entry.NeedsUndo));
+        Assert.Equal(0, engine.Revert(Journal.Load(result.BatchId!)!, new HashSet<string> { LegacyPowerTweaks.AlwaysId }).Restored);
     }
 
     [Fact]
     public void Undoing_the_plan_always_on_keeps_a_plan_the_user_picked_since()
     {
         var fake = FakePlatform.FreshInstall(WithPower);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var result = engine.Apply([LegacyPowerTweaks.Plan, LegacyPowerTweaks.Always], new ApplyOptions());
         // Picked in Settings after setup.
         fake.Power.Active = PowerSchemes.HighPerformance;
 
-        Assert.Empty(engine.Revert(_journal.Load(result.BatchId!)!, new HashSet<string> { LegacyPowerTweaks.AlwaysId }).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(result.BatchId!)!, new HashSet<string> { LegacyPowerTweaks.AlwaysId }).Errors);
 
         Assert.Equal(PowerSchemes.HighPerformance, fake.Power.Active);
     }
@@ -1396,22 +1408,22 @@ public sealed class EngineTests : IDisposable
     public void Undoing_an_older_run_leaves_the_plan_a_later_run_made_again()
     {
         var fake = FakePlatform.FreshInstall(WithPower);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var plan = LegacyPowerTweaks.Plan;
         var first = engine.Apply([plan], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
         // Deleted in Control Panel, then made again by setup, whose settings are journaled again in the new plan.
         fake.Power.DeleteScheme(LegacyPowerTweaks.Scheme);
         var second = engine.Apply([plan], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
-        Assert.Contains(_journal.Load(second)!.Entries, e => e.Operation is PowerSettingOp);
+        Assert.Contains(Journal.Load(second)!.Entries, e => e.Operation is PowerSettingOp);
         var made = fake.Dump();
 
-        var undo = engine.Revert(_journal.Load(first)!);
+        var undo = engine.Revert(Journal.Load(first)!);
 
         Assert.Empty(undo.Errors);
         Assert.EndsWith(PowerPlanHandler.MadeSince, Assert.Single(undo.Kept));
         // The plan and its settings, as the later run made them.
         Assert.Equal(made, fake.Dump());
-        Assert.Empty(engine.Revert(_journal.Load(second)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(second)!).Errors);
         Assert.False(fake.Power.SchemeExists(LegacyPowerTweaks.Scheme));
     }
 
@@ -1424,7 +1436,7 @@ public sealed class EngineTests : IDisposable
         using var lost = new TempDatabase();
         var theirs = new TweakEngine(fake.Context, new SqliteJournalStore(lost.Database));
         theirs.Apply([plan], new ApplyOptions { CreateRestorePoint = false });
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         OpEvaluation PlanOp(TweakEngine e) => e.Evaluate(plan).Ops.Single(o => o.Operation is PowerPlanOp).Evaluation;
 
         Assert.Equal(TweakState.Applied, engine.Evaluate(plan).State);
@@ -1432,7 +1444,7 @@ public sealed class EngineTests : IDisposable
         Assert.Null(PlanOp(theirs).Note);
         // This journal's change made in that plan undoes, and the plan stays.
         var always = engine.Apply([LegacyPowerTweaks.Always], new ApplyOptions { CreateRestorePoint = false }).BatchId!;
-        Assert.Empty(engine.Revert(_journal.Load(always)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(always)!).Errors);
         Assert.True(fake.Power.SchemeExists(LegacyPowerTweaks.Scheme));
     }
 
@@ -1445,7 +1457,7 @@ public sealed class EngineTests : IDisposable
         var fake = FakePlatform.FreshInstall(WithPower);
         fake.Power.Missing.Add((WirelessSubgroup, WirelessPowerSaving));
         var before = fake.Dump();
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var plan = LegacyPowerTweaks.Plan;
         var scheme = LegacyPowerTweaks.Scheme;
 
@@ -1459,7 +1471,7 @@ public sealed class EngineTests : IDisposable
         Assert.Equal(OpStatus.NotApplicable,
             report.Ops.Single(o => o.Operation is PowerSettingOp { Setting: var s } && s == WirelessPowerSaving).Evaluation.Status);
 
-        Assert.Empty(engine.Revert(_journal.Load(result.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(result.BatchId!)!).Errors);
         Assert.Equal(before, fake.Dump());
     }
 
@@ -1467,7 +1479,7 @@ public sealed class EngineTests : IDisposable
     public void A_plan_that_exists_with_a_setting_this_pc_lacks_still_reads_as_applied()
     {
         var fake = FakePlatform.FreshInstall(WithPower);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var plan = LegacyPowerTweaks.Plan;
         engine.Apply([plan], new ApplyOptions());
 
@@ -1491,7 +1503,7 @@ public sealed class EngineTests : IDisposable
         fake.Power.Write(PowerSchemes.Balanced, sub, PowerSettings.EnergyPreference, ac: true, 50);
         if (highPerformanceMissing)
             fake.Power.DeleteScheme(PowerSchemes.HighPerformance);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         Assert.All(engine.Apply([LegacyPowerTweaks.Plan], new ApplyOptions()).Tweaks, t => Assert.Null(t.Error));
 
@@ -1522,7 +1534,7 @@ public sealed class EngineTests : IDisposable
             fake.Power.Missing.Add(hibernate);
         Assert.Equal(PowerSchemes.Balanced, fake.Power.Active);
         var before = fake.Dump();
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         // The always-on change is pending until the plan exists, and still runs in the same batch.
         var result = engine.Apply([LegacyPowerTweaks.Plan, LegacyPowerTweaks.Always], new ApplyOptions());
@@ -1538,7 +1550,7 @@ public sealed class EngineTests : IDisposable
         fake.Power.Write(scheme, keys[0].Subgroup, keys[0].Setting, ac: true, 600);
         Assert.Equal(TweakState.Applied, engine.Evaluate(LegacyPowerTweaks.Plan).State);
 
-        Assert.Empty(engine.Revert(_journal.Load(result.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(result.BatchId!)!).Errors);
         Assert.Equal(before, fake.Dump());
     }
 
@@ -1553,17 +1565,17 @@ public sealed class EngineTests : IDisposable
         foreach (var op in held)
             fake.Power.Write(PowerSchemes.HighPerformance, op.Subgroup, op.Setting, ac: true, op.Ac!.Value);
         var before = fake.Dump();
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         var result = engine.Apply([plan], new ApplyOptions());
 
         Assert.Null(Assert.Single(result.Tweaks).Error);
-        var entries = _journal.Load(result.BatchId!)!.Entries;
+        var entries = Journal.Load(result.BatchId!)!.Entries;
         Assert.IsType<PowerPlanOp>(entries[0].Operation);
         Assert.Equal(settings.Except(held), entries.Skip(1).Select(e => Assert.IsType<PowerSettingOp>(e.Operation)));
         Assert.Equal(TweakState.Applied, engine.Evaluate(plan).State);
 
-        Assert.Empty(engine.Revert(_journal.Load(result.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(result.BatchId!)!).Errors);
         Assert.False(fake.Power.SchemeExists(settings[0].Scheme));
         Assert.Equal(before, fake.Dump());
     }
@@ -1573,11 +1585,11 @@ public sealed class EngineTests : IDisposable
     {
         var fake = new FakePlatform();
         fake.NetAdapters.Properties.Add(new NetAdapterProperty("Ethernet", "*EEE", null, ["0", "1"], Default: "1"));
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var result = engine.Apply([OneOff("t.eee", new NetAdapterPropertyOp { Keyword = "*EEE", Value = "0" })], new ApplyOptions());
         Assert.Equal("0", fake.NetAdapters.Get("*EEE").Single().Value);
 
-        var reverted = engine.Revert(_journal.Load(result.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(result.BatchId!)!);
 
         Assert.Empty(reverted.Errors);
         Assert.Equal("1", fake.NetAdapters.Get("*EEE").Single().Value);
@@ -1589,7 +1601,7 @@ public sealed class EngineTests : IDisposable
         var fake = new FakePlatform();
         fake.Registry.Set(RegHive.HKLM, @"SOFTWARE\Test", "V", RegValue.Dword(0));
         var recorder = new Recorder(fake.Context) { RestartOnApply = true, RestartOnRestore = true };
-        var engine = new TweakEngine(fake.Context, _journal, new HandlerSet([recorder]));
+        var engine = new TweakEngine(fake.Context, Journal, new HandlerSet([recorder]));
         var before = fake.Dump();
         var steps = new Steps();
 
@@ -1598,7 +1610,7 @@ public sealed class EngineTests : IDisposable
         // Apply got Capture's snapshot, and the journal holds the one it returned instead.
         var captured = JsonSerializer.SerializeToNode(new RegistrySnapshot(RegValue.Dword(0), null), ZeroframeJson.Options)!.ToJsonString();
         Assert.Equal(captured, Assert.Single(recorder.Applied)!.ToJsonString());
-        var entry = Assert.Single(_journal.Load(result.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal(EntryStatus.Applied, entry.Status);
         Assert.Equal(captured, entry.Snapshot?["captured"]?.ToJsonString());
         Assert.Equal("installed", entry.Snapshot?["made"]?.GetValue<string>());
@@ -1607,7 +1619,7 @@ public sealed class EngineTests : IDisposable
         Assert.True(result.RebootNeeded);
         Assert.True(steps.Last(TweakStepStatus.Done).RebootNeeded);
 
-        var reverted = engine.Revert(_journal.Load(result.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(result.BatchId!)!);
 
         Assert.Equal(entry.Snapshot!.ToJsonString(), Assert.Single(recorder.Restored)!.ToJsonString());
         Assert.Equal((1, true), (reverted.Restored, reverted.RebootNeeded));
@@ -1621,14 +1633,14 @@ public sealed class EngineTests : IDisposable
     {
         var fake = new FakePlatform();
         var recorder = new Recorder(fake.Context) { FailAfterChange = "Windows Update installed another driver.", RestartOnRestore = true };
-        var engine = new TweakEngine(fake.Context, _journal, new HandlerSet([recorder]));
+        var engine = new TweakEngine(fake.Context, Journal, new HandlerSet([recorder]));
         var before = fake.Dump();
 
         var result = engine.Apply([OneOff("t.recorded", TestValue("V"))], new ApplyOptions());
 
         var failed = Assert.Single(result.Tweaks);
         Assert.Equal(("Windows Update installed another driver.", 0), (failed.Error, failed.Changed));
-        var entry = Assert.Single(_journal.Load(result.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal((EntryStatus.RolledBack, "Windows Update installed another driver."), (entry.Status, entry.Error));
         Assert.Equal("installed", entry.Snapshot?["made"]?.GetValue<string>());
         // The rollback undid the change from what it recorded, and finishing that takes a restart.
@@ -1643,15 +1655,15 @@ public sealed class EngineTests : IDisposable
     {
         var fake = new FakePlatform();
         var recorder = new Recorder(fake.Context) { Keep = op => op.Name == "Kept" ? "it fixes a security flaw" : null };
-        var engine = new TweakEngine(fake.Context, _journal, new HandlerSet([recorder]));
+        var engine = new TweakEngine(fake.Context, Journal, new HandlerSet([recorder]));
         var result = engine.Apply([OneOff("t.kept", TestValue("Kept")), OneOff("t.undone", TestValue("Undone"))], new ApplyOptions());
         // An earlier undo of it failed; this one keeps it.
-        var batch = _journal.Load(result.BatchId!)!;
+        var batch = Journal.Load(result.BatchId!)!;
         var keptEntry = batch.Entries.Single(e => e.TweakId == "t.kept");
         keptEntry.Error = "The device isn't connected.";
-        _journal.SaveEntry(batch.Id, Mark(keptEntry, EntryStatus.RevertFailed));
+        Journal.SaveEntry(batch.Id, Mark(keptEntry, EntryStatus.RevertFailed));
 
-        var reverted = engine.Revert(_journal.Load(result.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(result.BatchId!)!);
 
         Assert.Equal(1, reverted.Restored);
         Assert.Equal([@"HKLM\SOFTWARE\Test\Kept = 1 (0x1): it fixes a security flaw"], reverted.Kept);
@@ -1660,10 +1672,10 @@ public sealed class EngineTests : IDisposable
         Assert.True(fake.Registry.Get(RegHive.HKLM, @"SOFTWARE\Test", "Kept")?.SameAs(RegValue.Dword(1)));
         Assert.Null(fake.Registry.Get(RegHive.HKLM, @"SOFTWARE\Test", "Undone"));
         // Nothing is left to undo, and the failure is gone with it.
-        var kept = _journal.Load(result.BatchId!)!.Entries.Single(e => e.TweakId == "t.kept");
+        var kept = Journal.Load(result.BatchId!)!.Entries.Single(e => e.TweakId == "t.kept");
         Assert.Equal((EntryStatus.Reverted, (string?)null), (kept.Status, kept.Error));
-        Assert.Equal(0, _journal.List().Single().Active);
-        Assert.Equal(0, engine.Revert(_journal.Load(result.BatchId!)!).Restored);
+        Assert.Equal(0, Journal.List().Single().Active);
+        Assert.Equal(0, engine.Revert(Journal.Load(result.BatchId!)!).Restored);
     }
 
     [Fact]
@@ -1673,7 +1685,7 @@ public sealed class EngineTests : IDisposable
         const string kept = @"HKLM\SOFTWARE\Test\Kept = 1 (0x1): it fixes a security flaw";
         var fake = new FakePlatform();
         var recorder = new Recorder(fake.Context) { FailAfterChange = error, Keep = _ => "it fixes a security flaw" };
-        var engine = new TweakEngine(fake.Context, _journal, new HandlerSet([recorder]));
+        var engine = new TweakEngine(fake.Context, Journal, new HandlerSet([recorder]));
         var steps = new Steps();
 
         var result = engine.Apply([OneOff("t.kept", TestValue("Kept"))], new ApplyOptions { Progress = steps });
@@ -1685,9 +1697,9 @@ public sealed class EngineTests : IDisposable
         var step = steps.Last(TweakStepStatus.Failed);
         Assert.Equal((0, $"{error} Kept: {kept}."), (step.Changed, step.Message));
         // Never rolled back, so History lists it, with the error.
-        var entry = Assert.Single(_journal.Load(result.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal((EntryStatus.Reverted, error), (entry.Status, entry.Error));
-        var summary = _journal.List().Single();
+        var summary = Journal.List().Single();
         Assert.Equal((1, 0), (summary.Entries, summary.Active));
         Assert.True(fake.Registry.Get(RegHive.HKLM, @"SOFTWARE\Test", "Kept")?.SameAs(RegValue.Dword(1)));
     }
@@ -1698,7 +1710,7 @@ public sealed class EngineTests : IDisposable
         const string offline = "Can't reach Windows Update. Connect to the internet and run setup again.";
         var fake = new FakePlatform();
         var recorder = new Recorder(fake.Context) { Skip = op => op.Name is "Skipped" or "Second" ? offline : null };
-        var engine = new TweakEngine(fake.Context, _journal, new HandlerSet([recorder]));
+        var engine = new TweakEngine(fake.Context, Journal, new HandlerSet([recorder]));
         var steps = new Steps();
         // Skipped once its first change is made, it stops like a failure and rolls that back.
         var partway = OneOff("t.partway", TestValue("First")) with { Operations = [TestValue("First"), TestValue("Second")] };
@@ -1715,7 +1727,7 @@ public sealed class EngineTests : IDisposable
         var stopped = result.Tweaks.Single(t => t.TweakId == "t.partway");
         Assert.Equal((offline, (string?)null, 0), (stopped.Error, stopped.Skipped, stopped.Changed));
         Assert.Equal([("t.other", EntryStatus.Applied), ("t.partway", EntryStatus.RolledBack)],
-            _journal.Load(result.BatchId!)!.Entries.Select(e => (e.TweakId, e.Status)));
+            Journal.Load(result.BatchId!)!.Entries.Select(e => (e.TweakId, e.Status)));
         Assert.Equal(["Other"], new[] { "Skipped", "Needs", "Other", "First", "Second" }.Where(n => fake.Registry.Get(RegHive.HKLM, @"SOFTWARE\Test", n) is not null));
     }
 
@@ -1725,7 +1737,7 @@ public sealed class EngineTests : IDisposable
         const string notNewer = "pnputil found the driver isn't newer than the device's; nothing was installed.";
         var fake = new FakePlatform();
         var recorder = new Recorder(fake.Context) { RestartOnRestore = true, SkipOnApply = op => op.Name is "Unmade" or "Second" ? notNewer : null };
-        var engine = new TweakEngine(fake.Context, _journal, new HandlerSet([recorder]));
+        var engine = new TweakEngine(fake.Context, Journal, new HandlerSet([recorder]));
         var steps = new Steps();
         // Its first change made, a skip of the next one stops like a failure.
         var partway = OneOff("t.partway", TestValue("First")) with { Operations = [TestValue("First"), TestValue("Second")] };
@@ -1741,7 +1753,7 @@ public sealed class EngineTests : IDisposable
         Assert.Equal((notNewer, (string?)null, 0), (stopped.Error, stopped.Skipped, stopped.Changed));
         // Its entry stays, rolled back: nothing is left to undo.
         Assert.Equal([("t.unmade", EntryStatus.RolledBack), ("t.partway", EntryStatus.RolledBack), ("t.partway", EntryStatus.RolledBack)],
-            _journal.Load(result.BatchId!)!.Entries.Select(e => (e.TweakId, e.Status)));
+            Journal.Load(result.BatchId!)!.Entries.Select(e => (e.TweakId, e.Status)));
         Assert.Equal(3, recorder.Restored.Count);
         Assert.All(new[] { "Unmade", "Needs", "First", "Second" }, n => Assert.Null(fake.Registry.Get(RegHive.HKLM, @"SOFTWARE\Test", n)));
     }
@@ -1758,9 +1770,9 @@ public sealed class EngineTests : IDisposable
         var older = JournaledEarlier(fake, ("t.old", UndoTestValue("Shared", 2)), ("t.unrelated", UndoTestValue("Other", 42)));
         var newer = JournaledEarlier(fake, ("t.new", UndoTestValue("Shared", 3)));
         var newerEntry = Assert.Single(newer.Entries);
-        _journal.SaveEntry(newer.Id, Mark(newerEntry, newerStatus));
+        Journal.SaveEntry(newer.Id, Mark(newerEntry, newerStatus));
         var original = older.Entries[0].Snapshot?.ToJsonString();
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         var attempt = engine.Revert(older);
         Assert.Equal(1, attempt.Restored);
@@ -1768,14 +1780,14 @@ public sealed class EngineTests : IDisposable
         Assert.Contains(newer.Id, Assert.Single(attempt.Errors));
         Assert.Equal(3u, Assert.IsType<uint>(fake.Registry.Get(RegHive.HKLM, path, "Shared")?.ToNative()));
         Assert.Null(fake.Registry.Get(RegHive.HKLM, path, "Other"));
-        var saved = _journal.Load(older.Id)!.Entries[0];
+        var saved = Journal.Load(older.Id)!.Entries[0];
         Assert.Equal(EntryStatus.Applied, saved.Status);
         Assert.Equal(original, saved.Snapshot?.ToJsonString());
         Assert.Null(saved.Error);
 
-        Assert.Empty(engine.Revert(_journal.Load(newer.Id)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(newer.Id)!).Errors);
         Assert.Equal(2u, Assert.IsType<uint>(fake.Registry.Get(RegHive.HKLM, path, "Shared")?.ToNative()));
-        Assert.Empty(engine.Revert(_journal.Load(older.Id)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(older.Id)!).Errors);
         Assert.Equal(1u, Assert.IsType<uint>(fake.Registry.Get(RegHive.HKLM, path, "Shared")?.ToNative()));
     }
 
@@ -1785,14 +1797,14 @@ public sealed class EngineTests : IDisposable
         var fake = new FakePlatform();
         var older = JournaledEarlier(fake, ("t.old", UndoTestValue("Shared", 1)));
         var newer = JournaledEarlier(fake, ("t.new", UndoTestValue("Different", 2)));
-        var engine = new TweakEngine(fake.Context, new UnreadableStore(_journal, newer.Id));
+        var engine = new TweakEngine(fake.Context, new UnreadableStore(Journal, newer.Id));
 
         var attempt = engine.Revert(older);
 
         Assert.Equal(0, attempt.Restored);
         Assert.Equal(["t.old"], attempt.BlockedByNewerBatches);
         Assert.Contains(newer.Id, Assert.Single(attempt.Errors));
-        Assert.Equal(EntryStatus.Applied, Assert.Single(_journal.Load(older.Id)!.Entries).Status);
+        Assert.Equal(EntryStatus.Applied, Assert.Single(Journal.Load(older.Id)!.Entries).Status);
     }
 
     private static RegistryOp UndoTestValue(string name, int value) => new()
@@ -1827,8 +1839,8 @@ public sealed class EngineTests : IDisposable
                 Snapshot = snapshot, At = DateTimeOffset.UtcNow, Status = EntryStatus.Applied,
             });
         }
-        _journal.CreateBatch(batch);
-        return _journal.Load(batch.Id)!;
+        Journal.CreateBatch(batch);
+        return Journal.Load(batch.Id)!;
     }
 
     [Fact]
@@ -1842,11 +1854,11 @@ public sealed class EngineTests : IDisposable
             ("t.clear", new RegistryOp { Hive = RegHive.HKLM, Path = EdgeUpdatePolicy, Name = EdgeUninstall, Delete = true }),
             ("t.block", new RegistryOp { Hive = RegHive.HKCU, Path = EdgeUpdatePolicy, Name = EdgeUninstall, Value = JsonSerializer.SerializeToElement(3) }));
 
-        var undo = new TweakEngine(fake.Context, _journal).Revert(batch);
+        var undo = new TweakEngine(fake.Context, Journal).Revert(batch);
 
         Assert.Null(fake.Registry.Get(RegHive.HKLM, EdgeUpdatePolicy, EdgeUninstall));
         Assert.Equal(3u, fake.Registry.Get(RegHive.HKCU, EdgeUpdatePolicy, EdgeUninstall)?.ToNative());
-        Assert.All(_journal.Load(batch.Id)!.Entries, e => Assert.Equal(EntryStatus.RevertFailed, e.Status));
+        Assert.All(Journal.Load(batch.Id)!.Entries, e => Assert.Equal(EntryStatus.RevertFailed, e.Status));
         Assert.Equal(2, undo.Errors.Count(e => e.EndsWith(": Microsoft Edge stays installed: Zeroframe never sets or clears Edge Update's uninstall policy.",
             StringComparison.Ordinal)));
     }
@@ -1865,12 +1877,12 @@ public sealed class EngineTests : IDisposable
             ("t.mitigations", new RegistryOp { Hive = RegHive.HKLM, Path = kernel, Name = "MitigationOptions", Value = JsonSerializer.SerializeToElement(1) }));
         Assert.Empty(fake.Appx.Installed);
 
-        var undo = new TweakEngine(fake.Context, _journal).Revert(batch);
+        var undo = new TweakEngine(fake.Context, Journal).Revert(batch);
 
         // Undo puts back what the removal took, Edge being kept now; the write stays refused.
         Assert.Equal("Microsoft.MicrosoftEdge.Stable", Assert.Single(fake.Appx.Installed).Name);
         Assert.False(fake.Registry.KeyExists(RegHive.HKLM, AppxRemoveHandler.MarkerKey("Microsoft.MicrosoftEdge.Stable_8wekyb3d8bbwe")));
-        Assert.Equal([EntryStatus.Reverted, EntryStatus.RevertFailed], _journal.Load(batch.Id)!.Entries.Select(e => e.Status));
+        Assert.Equal([EntryStatus.Reverted, EntryStatus.RevertFailed], Journal.Load(batch.Id)!.Entries.Select(e => e.Status));
         Assert.Equal(1u, fake.Registry.Get(RegHive.HKLM, kernel, "MitigationOptions")?.ToNative());
         Assert.Contains(undo.Errors, e => e.EndsWith("lowers security or blocks updates; Zeroframe only removes it.", StringComparison.Ordinal));
     }

@@ -13,15 +13,6 @@ namespace Zeroframe.Core.Tests;
 public sealed class WindowsScanSourcesTests
 {
     [Fact]
-    public void Exploit_protection_values_are_read()
-    {
-        var mitigations = new WindowsScanSources().SystemMitigations();
-
-        Assert.Equal(6, mitigations.Count);
-        Assert.All(mitigations.Values, v => Assert.Contains(v, new[] { "ON", "OFF", "NOTSET", "ERROR" }));
-    }
-
-    [Fact]
     public void Tcp_auto_tuning_is_read_for_the_internet_template()
     {
         var levels = new WindowsScanSources().TcpAutoTuning();
@@ -31,6 +22,25 @@ public sealed class WindowsScanSourcesTests
     }
 
     [Theory]
+    [InlineData((byte)0, "Disabled")]
+    [InlineData((byte)1, "HighlyRestricted")]
+    [InlineData((byte)2, "Restricted")]
+    [InlineData((byte)3, "Normal")]
+    [InlineData((byte)4, "Experimental")]
+    [InlineData((byte)99, "99")]
+    public void Tcp_auto_tuning_levels_map_from_cim_values(byte raw, string expected) =>
+        Assert.Equal(expected, WindowsScanSources.FormatAutoTuningLevel(raw));
+
+    [Theory]
+    [InlineData("NVIDIA Overlay.exe", "NVIDIA Overlay", true)]
+    [InlineData("nvidia overlay.EXE", "NVIDIA Overlay", true)]
+    [InlineData("NVIDIA Overlay.exe", "NVIDIA Overlay.exe", true)]
+    [InlineData("NVIDIA OverlayHelper.exe", "NVIDIA Overlay", false)]
+    [InlineData("NVIDIA Overlay", "NVIDIA Overlay", false)]
+    public void Process_image_matching_handles_names_with_or_without_exe(string exe, string name, bool expected) =>
+        Assert.Equal(expected, WindowsProcesses.MatchesImage(exe, name));
+
+    [Theory]
     [InlineData(@"\SystemRoot\System32\drivers\ACPI.sys", @"C:\Windows\System32\drivers\ACPI.sys")]
     [InlineData(@"System32\drivers\NDKPerf.sys", @"C:\Windows\System32\drivers\NDKPerf.sys")]
     [InlineData(@"\??\C:\Program Files\Riot Vanguard\vgk.sys", @"C:\Program Files\Riot Vanguard\vgk.sys")]
@@ -38,55 +48,6 @@ public sealed class WindowsScanSourcesTests
     [InlineData(null, @"C:\Windows\System32\drivers\svc.sys")]
     public void Driver_paths_are_resolved_from_each_image_path_form(string? imagePath, string expected) =>
         Assert.Equal(expected, WindowsScanSources.DriverPath(imagePath, "svc", @"C:\Windows"));
-
-    [Fact]
-    public void Drivers_are_read_with_the_packages_that_installed_them()
-    {
-        var acpi = Assert.Single(new WindowsScanSources().Drivers(), d => d.Name.Equals("ACPI", StringComparison.OrdinalIgnoreCase));
-
-        Assert.True(acpi.FileExists && acpi.Running);
-        Assert.StartsWith("Microsoft", acpi.Company);
-        Assert.Contains(acpi.Owners, o => o.Inf.Equals("acpi.inf", StringComparison.OrdinalIgnoreCase) && o.Installed);
-        Assert.Null(DriverAudit.Classify(acpi, new HashSet<string>()));
-    }
-
-    [Fact]
-    public void Windows_own_signature_is_told_from_others()
-    {
-        var acpi = Path.Combine(Environment.SystemDirectory, @"drivers\acpi.sys");
-        var unsigned = typeof(WindowsScanSourcesTests).Assembly.Location;
-
-        var signed = new WindowsScanSources().WindowsSigned([acpi, unsigned]);
-
-        Assert.Contains(acpi, signed);
-        Assert.DoesNotContain(unsigned, signed);
-    }
-
-    [Fact]
-    public void Class_filters_and_network_components_are_read()
-    {
-        var sources = new WindowsScanSources();
-
-        Assert.Contains(new DeviceFilter("every mouse", "mouclass", Upper: true), sources.InputFilters());
-        Assert.Contains(sources.NetworkComponents(), c => c.Id == "ms_tcpip" && c.Service == "Tcpip" && c.Inf is not null);
-    }
-
-    [Fact]
-    public void Installed_services_carry_their_display_names()
-    {
-        // Reads only. Windows always has the Windows Event Log service, which starts automatically, and services with a
-        // delayed automatic start, such as the Security Center (wscsvc).
-        var services = new WindowsScanSources().Services();
-
-        Assert.All(services, s => Assert.False(string.IsNullOrWhiteSpace(s.Name) || string.IsNullOrWhiteSpace(s.DisplayName), s.Name));
-        Assert.Equal(services.Count, services.Select(s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count());
-        Assert.DoesNotContain(services, s => s.Name.Equals("ACPI", StringComparison.OrdinalIgnoreCase)); // a driver
-        var eventLog = Assert.Single(services, s => s.Name.Equals("EventLog", StringComparison.OrdinalIgnoreCase));
-        using (var controller = new ServiceController("EventLog"))
-            Assert.Equal(controller.DisplayName, eventLog.DisplayName);
-        Assert.Equal(ServiceStart.Automatic, eventLog.Start);
-        Assert.Contains(services, s => s.Start == ServiceStart.AutomaticDelayed);
-    }
 
     [Fact]
     public void Filters_on_input_devices_are_read_under_every_enumerator()
@@ -126,25 +87,6 @@ public sealed class WindowsScanSourcesTests
             new DeviceFilter(@"USB Composite Device (USB\VID_046D&PID_C54D)", "logi_lamparray", Upper: false),
             new DeviceFilter(@"VID_1532&PID_0243&MI_00 (HID\VID_1532&PID_0243&MI_00)", "razer_filter", Upper: true),
         }, filters, strict: true);
-    }
-
-    [Fact]
-    public void The_internet_adapters_bindings_are_read_hidden_ones_too()
-    {
-        // Offline, there is nothing to read.
-        if (new WindowsScanSources().InternetAdapterBindings() is not { } adapter)
-            return;
-
-        Assert.False(string.IsNullOrWhiteSpace(adapter.Name));
-        Assert.Contains(adapter.Bindings, b => b.ComponentId is "ms_tcpip" or "ms_tcpip6");
-        Assert.All(adapter.Bindings, b => Assert.Contains(b.Kind, new[] { "Filter", "Transport", "Client", "Service" }));
-        Assert.Equal(adapter.Bindings.Count, adapter.Bindings.Select(b => b.ComponentId).Distinct(StringComparer.OrdinalIgnoreCase).Count());
-        // Without -AllBindings Windows lists only the Networking tab's. An internet adapter has hidden ones too (WFP's
-        // filters on Ethernet, NetBIOS on a VPN tunnel), so all of them are more.
-        var visible = int.Parse(PowerShellRunner.Run(
-            $"@(Get-NetAdapterBinding -IncludeHidden | Where-Object {{ $_.InterfaceDescription -eq {PowerShellRunner.Quote(adapter.Description)} }}).Count").Trim(),
-            CultureInfo.InvariantCulture);
-        Assert.True(adapter.Bindings.Count > visible, $"{adapter.Bindings.Count} bindings read, {visible} on the Networking tab");
     }
 
     [Fact]
@@ -198,10 +140,128 @@ public sealed class WindowsScanSourcesTests
     }
 
     [Fact]
+    public void A_1_Hz_signal_reads_as_the_desktop_modes_rate()
+    {
+        var desktop = new WindowsDisplays.Mode(1024, 768, 32, 64, 0);
+        static NativeMethods.DisplayConfigVideoSignalInfo Signal(uint numerator, uint denominator) =>
+            new() { VSyncFreq = new() { Numerator = numerator, Denominator = denominator } };
+
+        // Hyper-V's virtual monitor, as GitHub's Windows runners have it.
+        Assert.Equal(64, WindowsDisplays.Rate(Signal(1, 1), desktop));
+        Assert.Equal(64, WindowsDisplays.Rate(Signal(0, 0), desktop));
+        Assert.Equal(64, WindowsDisplays.Rate(null, desktop));
+        Assert.Equal(239.757, WindowsDisplays.Rate(Signal(239757, 1000), desktop), 3);
+    }
+}
+
+public sealed class WindowsScanSourcesMitigationTests
+{
+    [Fact]
+    public void Exploit_protection_values_are_read()
+    {
+        var mitigations = new WindowsScanSources().SystemMitigations();
+
+        Assert.Equal(6, mitigations.Count);
+        Assert.All(mitigations.Values, v => Assert.Contains(v, new[] { "ON", "OFF", "NOTSET", "ERROR" }));
+    }
+}
+
+public sealed class WindowsScanSourcesSignatureTests
+{
+    [Fact]
+    public void Windows_own_signature_is_told_from_others()
+    {
+        var acpi = Path.Combine(Environment.SystemDirectory, @"drivers\acpi.sys");
+        var unsigned = typeof(WindowsScanSourcesTests).Assembly.Location;
+
+        var signed = new WindowsScanSources().WindowsSigned([acpi, unsigned]);
+
+        Assert.Contains(acpi, signed);
+        Assert.DoesNotContain(unsigned, signed);
+    }
+}
+
+public sealed class WindowsScanSourcesBindingTests
+{
+    [Fact]
+    public void The_internet_adapters_bindings_are_read_hidden_ones_too()
+    {
+        // Offline, there is nothing to read.
+        if (new WindowsScanSources().InternetAdapterBindings() is not { } adapter)
+            return;
+
+        Assert.False(string.IsNullOrWhiteSpace(adapter.Name));
+        Assert.Contains(adapter.Bindings, b => b.ComponentId is "ms_tcpip" or "ms_tcpip6");
+        Assert.All(adapter.Bindings, b => Assert.Contains(b.Kind, new[] { "Filter", "Transport", "Client", "Service" }));
+        Assert.Equal(adapter.Bindings.Count, adapter.Bindings.Select(b => b.ComponentId).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        // Without -AllBindings Windows lists only the Networking tab's. An internet adapter has hidden ones too (WFP's
+        // filters on Ethernet, NetBIOS on a VPN tunnel), so all of them are more.
+        var visible = int.Parse(PowerShellRunner.Run(
+            $"@(Get-NetAdapterBinding -IncludeHidden | Where-Object {{ $_.InterfaceDescription -eq {PowerShellRunner.Quote(adapter.Description)} }}).Count").Trim(),
+            CultureInfo.InvariantCulture);
+        Assert.True(adapter.Bindings.Count > visible, $"{adapter.Bindings.Count} bindings read, {visible} on the Networking tab");
+    }
+}
+
+public sealed class WindowsScanSourcesDriverTests
+{
+    [Fact]
+    public void Drivers_are_read_with_the_packages_that_installed_them()
+    {
+        var acpi = Assert.Single(new WindowsScanSources().Drivers(), d => d.Name.Equals("ACPI", StringComparison.OrdinalIgnoreCase));
+
+        Assert.True(acpi.FileExists && acpi.Running);
+        Assert.StartsWith("Microsoft", acpi.Company);
+        Assert.Contains(acpi.Owners, o => o.Inf.Equals("acpi.inf", StringComparison.OrdinalIgnoreCase) && o.Installed);
+        Assert.Null(DriverAudit.Classify(acpi, new HashSet<string>()));
+    }
+}
+
+public sealed class WindowsScanSourcesInputFilterTests
+{
+    [Fact]
+    public void Class_filters_and_network_components_are_read()
+    {
+        var sources = new WindowsScanSources();
+
+        Assert.Contains(new DeviceFilter("every mouse", "mouclass", Upper: true), sources.InputFilters());
+        Assert.Contains(sources.NetworkComponents(), c => c.Id == "ms_tcpip" && c.Service == "Tcpip" && c.Inf is not null);
+    }
+}
+
+public sealed class WindowsScanSourcesServiceTests
+{
+    [Fact]
+    public void Installed_services_carry_their_display_names()
+    {
+        // Reads only. Windows always has the Windows Event Log service, which starts automatically, and services with a
+        // delayed automatic start, such as the Security Center (wscsvc).
+        var services = new WindowsScanSources().Services();
+
+        Assert.All(services, s => Assert.False(string.IsNullOrWhiteSpace(s.Name) || string.IsNullOrWhiteSpace(s.DisplayName), s.Name));
+        Assert.Equal(services.Count, services.Select(s => s.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.DoesNotContain(services, s => s.Name.Equals("ACPI", StringComparison.OrdinalIgnoreCase)); // a driver
+        var eventLog = Assert.Single(services, s => s.Name.Equals("EventLog", StringComparison.OrdinalIgnoreCase));
+        using (var controller = new ServiceController("EventLog"))
+            Assert.Equal(controller.DisplayName, eventLog.DisplayName);
+        Assert.Equal(ServiceStart.Automatic, eventLog.Start);
+        Assert.Contains(services, s => s.Start == ServiceStart.AutomaticDelayed);
+    }
+}
+
+public sealed class WindowsScanSourcesDisplaysFixture
+{
+    public IReadOnlyList<DisplayInfo> Displays { get; } = new WindowsScanSources().Displays();
+}
+
+public sealed class WindowsScanSourcesDisplayTests(WindowsScanSourcesDisplaysFixture fixture)
+    : IClassFixture<WindowsScanSourcesDisplaysFixture>
+{
+    [Fact]
     public void Displays_agree_with_the_desktop_mode()
     {
         // The display configuration API and EnumDisplaySettings read separate structs, so agreeing values check both layouts.
-        var displays = new WindowsScanSources().Displays();
+        var displays = fixture.Displays;
 
         Assert.NotEmpty(displays);
         Assert.All(displays, d =>
@@ -216,25 +276,11 @@ public sealed class WindowsScanSourcesTests
     }
 
     [Fact]
-    public void A_1_Hz_signal_reads_as_the_desktop_modes_rate()
-    {
-        var desktop = new WindowsDisplays.Mode(1024, 768, 32, 64, 0);
-        static NativeMethods.DisplayConfigVideoSignalInfo Signal(uint numerator, uint denominator) =>
-            new() { VSyncFreq = new() { Numerator = numerator, Denominator = denominator } };
-
-        // Hyper-V's virtual monitor, as GitHub's Windows runners have it.
-        Assert.Equal(64, WindowsDisplays.Rate(Signal(1, 1), desktop));
-        Assert.Equal(64, WindowsDisplays.Rate(Signal(0, 0), desktop));
-        Assert.Equal(64, WindowsDisplays.Rate(null, desktop));
-        Assert.Equal(239.757, WindowsDisplays.Rate(Signal(239757, 1000), desktop), 3);
-    }
-
-    [Fact]
     public void Each_monitor_lists_its_current_rate_among_those_it_offers()
     {
         // Reads only: tests never change a display mode.
         var displays = new WindowsDisplayModes().List();
-        var screens = new WindowsScanSources().Displays();
+        var screens = fixture.Displays;
 
         Assert.NotEmpty(displays);
         Assert.Equal(displays.Count, displays.Select(d => d.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count());

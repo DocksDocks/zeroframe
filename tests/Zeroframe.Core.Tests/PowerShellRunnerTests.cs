@@ -4,24 +4,16 @@ namespace Zeroframe.Core.Tests;
 
 public sealed class PowerShellRunnerTests
 {
-    [Theory]
-    [InlineData("it's")]
-    [InlineData("x’; Write-Output INJECTED; ’")]
-    [InlineData("a‘b‚c‛d")]
-    public void Quoted_values_come_back_unchanged(string value)
-    {
-        var output = PowerShellRunner.Run($"[Console]::Out.Write({PowerShellRunner.Quote(value)})");
-
-        Assert.Equal(value, output);
-    }
-
     [Fact]
-    public void Access_denied_is_recognised_whatever_the_display_language()
+    public void Quoted_values_come_back_unchanged()
     {
-        // Thrown with the PermissionDenied category, as cmdlets and CIM do; the text itself is irrelevant.
-        var script = "Write-Error -Message 'Acesso negado.' -Category PermissionDenied";
+        string[] values = ["it's", "x’; Write-Output INJECTED; ’", "a‘b‚c‛d"];
+        var script = "@(" + string.Join(", ", values.Select(PowerShellRunner.Quote)) + ") | ConvertTo-Json -Compress";
 
-        Assert.Throws<UnauthorizedAccessException>(() => PowerShellRunner.Run(script));
+        var output = PowerShellRunner.RunJson<string[]>(script);
+
+        Assert.Equal(values, output);
+        Assert.DoesNotContain("INJECTED", output);
     }
 
     [Fact]
@@ -43,5 +35,17 @@ public sealed class PowerShellRunnerTests
         {
             Environment.SetEnvironmentVariable("PSModulePath", inherited);
         }
+    }
+}
+
+public sealed class PowerShellRunnerAccessDeniedTests
+{
+    [Fact]
+    public void Access_denied_is_recognised_whatever_the_display_language()
+    {
+        // Thrown with the PermissionDenied category, as cmdlets and CIM do; the text itself is irrelevant.
+        var script = "Write-Error -Message 'Acesso negado.' -Category PermissionDenied";
+
+        Assert.Throws<UnauthorizedAccessException>(() => PowerShellRunner.Run(script));
     }
 }

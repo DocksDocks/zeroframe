@@ -49,12 +49,16 @@ public sealed class DriverUpdateTests : IDisposable
         Operations = [new DriverUpdateOp { Driver = "realtek-lan", RequiresClosed = ["VALORANT-Win64-Shipping", "VALORANT", "Riot Client", "RiotClientServices"] }],
     };
 
-    private readonly TempDatabase _db = new();
-    private readonly SqliteJournalStore _journal;
+    private readonly Lazy<TempDatabase> _db = new(() => new TempDatabase());
+    private SqliteJournalStore? _journal;
 
-    public DriverUpdateTests() => _journal = new SqliteJournalStore(_db.Database);
+    private SqliteJournalStore Journal => _journal ??= new SqliteJournalStore(_db.Value.Database);
 
-    public void Dispose() => _db.Dispose();
+    public void Dispose()
+    {
+        if (_db.IsValueCreated)
+            _db.Value.Dispose();
+    }
 
     [Fact]
     public void Evaluating_never_calls_Windows_Update()
@@ -315,7 +319,7 @@ public sealed class DriverUpdateTests : IDisposable
         var skipped = Assert.Single(result.Tweaks);
         Assert.Equal(("Installs run only when you apply from Zeroframe's app or the CLI and confirm them.", (string?)null),
             (skipped.Skipped, skipped.Error));
-        Assert.Empty(_journal.Load(result.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal(0, fake.WindowsUpdate.Searches);
         Assert.Empty(fake.Drivers.CatalogFileCalls);
         Assert.Empty(fake.DriverCatalog.Calls);
@@ -331,7 +335,7 @@ public sealed class DriverUpdateTests : IDisposable
 
         var refused = Assert.Single(result.Tweaks);
         Assert.Equal(("Zeroframe installs drivers only when you run it, never from its service.", (string?)null), (refused.Error, refused.Skipped));
-        Assert.Empty(_journal.Load(result.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal(0, fake.WindowsUpdate.Searches);
         Assert.Empty(fake.Drivers.CatalogFileCalls);
         Assert.Empty(fake.DriverCatalog.Calls);
@@ -349,7 +353,7 @@ public sealed class DriverUpdateTests : IDisposable
         var result = engine.Apply([ReleasedRealtekLan], Confirmed);
 
         Assert.Equal("Close Riot Client first: installing the driver restarts the device.", Assert.Single(result.Tweaks).Error);
-        Assert.Empty(_journal.Load(result.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal(0, fake.WindowsUpdate.Searches);
         Assert.Empty(fake.Drivers.Calls);
         Assert.Empty(fake.Drivers.CatalogFileCalls);
@@ -374,7 +378,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.Equal((reason, (string?)null, 0), (skipped.Skipped, skipped.Error, skipped.Changed));
         Assert.Equal(reason, steps.Single(s => s.TweakId == ReleasedRealtekLan.Id && s.Status == TweakStepStatus.Skipped).Message);
         Assert.Null(result.Tweaks.Single(t => t.TweakId == Other.Id).Error);
-        Assert.Equal([Other.Id], _journal.Load(result.BatchId!)!.Entries.Select(e => e.TweakId));
+        Assert.Equal([Other.Id], Journal.Load(result.BatchId!)!.Entries.Select(e => e.TweakId));
         // No copy of the old driver either: that comes after Windows Update answered.
         Assert.Empty(fake.Drivers.Calls);
         Assert.Equal(0, fake.WindowsUpdate.Installs);
@@ -392,7 +396,7 @@ public sealed class DriverUpdateTests : IDisposable
             "Windows Update's \"Advanced Micro Devices, Inc. - SecurityDevices - 5.46.0.0\" asks you to accept a licence, which Zeroframe never does "
             + "for you. Install it yourself from Settings > Windows Update > Advanced options > Optional updates if you want it.",
             Assert.Single(result.Tweaks).Skipped);
-        Assert.Empty(_journal.Load(result.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal((1, 0, 0), (fake.WindowsUpdate.Searches, fake.WindowsUpdate.Downloads, fake.WindowsUpdate.Installs));
     }
 
@@ -452,7 +456,7 @@ public sealed class DriverUpdateTests : IDisposable
         var result = Engine(fake).Apply([PspFix], Confirmed);
 
         Assert.Equal(reason, Assert.Single(result.Tweaks).Skipped);
-        Assert.Empty(_journal.Load(result.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal((0, 0), (fake.WindowsUpdate.Downloads, fake.WindowsUpdate.Installs));
         // Windows Update offers the device a driver, just not one Zeroframe installs.
         Assert.Empty(fake.DriverCatalog.Calls);
@@ -477,7 +481,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.Equal(subjects.Select(path => "signer " + Path.GetFileName(path)), fake.DriverCatalog.Calls);
         Assert.Equal(["amdpsp.inf_amd64_new", "rt640x64.inf_amd64_new"], fake.Drivers.CatalogFileCalls.Select(p => p.PackageId));
         Assert.DoesNotContain(fake.Drivers.Calls, call => call[0] == "/add-driver");
-        Assert.All(_journal.Load(result.BatchId!)!.Entries, e => Assert.Equal(DriverSource.WindowsUpdate, Snapshot(e).Source));
+        Assert.All(Journal.Load(result.BatchId!)!.Entries, e => Assert.Equal(DriverSource.WindowsUpdate, Snapshot(e).Source));
     }
 
     [Theory]
@@ -511,7 +515,7 @@ public sealed class DriverUpdateTests : IDisposable
         else
             Assert.Equal($"Windows Update offers \"Advanced Micro Devices Inc. - SecurityDevices - 5.46.0.0\", {reason}, so Zeroframe installs neither it "
                 + "nor the Update Catalog's AMD PSP driver.", skipped);
-        Assert.Empty(_journal.Load(result.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal((0, 0), (fake.WindowsUpdate.Downloads, fake.WindowsUpdate.Installs));
         Assert.Empty(fake.DriverCatalog.Calls);
         Assert.Empty(fake.Drivers.CatalogFileCalls);
@@ -549,7 +553,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.Equal([["/add-driver", Path.Combine(Path.GetDirectoryName(cab)!, "files", "amdpsp.inf"), "/install"]], fake.Drivers.Calls);
         Assert.Empty(fake.DriverCatalog.Present);
         Assert.Empty(fake.Drivers.Exports);
-        var saved = Snapshot(Assert.Single(_journal.Load(result.BatchId!)!.Entries));
+        var saved = Snapshot(Assert.Single(Journal.Load(result.BatchId!)!.Entries));
         Assert.Equal((DriverSource.Catalog, (OfferRecord?)null), (saved.Source, saved.Offer));
         Assert.Equal(new CatalogRecord(pin.Url, pin.Sha256, "amdpsp.inf", "5.46.0.0", Path.GetDirectoryName(cab)!), saved.Catalog! with { Manifest = null });
         // What pnputil was checked against: the pinned cab, and each pinned file in files\, as hashed right after expanding.
@@ -627,7 +631,7 @@ public sealed class DriverUpdateTests : IDisposable
         var result = engine.Apply([ReleasedRealtekLan], Confirmed);
 
         Assert.Equal(reason, Assert.Single(result.Tweaks).Skipped);
-        Assert.Empty(_journal.Load(result.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal(1, fake.WindowsUpdate.Searches);
         Assert.Empty(fake.DriverCatalog.Calls);
         Assert.Empty(fake.Drivers.CatalogFileCalls);
@@ -730,7 +734,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.StartsWith("Microsoft's Update Catalog package for the Realtek Ethernet driver isn't the one Zeroframe pins (", refused.Error, StringComparison.Ordinal);
         Assert.Contains(expected, refused.Error, StringComparison.Ordinal);
         Assert.EndsWith("), so nothing was installed.", refused.Error, StringComparison.Ordinal);
-        Assert.Empty(_journal.Load(result.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(result.BatchId!)!.Entries);
         // Nothing reached pnputil, no copy of the old driver was made, and the download and its files are gone.
         Assert.Empty(fake.Drivers.Calls);
         Assert.Empty(fake.DriverCatalog.Present);
@@ -752,7 +756,7 @@ public sealed class DriverUpdateTests : IDisposable
         var result = Engine(fake).Apply([ReleasedRealtekLan], Confirmed);
 
         Assert.Equal("expand couldn't unpack the driver's cab (1); nothing was installed.", Assert.Single(result.Tweaks).Error);
-        Assert.Empty(_journal.Load(result.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal("remove", fake.DriverCatalog.Calls[^1]);
         Assert.Empty(fake.DriverCatalog.Present);
         Assert.Empty(fake.Drivers.Manifests);
@@ -774,7 +778,7 @@ public sealed class DriverUpdateTests : IDisposable
         var result = Engine(fake).Apply([ReleasedRealtekLan], Confirmed);
 
         Assert.Equal(@"Access to the path 'C:\Windows\INF' is denied.", Assert.Single(result.Tweaks).Error);
-        Assert.Empty(_journal.Load(result.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(result.BatchId!)!.Entries);
         Assert.Single(fake.Drivers.Calls, c => c[0] == "/export-driver");
         Assert.Empty(fake.Drivers.Exports);
         Assert.Empty(fake.Drivers.Manifests);
@@ -823,7 +827,7 @@ public sealed class DriverUpdateTests : IDisposable
 
         Assert.Equal("Windows Update doesn't offer a newer Realtek Ethernet driver for this PC, and Zeroframe couldn't download it from Microsoft's Update Catalog: "
             + "Can't reach Microsoft's Update Catalog. Connect to the internet and run setup again.", result.Tweaks.Single(t => t.TweakId == ReleasedRealtekLan.Id).Skipped);
-        Assert.Equal([Other.Id], _journal.Load(result.BatchId!)!.Entries.Select(e => e.TweakId));
+        Assert.Equal([Other.Id], Journal.Load(result.BatchId!)!.Entries.Select(e => e.TweakId));
         Assert.Empty(fake.Drivers.Calls);
         Assert.Empty(fake.DriverCatalog.Present);
     }
@@ -845,7 +849,7 @@ public sealed class DriverUpdateTests : IDisposable
             + "Catalog's; nothing was installed.";
         Assert.Equal((reason, (string?)null, 0, false), (skipped.Skipped, skipped.Error, skipped.Changed, skipped.RebootNeeded));
         Assert.Equal(reason, steps.Single(s => s.Status == TweakStepStatus.Skipped).Message);
-        Assert.Equal(EntryStatus.RolledBack, Assert.Single(_journal.Load(result.BatchId!)!.Entries).Status);
+        Assert.Equal(EntryStatus.RolledBack, Assert.Single(Journal.Load(result.BatchId!)!.Entries).Status);
         Assert.Equal(["/add-driver", "/delete-driver"], fake.Drivers.Calls.Skip(1).Select(c => c[0]));
         Assert.Equal(["/delete-driver", "oem18.inf", "/uninstall"], fake.Drivers.Calls[^1]);
         // The staged package, the copy of the old driver and the download are all gone.
@@ -870,11 +874,11 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.Equal((0, false), (failed.Changed, failed.RebootNeeded));
         Assert.DoesNotContain(failed.Kept, k => k.Contains("restart", StringComparison.OrdinalIgnoreCase));
         // The device never left its driver, so nothing waits for a restart and nothing is left to undo.
-        var entry = Assert.Single(_journal.Load(result.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal((EntryStatus.RolledBack, true), (entry.Status, Snapshot(entry).NotInstalled));
         Assert.Empty(fake.Drivers.Exports);
         Assert.Empty(fake.DriverCatalog.Present);
-        Assert.Empty(engine.Revert(_journal.Load(result.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(result.BatchId!)!).Errors);
     }
 
     [Theory]
@@ -910,10 +914,10 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.Empty(fake.DriverCatalog.Present);
         if (gone)
             fake.Drivers.AddDevice(Nic, "oem14.inf");
-        engine.Revert(_journal.Load(result.BatchId!)!);
+        engine.Revert(Journal.Load(result.BatchId!)!);
         Assert.Single(fake.Drivers.Calls, c => c[0] == "/delete-driver");
         Assert.Equal(gone ? "10.56.119.2022" : "10.81.1.2026", fake.Drivers.Devices[Nic].Version);
-        Assert.DoesNotContain(_journal.Load(result.BatchId!)!.Entries, e => e.NeedsUndo);
+        Assert.DoesNotContain(Journal.Load(result.BatchId!)!.Entries, e => e.NeedsUndo);
     }
 
     [Fact]
@@ -928,13 +932,13 @@ public sealed class DriverUpdateTests : IDisposable
 
         Assert.True(Assert.Single(applied.Tweaks).RebootNeeded);
         Assert.True(applied.RebootNeeded);
-        var entry = Assert.Single(_journal.Load(applied.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(applied.BatchId!)!.Entries);
         Assert.Equal((EntryStatus.Applied, true, (InstalledDriver?)null), (entry.Status, Snapshot(entry).AwaitingRestart, Snapshot(entry).Installed));
         Assert.Empty(fake.DriverCatalog.Present);
         fake.Drivers.Restart();
         Assert.Equal(TweakState.Applied, engine.Evaluate(ReleasedRealtekLan).State);
         // Undone from what the device runs after the restart.
-        Assert.Equal(1, engine.Revert(_journal.Load(applied.BatchId!)!).Restored);
+        Assert.Equal(1, engine.Revert(Journal.Load(applied.BatchId!)!).Restored);
         Assert.Equal("10.56.119.2022", fake.Drivers.Devices[Nic].Version);
     }
 
@@ -951,20 +955,20 @@ public sealed class DriverUpdateTests : IDisposable
         var result = engine.Apply([ReleasedRealtekLan], Confirmed);
 
         Assert.Equal("pnputil /add-driver is still running after 5 minutes; Zeroframe left it to finish. Try again once it has.", Assert.Single(result.Tweaks).Error);
-        var entry = Assert.Single(_journal.Load(result.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal((EntryStatus.RevertFailed, true), (entry.Status, Snapshot(entry).InstallerRunning));
         // pnputil still reads the download, and the copy of the old driver stays for undo.
         Assert.NotEmpty(fake.DriverCatalog.Present);
         Assert.Contains(fake.Drivers.Exports.Keys, k => k.Contains("rt640x64.inf_amd64_old", StringComparison.Ordinal));
         Assert.Equal("pnputil is still installing the driver. Undo this again once it has finished.",
-            Assert.Single(engine.Revert(_journal.Load(result.BatchId!)!).Errors).Split(": ", 2)[1]);
+            Assert.Single(engine.Revert(Journal.Load(result.BatchId!)!).Errors).Split(": ", 2)[1]);
         Assert.DoesNotContain(fake.Drivers.Calls, call => call[0] == "/delete-driver");
 
         // It finishes, moving the device to the new driver, which undo then takes back.
         fake.Processes.Running.Remove("pnputil");
         fake.Drivers.FinishInstalls();
         Assert.Equal("10.79.50.1003", fake.Drivers.Devices[Nic].Version);
-        var reverted = engine.Revert(_journal.Load(result.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(result.BatchId!)!);
 
         Assert.Equal(1, reverted.Restored);
         Assert.Empty(reverted.Errors);
@@ -982,7 +986,7 @@ public sealed class DriverUpdateTests : IDisposable
         var applied = engine.Apply([PspFix, ReleasedRealtekLan], Confirmed);
         Assert.Equal(("5.46.0.0", "10.79.50.1003"), (fake.Drivers.Devices[Psp].Version, fake.Drivers.Devices[Nic].Version));
 
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Empty(reverted.Errors);
         Assert.Equal(1, reverted.Restored);
@@ -1004,7 +1008,7 @@ public sealed class DriverUpdateTests : IDisposable
         var engine = Engine(fake);
         var handler = (IOperationHandler)new DriverUpdateHandler(fake.Context);
         var batch = new JournalBatch { Id = "20261030-120000-0001", CreatedAt = DateTimeOffset.UtcNow, Machine = "PC", User = "me" };
-        _journal.CreateBatch(batch);
+        Journal.CreateBatch(batch);
         var op = ReleasedRealtekLan.Operations[0];
         var entry = new JournalEntry
         {
@@ -1012,13 +1016,13 @@ public sealed class DriverUpdateTests : IDisposable
             Snapshot = handler.Capture(op), At = DateTimeOffset.UtcNow, Status = EntryStatus.Pending,
         };
         batch.Entries.Add(entry);
-        _journal.SaveEntry(batch.Id, entry);
+        Journal.SaveEntry(batch.Id, entry);
         // pnputil installed it, and the run stopped before deleting the download.
         var catalog = Snapshot(entry).Catalog!;
         fake.Drivers.StageAndInstall(Path.Combine(catalog.Folder, "files", "rt640x64.inf"), catalog.Manifest!);
         Assert.NotEmpty(fake.DriverCatalog.Present);
 
-        var reverted = engine.Revert(_journal.Load(batch.Id)!);
+        var reverted = engine.Revert(Journal.Load(batch.Id)!);
 
         Assert.Empty(reverted.Errors);
         Assert.Equal(1, reverted.Restored);
@@ -1078,7 +1082,7 @@ public sealed class DriverUpdateTests : IDisposable
 
         Assert.Null(Assert.Single(result.Tweaks).Error);
         Assert.Equal("download " + DriverUpdates.Find("realtek-lan")!.Catalog[^1].Url, fake.DriverCatalog.Calls[1]);
-        Assert.Equal("rt640x64.inf", Snapshot(Assert.Single(_journal.Load(result.BatchId!)!.Entries)).Catalog!.Inf);
+        Assert.Equal("rt640x64.inf", Snapshot(Assert.Single(Journal.Load(result.BatchId!)!.Entries)).Catalog!.Inf);
     }
 
     [Theory]
@@ -1093,7 +1097,7 @@ public sealed class DriverUpdateTests : IDisposable
         fake.WindowsUpdate.Offers.Clear();
         var engine = Engine(fake);
         var applied = engine.Apply([ReleasedRealtekLan], Confirmed);
-        var batch = _journal.Load(applied.BatchId!)!;
+        var batch = Journal.Load(applied.BatchId!)!;
         var entry = Assert.Single(batch.Entries);
         var saved = Snapshot(entry);
         var catalog = saved.Catalog!;
@@ -1106,14 +1110,14 @@ public sealed class DriverUpdateTests : IDisposable
             _ => saved with { Offer = new OfferRecord("id", 1, "t", @"PCI\VEN_10EC&DEV_8168", "Realtek", null) },
         };
         entry.Snapshot = JsonSerializer.SerializeToNode(saved, ZeroframeJson.Options);
-        _journal.SaveEntry(batch.Id, entry);
+        Journal.SaveEntry(batch.Id, entry);
         var calls = fake.Drivers.Calls.Count;
 
-        var reverted = engine.Revert(_journal.Load(batch.Id)!);
+        var reverted = engine.Revert(Journal.Load(batch.Id)!);
 
         Assert.Equal(0, reverted.Restored);
         Assert.EndsWith("nothing was done.", Assert.Single(reverted.Errors), StringComparison.Ordinal);
-        Assert.Equal(EntryStatus.RevertFailed, Assert.Single(_journal.Load(batch.Id)!.Entries).Status);
+        Assert.Equal(EntryStatus.RevertFailed, Assert.Single(Journal.Load(batch.Id)!.Entries).Status);
         Assert.Equal(calls, fake.Drivers.Calls.Count);
         Assert.Equal("10.79.50.1003", fake.Drivers.Devices[Nic].Version);
     }
@@ -1144,8 +1148,8 @@ public sealed class DriverUpdateTests : IDisposable
 
         Assert.Equal("Windows Update didn't answer in 10 minutes; nothing was changed. Try again later.", Assert.Single(first.Tweaks).Skipped);
         Assert.Equal("Windows Update is still busy with Zeroframe's last request. Close Zeroframe and try again.", Assert.Single(second.Tweaks).Skipped);
-        Assert.Empty(_journal.Load(first.BatchId!)!.Entries);
-        Assert.Empty(_journal.Load(second.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(first.BatchId!)!.Entries);
+        Assert.Empty(Journal.Load(second.BatchId!)!.Entries);
         Assert.Equal(0, fake.WindowsUpdate.Installs);
     }
 
@@ -1158,7 +1162,7 @@ public sealed class DriverUpdateTests : IDisposable
         var offer = fake.WindowsUpdate.Offers[0].Offer;
         var batchId = TweakEngine.NewBatchId(TimeProvider.System);
         JournalEntry? during = null;
-        fake.WindowsUpdate.OnInstall = _ => during = Assert.Single(_journal.Load(batchId)!.Entries);
+        fake.WindowsUpdate.OnInstall = _ => during = Assert.Single(Journal.Load(batchId)!.Entries);
         var engine = Engine(fake);
 
         var result = engine.Apply([PspFix], Confirmed with { BatchId = batchId });
@@ -1173,7 +1177,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.Equal(["amdpsp.inf_amd64_old", "nvhda.inf_amd64_other", "rt640x64.inf_amd64_old"], saved.StoreBefore.Order(StringComparer.Ordinal));
         Assert.Null(saved.ExportInf);
 
-        var entry = Assert.Single(_journal.Load(batchId)!.Entries);
+        var entry = Assert.Single(Journal.Load(batchId)!.Entries);
         Assert.Equal(EntryStatus.Applied, entry.Status);
         var installed = Snapshot(entry).Installed;
         Assert.NotNull(installed);
@@ -1195,7 +1199,7 @@ public sealed class DriverUpdateTests : IDisposable
 
         var failed = Assert.Single(result.Tweaks);
         Assert.Equal(("Windows Update installed amdpspx.inf, not amdpsp.inf.", 0), (failed.Error, failed.Changed));
-        var entry = Assert.Single(_journal.Load(result.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal(EntryStatus.RolledBack, entry.Status);
         var installed = Snapshot(entry).Installed;
         Assert.NotNull(installed);
@@ -1219,7 +1223,7 @@ public sealed class DriverUpdateTests : IDisposable
         var applied = Engine(fake).Apply([tweak], Confirmed);
 
         Assert.Equal(((string?)null, (string?)null, 1), (Assert.Single(applied.Tweaks).Error, applied.Tweaks[0].Skipped, applied.Tweaks[0].Changed));
-        var entry = Assert.Single(_journal.Load(applied.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(applied.BatchId!)!.Entries);
         Assert.Equal(EntryStatus.Applied, entry.Status);
         Assert.True(Snapshot(entry).Installed!.Verified);
         Assert.Equal(offered.Store.PackageId, Assert.Single(fake.Drivers.CatalogFileCalls).PackageId);
@@ -1263,7 +1267,7 @@ public sealed class DriverUpdateTests : IDisposable
         var before = fake.Dump();
         var batchId = TweakEngine.NewBatchId(TimeProvider.System);
         JournalEntry? beforeDelete = null;
-        fake.Drivers.BeforeDelete = _ => beforeDelete = Assert.Single(_journal.Load(batchId)!.Entries);
+        fake.Drivers.BeforeDelete = _ => beforeDelete = Assert.Single(Journal.Load(batchId)!.Entries);
 
         var result = Engine(fake).Apply([tweak], Confirmed with { BatchId = batchId });
 
@@ -1278,7 +1282,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.NotNull(recorded);
         Assert.False(recorded.Verified);
         Assert.Equal(packageId, recorded.Package.PackageId);
-        var entry = Assert.Single(_journal.Load(batchId)!.Entries);
+        var entry = Assert.Single(Journal.Load(batchId)!.Entries);
         Assert.Equal(EntryStatus.RolledBack, entry.Status);
         Assert.False(Snapshot(entry).Installed!.Verified);
         Assert.Equal(packageId, Assert.Single(fake.Drivers.CatalogFileCalls).PackageId);
@@ -1329,18 +1333,18 @@ public sealed class DriverUpdateTests : IDisposable
             var applied = engine.Apply([tweak], Confirmed);
             Assert.Null(Assert.Single(applied.Tweaks).Error);
             batchId = applied.BatchId!;
-            Assert.True(Snapshot(Assert.Single(_journal.Load(batchId)!.Entries)).AwaitingRestart);
+            Assert.True(Snapshot(Assert.Single(Journal.Load(batchId)!.Entries)).AwaitingRestart);
             Assert.Empty(fake.Drivers.CatalogFileCalls);
             Assert.Empty(fake.DriverCatalog.Calls);
             fake.WindowsUpdate.Restart();
         }
         else
             batchId = Stopped(fake, tweak).Id;
-        Assert.Null(Snapshot(Assert.Single(_journal.Load(batchId)!.Entries)).Installed);
+        Assert.Null(Snapshot(Assert.Single(Journal.Load(batchId)!.Entries)).Installed);
         var catalog = SetCatalogTrust(fake, packageId, trust);
         fake.Drivers.Calls.Clear();
 
-        var reverted = engine.Revert(_journal.Load(batchId)!);
+        var reverted = engine.Revert(Journal.Load(batchId)!);
 
         Assert.Empty(reverted.Errors);
         var stays = keep && trust == "valid";
@@ -1368,13 +1372,13 @@ public sealed class DriverUpdateTests : IDisposable
     {
         var fake = ThisPc();
         var packageId = fake.WindowsUpdate.Offers[0].Package.Store.PackageId;
-        var batch = _journal.Load(Stopped(fake, PspFix).Id)!;
+        var batch = Journal.Load(Stopped(fake, PspFix).Id)!;
         Assert.Null(Snapshot(Assert.Single(batch.Entries)).Installed);
         var catalog = SetCatalogTrust(fake, packageId, "signer io");
         fake.Drivers.DeleteFails = "oem18.inf";
         fake.Drivers.Calls.Clear();
         JournalEntry? beforeDelete = null;
-        fake.Drivers.BeforeDelete = _ => beforeDelete = Assert.Single(_journal.Load(batch.Id)!.Entries);
+        fake.Drivers.BeforeDelete = _ => beforeDelete = Assert.Single(Journal.Load(batch.Id)!.Entries);
 
         var failed = Engine(fake).Revert(batch);
 
@@ -1386,7 +1390,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.NotNull(rejected);
         Assert.False(rejected.Verified);
         Assert.Equal(("oem18.inf", packageId), (rejected.Package.PublishedName, rejected.Package.PackageId));
-        var retryBatch = _journal.Load(batch.Id)!;
+        var retryBatch = Journal.Load(batch.Id)!;
         var retryEntry = Assert.Single(retryBatch.Entries);
         Assert.Equal(EntryStatus.RevertFailed, retryEntry.Status);
         Assert.Equal(rejected, Snapshot(retryEntry).Installed);
@@ -1413,7 +1417,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.Equal([["/delete-driver", "oem18.inf", "/uninstall"]], fake.Drivers.Calls);
         Assert.Equal("oem16.inf", fake.Drivers.Devices[Psp].PublishedInf);
         Assert.DoesNotContain(fake.Drivers.Store(), p => p.PackageId == packageId);
-        var revertedEntry = Assert.Single(_journal.Load(batch.Id)!.Entries);
+        var revertedEntry = Assert.Single(Journal.Load(batch.Id)!.Entries);
         Assert.Equal(EntryStatus.Reverted, revertedEntry.Status);
         Assert.False(DriverUpdateHandler.KeptOnUndo(revertedEntry));
     }
@@ -1423,12 +1427,12 @@ public sealed class DriverUpdateTests : IDisposable
     {
         var fake = ThisPc();
         var packageId = fake.WindowsUpdate.Offers[0].Package.Store.PackageId;
-        var batch = _journal.Load(Stopped(fake, PspFix).Id)!;
+        var batch = Journal.Load(Stopped(fake, PspFix).Id)!;
         var catalog = SetCatalogTrust(fake, packageId, "signer io");
         fake.Drivers.Calls.Clear();
         var before = fake.Dump();
         // Refuse the changed snapshot, not the write reporting an undo failure with the unchanged snapshot.
-        using (var connection = _db.Database.Open())
+        using (var connection = _db.Value.Database.Open())
         using (var command = connection.CreateCommand())
         {
             command.CommandText = """
@@ -1448,7 +1452,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.Equal([catalog], fake.DriverCatalog.SignerFiles);
         Assert.Empty(fake.Drivers.Calls);
         Assert.Equal(before, fake.Dump());
-        var entry = Assert.Single(_journal.Load(batch.Id)!.Entries);
+        var entry = Assert.Single(Journal.Load(batch.Id)!.Entries);
         Assert.Equal(EntryStatus.RevertFailed, entry.Status);
         Assert.Null(Snapshot(entry).Installed);
     }
@@ -1462,7 +1466,7 @@ public sealed class DriverUpdateTests : IDisposable
         var engine = Engine(fake);
         var applied = engine.Apply([PspFix], Confirmed);
         Assert.Null(Assert.Single(applied.Tweaks).Error);
-        var batch = _journal.Load(applied.BatchId!)!;
+        var batch = Journal.Load(applied.BatchId!)!;
         var entry = Assert.Single(batch.Entries);
         var saved = Snapshot(entry);
         Assert.True(saved.Installed!.Verified);
@@ -1473,8 +1477,8 @@ public sealed class DriverUpdateTests : IDisposable
             {
                 saved.InstanceId, saved.Previous, saved.StoreBefore, saved.Offer, saved.ExportInf, saved.At, saved.Installed,
             }, ZeroframeJson.Options);
-            _journal.SaveEntry(batch.Id, entry);
-            Assert.True(Snapshot(Assert.Single(_journal.Load(batch.Id)!.Entries)).Installed!.Verified);
+            Journal.SaveEntry(batch.Id, entry);
+            Assert.True(Snapshot(Assert.Single(Journal.Load(batch.Id)!.Entries)).Installed!.Verified);
         }
         SetCatalogTrust(fake, saved.Installed.Package.PackageId, "signer io");
         fake.Drivers.CatalogFileFailures[saved.Installed.Package.PackageId] = new IOException("The old trust cache is unavailable.");
@@ -1483,7 +1487,7 @@ public sealed class DriverUpdateTests : IDisposable
         fake.DriverCatalog.SignerFiles.Clear();
         Assert.True(DriverUpdateHandler.StaysOnUndo(entry));
 
-        var reverted = engine.Revert(_journal.Load(batch.Id)!);
+        var reverted = engine.Revert(Journal.Load(batch.Id)!);
 
         Assert.Empty(reverted.Errors);
         Assert.Equal(0, reverted.Restored);
@@ -1493,7 +1497,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.Empty(fake.DriverCatalog.Calls);
         Assert.Empty(fake.DriverCatalog.SignerFiles);
         Assert.Equal("5.46.0.0", fake.Drivers.Devices[Psp].Version);
-        Assert.True(DriverUpdateHandler.KeptOnUndo(Assert.Single(_journal.Load(batch.Id)!.Entries)));
+        Assert.True(DriverUpdateHandler.KeptOnUndo(Assert.Single(Journal.Load(batch.Id)!.Entries)));
     }
 
     [Theory]
@@ -1504,18 +1508,18 @@ public sealed class DriverUpdateTests : IDisposable
         var fake = ThisPc();
         var engine = Engine(fake);
         var applied = engine.Apply([PspFix], Confirmed);
-        var batch = _journal.Load(applied.BatchId!)!;
+        var batch = Journal.Load(applied.BatchId!)!;
         var entry = Assert.Single(batch.Entries);
         var saved = Snapshot(entry);
         entry.Snapshot = JsonSerializer.SerializeToNode(saved with { Installed = saved.Installed! with { Verified = false } }, ZeroframeJson.Options);
-        _journal.SaveEntry(batch.Id, entry);
+        Journal.SaveEntry(batch.Id, entry);
         SetCatalogTrust(fake, saved.Installed!.Package.PackageId, trust);
         fake.Drivers.CatalogFileCalls.Clear();
         fake.DriverCatalog.Calls.Clear();
         fake.DriverCatalog.SignerFiles.Clear();
         Assert.False(DriverUpdateHandler.StaysOnUndo(entry));
 
-        var reverted = engine.Revert(_journal.Load(batch.Id)!);
+        var reverted = engine.Revert(Journal.Load(batch.Id)!);
 
         Assert.Empty(reverted.Errors);
         Assert.Equal(1, reverted.Restored);
@@ -1544,7 +1548,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.NotNull(Assert.Single(applied.Tweaks).Error);
         Assert.Equal(1, applied.Tweaks[0].Changed);
         Assert.Empty(applied.Tweaks[0].Kept);
-        var entry = Assert.Single(_journal.Load(applied.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(applied.BatchId!)!.Entries);
         Assert.Equal(EntryStatus.RevertFailed, entry.Status);
         Assert.False(Snapshot(entry).Installed!.Verified);
         Assert.False(DriverUpdateHandler.StaysOnUndo(entry));
@@ -1554,7 +1558,7 @@ public sealed class DriverUpdateTests : IDisposable
         fake.DriverCatalog.Calls.Clear();
         fake.DriverCatalog.SignerFiles.Clear();
 
-        var retried = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var retried = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Empty(retried.Errors);
         Assert.Empty(retried.Kept);
@@ -1600,7 +1604,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.DoesNotContain(fake.Drivers.Calls, call => call[0] == "/delete-driver");
         Assert.True(fake.Drivers.Packages.ContainsKey("oem19.inf"));
         Assert.Equal(("oem19.inf", version), (fake.Drivers.Devices[instance].PublishedInf, fake.Drivers.Devices[instance].Version));
-        var entry = Assert.Single(_journal.Load(result.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal(EntryStatus.Reverted, entry.Status);
         Assert.Null(Snapshot(entry).Installed);
     }
@@ -1612,13 +1616,13 @@ public sealed class DriverUpdateTests : IDisposable
         var engine = Engine(fake);
         var applied = engine.Apply([ReleasedRealtekLan], Confirmed);
         // As an entry another version wrote, or one changed since, could say.
-        var batch = _journal.Load(applied.BatchId!)!;
+        var batch = Journal.Load(applied.BatchId!)!;
         var entry = Assert.Single(batch.Entries);
         var saved = Snapshot(entry);
         entry.Snapshot = JsonSerializer.SerializeToNode(saved with { StoreBefore = [.. saved.StoreBefore, saved.Installed!.Package.PackageId] }, ZeroframeJson.Options);
-        _journal.SaveEntry(batch.Id, entry);
+        Journal.SaveEntry(batch.Id, entry);
 
-        var reverted = engine.Revert(_journal.Load(batch.Id)!);
+        var reverted = engine.Revert(Journal.Load(batch.Id)!);
 
         Assert.Equal(0, reverted.Restored);
         Assert.EndsWith("It runs another driver now (10.79.50.1003); Zeroframe leaves it.", Assert.Single(reverted.Kept), StringComparison.Ordinal);
@@ -1636,7 +1640,7 @@ public sealed class DriverUpdateTests : IDisposable
         var fake = ThisPc();
         var engine = Engine(fake);
         var applied = engine.Apply([ReleasedRealtekLan], Confirmed);
-        var batch = _journal.Load(applied.BatchId!)!;
+        var batch = Journal.Load(applied.BatchId!)!;
         var entry = Assert.Single(batch.Entries);
         var saved = Snapshot(entry);
         var changed = saved;
@@ -1672,10 +1676,10 @@ public sealed class DriverUpdateTests : IDisposable
             error = "Found 2 such devices; Zeroframe updates this driver only on a PC with one; nothing was undone.";
         }
         entry.Snapshot = JsonSerializer.SerializeToNode(changed, ZeroframeJson.Options);
-        _journal.SaveEntry(batch.Id, entry);
+        Journal.SaveEntry(batch.Id, entry);
         var calls = fake.Drivers.Calls.Count;
 
-        var reverted = engine.Revert(_journal.Load(batch.Id)!);
+        var reverted = engine.Revert(Journal.Load(batch.Id)!);
 
         Assert.EndsWith(error, Assert.Single(reverted.Errors), StringComparison.Ordinal);
         Assert.Equal(calls, fake.Drivers.Calls.Count);
@@ -1691,7 +1695,7 @@ public sealed class DriverUpdateTests : IDisposable
         var result = Engine(fake).Apply([PspFix], Confirmed);
 
         Assert.Equal("Windows Update couldn't install it (0x8024200B).", Assert.Single(result.Tweaks).Error);
-        var entry = Assert.Single(_journal.Load(result.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal(EntryStatus.RolledBack, entry.Status);
         Assert.Null(Snapshot(entry).Installed);
         Assert.Empty(fake.Drivers.Calls);
@@ -1715,7 +1719,7 @@ public sealed class DriverUpdateTests : IDisposable
 
         var skipped = Assert.Single(result.Tweaks);
         Assert.Equal((reason, (string?)null, 0), (skipped.Skipped, skipped.Error, skipped.Changed));
-        Assert.Equal(EntryStatus.RolledBack, Assert.Single(_journal.Load(result.BatchId!)!.Entries).Status);
+        Assert.Equal(EntryStatus.RolledBack, Assert.Single(Journal.Load(result.BatchId!)!.Entries).Status);
         Assert.Equal(before, fake.Dump());
     }
 
@@ -1726,12 +1730,12 @@ public sealed class DriverUpdateTests : IDisposable
         var engine = Engine(fake);
         var applied = engine.Apply([PspFix], Confirmed);
 
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal(0, reverted.Restored);
         Assert.Empty(reverted.Errors);
         Assert.Equal([PspKept], reverted.Kept);
-        Assert.Equal(EntryStatus.Reverted, Assert.Single(_journal.Load(applied.BatchId!)!.Entries).Status);
+        Assert.Equal(EntryStatus.Reverted, Assert.Single(Journal.Load(applied.BatchId!)!.Entries).Status);
         Assert.Equal("5.46.0.0", fake.Drivers.Devices[Psp].Version);
         Assert.Empty(fake.Drivers.Calls);
     }
@@ -1747,7 +1751,7 @@ public sealed class DriverUpdateTests : IDisposable
         var engine = Engine(fake);
         var applied = engine.Apply([PspFix], Confirmed);
 
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal([PspKept], reverted.Kept);
         Assert.Equal(waiting, reverted.RebootNeeded);
@@ -1758,7 +1762,7 @@ public sealed class DriverUpdateTests : IDisposable
     {
         var fake = ThisPc();
         var applied = Engine(fake).Apply([PspFix, ReleasedRealtekLan], Confirmed);
-        var entries = _journal.Load(applied.BatchId!)!.Entries;
+        var entries = Journal.Load(applied.BatchId!)!.Entries;
         var psp = entries.Single(e => e.TweakId == PspFix.Id);
         var saved = Snapshot(psp);
 
@@ -1785,7 +1789,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.Equal("10.79.50.1003", fake.Drivers.Devices[Nic].Version);
 
         // This version undoes it from the journal entry, which names the driver's entry on Zeroframe's list.
-        var reverted = Engine(fake).Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = Engine(fake).Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal(1, reverted.Restored);
         Assert.Empty(reverted.Errors);
@@ -1804,7 +1808,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.Equal("10.79.50.1003", fake.Drivers.Devices[Nic].Version);
         var export = Assert.Single(fake.Drivers.Exports.Keys);
 
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal((1, false), (reverted.Restored, reverted.RebootNeeded));
         Assert.Empty(reverted.Errors);
@@ -1838,7 +1842,7 @@ public sealed class DriverUpdateTests : IDisposable
         {
             var failed = Assert.Single(applied.Tweaks);
             Assert.Equal(("Windows Update finished, but the device kept its driver; nothing changed.", 0), (failed.Error, failed.Changed));
-            Assert.Equal(EntryStatus.RolledBack, Assert.Single(_journal.Load(applied.BatchId!)!.Entries).Status);
+            Assert.Equal(EntryStatus.RolledBack, Assert.Single(Journal.Load(applied.BatchId!)!.Entries).Status);
             return;
         }
         if (how == "kept")
@@ -1849,11 +1853,11 @@ public sealed class DriverUpdateTests : IDisposable
         }
         fake.Drivers.RemoveExportFails = true;
 
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Empty(reverted.Errors);
         Assert.Equal(how == "undo" ? 1 : 0, reverted.Restored);
-        Assert.Equal(EntryStatus.Reverted, Assert.Single(_journal.Load(applied.BatchId!)!.Entries).Status);
+        Assert.Equal(EntryStatus.Reverted, Assert.Single(Journal.Load(applied.BatchId!)!.Entries).Status);
         Assert.Equal(how == "undo" ? "10.56.119.2022" : "10.80.1.1", fake.Drivers.Devices[Nic].Version);
     }
 
@@ -1867,7 +1871,7 @@ public sealed class DriverUpdateTests : IDisposable
         // Windows dropped the old package from its store.
         fake.Drivers.Packages.Remove("oem14.inf");
 
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal(1, reverted.Restored);
         Assert.Empty(reverted.Errors);
@@ -1887,11 +1891,11 @@ public sealed class DriverUpdateTests : IDisposable
         fake.Drivers.Packages.Remove("oem14.inf");
         fake.Drivers.Exports.Clear();
 
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal(0, reverted.Restored);
         Assert.EndsWith("nothing was undone. The new driver stays.", Assert.Single(reverted.Errors), StringComparison.Ordinal);
-        Assert.Equal(EntryStatus.RevertFailed, Assert.Single(_journal.Load(applied.BatchId!)!.Entries).Status);
+        Assert.Equal(EntryStatus.RevertFailed, Assert.Single(Journal.Load(applied.BatchId!)!.Entries).Status);
         Assert.DoesNotContain(fake.Drivers.Calls, call => call[0] == "/delete-driver");
         Assert.Equal("10.79.50.1003", fake.Drivers.Devices[Nic].Version);
     }
@@ -1907,7 +1911,7 @@ public sealed class DriverUpdateTests : IDisposable
             "Realtek", "10.80.1.1", new(2026, 5, 1));
         fake.Drivers.Install(Nic, "oem19.inf");
 
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal(0, reverted.Restored);
         Assert.Empty(reverted.Errors);
@@ -1932,25 +1936,25 @@ public sealed class DriverUpdateTests : IDisposable
         var export = Assert.Single(fake.Drivers.Exports.Keys);
         fake.Drivers.PickInsteadAfterDelete = "rtcx21x64.inf";
 
-        var first = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var first = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal(
             "Install Realtek Ethernet driver 10.79.50.1003 or newer from Windows Update or Microsoft's Update Catalog: Removed Windows Update's driver, but the device now runs "
             + "10.0.26100.1 rather than 10.56.119.2022. Undo again to retry, or in Device Manager: the device > Update driver > Browse my computer > "
             + "Let me pick > 10.56.119.2022.",
             Assert.Single(first.Errors));
-        Assert.Equal(EntryStatus.RevertFailed, Assert.Single(_journal.Load(applied.BatchId!)!.Entries).Status);
+        Assert.Equal(EntryStatus.RevertFailed, Assert.Single(Journal.Load(applied.BatchId!)!.Entries).Status);
         Assert.Equal([["/delete-driver", "oem18.inf", "/uninstall"], ["/add-driver", export, "/install"]], fake.Drivers.Calls.Skip(1));
 
         // Windows lets the device take the old driver now: the retry installs Zeroframe's copy and needs no delete.
         fake.Drivers.PickInsteadAfterDelete = null;
-        var retry = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var retry = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal(1, retry.Restored);
         Assert.Empty(retry.Errors);
         Assert.Equal(["/add-driver", export, "/install"], fake.Drivers.Calls[^1]);
         Assert.Single(fake.Drivers.Calls, call => call[0] == "/delete-driver");
-        Assert.Equal(EntryStatus.Reverted, Assert.Single(_journal.Load(applied.BatchId!)!.Entries).Status);
+        Assert.Equal(EntryStatus.Reverted, Assert.Single(Journal.Load(applied.BatchId!)!.Entries).Status);
         Assert.Equal(before, fake.Dump());
     }
 
@@ -1976,7 +1980,7 @@ public sealed class DriverUpdateTests : IDisposable
         fake.Drivers.Tamper(export);
         var calls = fake.Drivers.Calls.Count;
 
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         var changed = $"{export} changed after Zeroframe checked it, so Zeroframe doesn't give it to pnputil";
         Assert.EndsWith(where == "rollback"
@@ -1984,7 +1988,7 @@ public sealed class DriverUpdateTests : IDisposable
                 : $"Removed Windows Update's driver, but the device now runs 10.0.26100.1 rather than 10.56.119.2022, and Zeroframe's copy of the driver "
                     + $"from before changed since Zeroframe made it, so it can't be used again ({changed}). {ByHand}",
             Assert.Single(reverted.Errors), StringComparison.Ordinal);
-        Assert.Equal(EntryStatus.RevertFailed, Assert.Single(_journal.Load(applied.BatchId!)!.Entries).Status);
+        Assert.Equal(EntryStatus.RevertFailed, Assert.Single(Journal.Load(applied.BatchId!)!.Entries).Status);
         Assert.DoesNotContain(fake.Drivers.Calls.Skip(calls), call => call[0] == "/add-driver");
         Assert.Equal(where == "rollback" ? "10.79.50.1003" : "10.0.26100.1", fake.Drivers.Devices[Nic].Version);
     }
@@ -2001,19 +2005,19 @@ public sealed class DriverUpdateTests : IDisposable
         var engine = Engine(fake);
         var applied = engine.Apply([ReleasedRealtekLan], Confirmed);
         // The entry as an earlier build saved it: no exportManifest at all.
-        var batch = _journal.Load(applied.BatchId!)!;
+        var batch = Journal.Load(applied.BatchId!)!;
         var entry = Assert.Single(batch.Entries);
         var old = JsonSerializer.SerializeToNode(Snapshot(entry), ZeroframeJson.Options)!.AsObject();
         Assert.True(old.Remove("exportManifest"));
         entry.Snapshot = old;
-        _journal.SaveEntry(batch.Id, entry);
+        Journal.SaveEntry(batch.Id, entry);
         if (how == "gone")
             fake.Drivers.Packages.Remove("oem14.inf");
         if (how == "didn't come back")
             fake.Drivers.PickInsteadAfterDelete = "rtcx21x64.inf";
         var calls = fake.Drivers.Calls.Count;
 
-        var reverted = engine.Revert(_journal.Load(batch.Id)!);
+        var reverted = engine.Revert(Journal.Load(batch.Id)!);
 
         Assert.DoesNotContain(fake.Drivers.Calls.Skip(calls), call => call[0] == "/add-driver");
         if (how == "still staged")
@@ -2060,7 +2064,7 @@ public sealed class DriverUpdateTests : IDisposable
         var engine = Engine(fake);
         var batch = Stopped(fake, PspFix, ReleasedRealtekLan);
 
-        var reverted = engine.Revert(_journal.Load(batch.Id)!);
+        var reverted = engine.Revert(Journal.Load(batch.Id)!);
 
         // The Realtek package came after the snapshot, so it is Windows Update's and comes off; the PSP fix checks out and stays.
         Assert.Empty(reverted.Errors);
@@ -2082,11 +2086,11 @@ public sealed class DriverUpdateTests : IDisposable
         var export = Assert.Single(fake.Drivers.Exports.Keys);
         fake.Drivers.PickInsteadAfterDelete = "rtcx21x64.inf";
         Assert.EndsWith("rather than 10.56.119.2022. Undo again to retry, or in Device Manager: the device > Update driver > Browse my computer > Let me pick > 10.56.119.2022.",
-            Assert.Single(engine.Revert(_journal.Load(batch.Id)!).Errors), StringComparison.Ordinal);
+            Assert.Single(engine.Revert(Journal.Load(batch.Id)!).Errors), StringComparison.Ordinal);
 
         // The entry doesn't say what was installed, but the first undo recorded that it removed it.
         fake.Drivers.PickInsteadAfterDelete = null;
-        var retry = engine.Revert(_journal.Load(batch.Id)!);
+        var retry = engine.Revert(Journal.Load(batch.Id)!);
 
         Assert.Equal((1, 0), (retry.Restored, retry.Kept.Count));
         Assert.Empty(retry.Errors);
@@ -2109,11 +2113,11 @@ public sealed class DriverUpdateTests : IDisposable
         fake.Drivers.Packages.Remove("oem18.inf");
         var calls = fake.Drivers.Calls.Count;
 
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Empty(reverted.Errors);
         Assert.EndsWith("It runs another driver now (10.81.0.0); Zeroframe leaves it.", Assert.Single(reverted.Kept), StringComparison.Ordinal);
-        Assert.Equal(EntryStatus.Reverted, Assert.Single(_journal.Load(applied.BatchId!)!.Entries).Status);
+        Assert.Equal(EntryStatus.Reverted, Assert.Single(Journal.Load(applied.BatchId!)!.Entries).Status);
         Assert.Equal(calls, fake.Drivers.Calls.Count);
         Assert.Equal("10.81.0.0", fake.Drivers.Devices[Nic].Version);
         Assert.Empty(fake.Drivers.Exports);
@@ -2132,7 +2136,7 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.True(Assert.Single(applied.Tweaks).RebootNeeded);
         Assert.True(applied.RebootNeeded);
         fake.Drivers.DeleteNeedsRestart = true;
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
         Assert.Equal((1, true), (reverted.Restored, reverted.RebootNeeded));
 
         // A device that switches at the restart: in place once Windows started again, and undone from what it runs then.
@@ -2141,12 +2145,12 @@ public sealed class DriverUpdateTests : IDisposable
         var laterEngine = Engine(later);
         var waiting = laterEngine.Apply([ReleasedRealtekLan], Confirmed);
         Assert.True(waiting.RebootNeeded);
-        var entry = Assert.Single(_journal.Load(waiting.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(waiting.BatchId!)!.Entries);
         Assert.Equal(EntryStatus.Applied, entry.Status);
         Assert.Equal((true, (InstalledDriver?)null), (Snapshot(entry).AwaitingRestart, Snapshot(entry).Installed));
         later.WindowsUpdate.Restart();
         Assert.Equal(TweakState.Applied, laterEngine.Evaluate(ReleasedRealtekLan).State);
-        Assert.Equal(1, laterEngine.Revert(_journal.Load(waiting.BatchId!)!).Restored);
+        Assert.Equal(1, laterEngine.Revert(Journal.Load(waiting.BatchId!)!).Restored);
         Assert.Equal("10.56.119.2022", later.Drivers.Devices[Nic].Version);
     }
 
@@ -2170,11 +2174,11 @@ public sealed class DriverUpdateTests : IDisposable
         Assert.Equal("10.56.119.2022", fake.Drivers.Devices[Nic].Version);
 
         // The device runs its old driver until the restart, which would then move it to the new one with nothing to undo.
-        var early = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var early = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal(0, early.Restored);
         Assert.EndsWith(RestartFirst, Assert.Single(early.Errors), StringComparison.Ordinal);
-        Assert.Equal(EntryStatus.RevertFailed, Assert.Single(_journal.Load(applied.BatchId!)!.Entries).Status);
+        Assert.Equal(EntryStatus.RevertFailed, Assert.Single(Journal.Load(applied.BatchId!)!.Entries).Status);
         Assert.Single(fake.Drivers.Exports);
         Assert.DoesNotContain(fake.Drivers.Calls, call => call[0] == "/delete-driver");
 
@@ -2183,7 +2187,7 @@ public sealed class DriverUpdateTests : IDisposable
         else
             fake.WindowsUpdate.Restart();
         Assert.Equal("10.79.50.1003", fake.Drivers.Devices[Nic].Version);
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal(1, reverted.Restored);
         Assert.Empty(reverted.Errors);
@@ -2200,12 +2204,12 @@ public sealed class DriverUpdateTests : IDisposable
         // Never told that the install waits for a restart.
         var batch = Stopped(fake, ReleasedRealtekLan);
 
-        var early = engine.Revert(_journal.Load(batch.Id)!);
+        var early = engine.Revert(Journal.Load(batch.Id)!);
 
         Assert.EndsWith(RestartFirst, Assert.Single(early.Errors), StringComparison.Ordinal);
         Assert.DoesNotContain(fake.Drivers.Calls, call => call[0] == "/delete-driver");
         fake.WindowsUpdate.Restart();
-        var reverted = engine.Revert(_journal.Load(batch.Id)!);
+        var reverted = engine.Revert(Journal.Load(batch.Id)!);
         Assert.Equal(1, reverted.Restored);
         Assert.Empty(reverted.Errors);
         Assert.Equal("10.56.119.2022", fake.Drivers.Devices[Nic].Version);
@@ -2222,7 +2226,7 @@ public sealed class DriverUpdateTests : IDisposable
         var result = Engine(fake).Apply([ReleasedRealtekLan], Confirmed);
 
         Assert.Equal("Windows Update finished, but the device kept its driver; nothing changed.", Assert.Single(result.Tweaks).Error);
-        var entry = Assert.Single(_journal.Load(result.BatchId!)!.Entries);
+        var entry = Assert.Single(Journal.Load(result.BatchId!)!.Entries);
         Assert.Equal((EntryStatus.RolledBack, true), (entry.Status, Snapshot(entry).NotInstalled));
         Assert.Empty(fake.Drivers.Exports);
         Assert.Equal("10.56.119.2022", fake.Drivers.Devices[Nic].Version);
@@ -2248,11 +2252,11 @@ public sealed class DriverUpdateTests : IDisposable
         // Made again in this run, so it isn't listed to check.
         Assert.Empty(applied.Recheck);
 
-        var reverted = engine.Revert(_journal.Load(applied.BatchId!)!);
+        var reverted = engine.Revert(Journal.Load(applied.BatchId!)!);
 
         Assert.Equal(2, reverted.Restored);
         Assert.Empty(reverted.Errors);
-        Assert.All(_journal.Load(applied.BatchId!)!.Entries, e => Assert.Equal(EntryStatus.Reverted, e.Status));
+        Assert.All(Journal.Load(applied.BatchId!)!.Entries, e => Assert.Equal(EntryStatus.Reverted, e.Status));
         Assert.Equal(("oem14.inf", "10.56.119.2022"), (fake.Drivers.Devices[Nic].PublishedInf, fake.Drivers.Devices[Nic].Version));
         // Green Ethernet goes back to what the new driver left, the value it changed.
         Assert.Equal("1", fake.NetAdapters.Get("EnableGreenEthernet").Single().Value);
@@ -2295,7 +2299,7 @@ public sealed class DriverUpdateTests : IDisposable
         var result = engine.Apply([ReleasedRealtekLan], Confirmed);
 
         Assert.NotNull(Assert.Single(result.Tweaks).Skipped);
-        Assert.Equal(EntryStatus.RolledBack, Assert.Single(_journal.Load(result.BatchId!)!.Entries).Status);
+        Assert.Equal(EntryStatus.RolledBack, Assert.Single(Journal.Load(result.BatchId!)!.Entries).Status);
         Assert.Empty(result.Recheck);
     }
 
@@ -2469,7 +2473,7 @@ public sealed class DriverUpdateTests : IDisposable
         return fake;
     }
 
-    private TweakEngine Engine(FakePlatform fake) => new(fake.Context, _journal);
+    private TweakEngine Engine(FakePlatform fake) => new(fake.Context, Journal);
 
     /// <summary>
     /// A batch as a run that stopped during each tweak's install leaves it: saved before installing, never told what was
@@ -2479,7 +2483,7 @@ public sealed class DriverUpdateTests : IDisposable
     {
         var handler = (IOperationHandler)new DriverUpdateHandler(fake.Context);
         var batch = new JournalBatch { Id = "20261029-120000-0001", CreatedAt = DateTimeOffset.UtcNow, Machine = "PC", User = "me" };
-        _journal.CreateBatch(batch);
+        Journal.CreateBatch(batch);
         foreach (var tweak in tweaks)
         {
             var op = tweak.Operations[0];
@@ -2489,7 +2493,7 @@ public sealed class DriverUpdateTests : IDisposable
                 Snapshot = handler.Capture(op), At = DateTimeOffset.UtcNow, Status = EntryStatus.Pending,
             };
             batch.Entries.Add(entry);
-            _journal.SaveEntry(batch.Id, entry);
+            Journal.SaveEntry(batch.Id, entry);
             var offer = Snapshot(entry).Offer!;
             fake.WindowsUpdate.Install(offer.UpdateId, offer.Revision);
         }

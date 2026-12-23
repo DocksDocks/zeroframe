@@ -34,7 +34,7 @@
     "test/rpc.test.tsx",
     "test/history.test.tsx",
     "test/optimize.test.tsx",
-    "test/apply-flow-phases.test.ts"
+    "test/apply-flow.test.ts"
   ],
   "include": []
 }

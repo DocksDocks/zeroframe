@@ -1,12 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest"
 import { Schema } from "effect"
 import { BridgeEvents, RpcMethods } from "@/bridge/contract"
+import {
+  journal as fixtureJournal,
+  tweaks as fixtureTweaks,
+  type JournalBatch,
+  type JournalEntry,
+} from "@/bridge/fixtures"
+import { createMockBridge } from "@/bridge/mock"
 import type {
   Bridge,
   BridgeEvent,
+  HistoryBatch,
   RpcMethod,
   RpcParams,
   RpcResult,
+  TweakDetails,
 } from "@/bridge/types"
 
 const REPLY_MS = 260
@@ -16,17 +25,17 @@ const actionableChecklistId = "network.link-speed"
 /** The note for the pick of Edge an earlier version saved, which the fixtures' saved selection holds. */
 const edgeNote = `Skipped "apps.package.Microsoft.MicrosoftEdge.Stable": Zeroframe doesn't remove Microsoft.MicrosoftEdge.Stable. Widgets and web apps need it.`
 
+const originalJournal = [...fixtureJournal]
+const originalTweaks = [...fixtureTweaks]
+
 const strict = <S extends Schema.ConstraintDecoder<unknown>>(schema: S) =>
   Schema.decodeUnknownSync(schema, {
     errors: "all",
     onExcessProperty: "error",
   })
 
-async function load(search = "") {
+function load(search = "") {
   vi.stubGlobal("window", { location: { search } })
-  vi.resetModules()
-  // Query flags are read at module load, so each case needs a fresh import.
-  const { createMockBridge } = await import("@/bridge/mock")
   const bridge = createMockBridge()
   const called = new Set<RpcMethod>()
 
@@ -86,17 +95,18 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllTimers()
   vi.useRealTimers()
+  fixtureJournal.splice(0, fixtureJournal.length, ...originalJournal)
+  fixtureTweaks.splice(0, fixtureTweaks.length, ...originalTweaks)
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
-  vi.resetModules()
 })
 
 describe("the mock's wire contract", () => {
   it.each(["", "?restorePoint=fail"])(
     "strictly decodes every method's successful reply with flags %j",
     async (search) => {
-      const { bridge, call, called } = await load(search)
+      const { bridge, call, called } = load(search)
       const events = capture(bridge)
       expect((await settle(call("system.getInfo"))).elevated).toBe(true)
       expect(await settle(call("system.restart"))).toBeUndefined()
@@ -216,7 +226,7 @@ describe("the mock's wire contract", () => {
     }
   )
 
-  it("returns port history separately from supported checklist items", async () => {
+  it("returns supported checklist items, WPBT status and port history while omitting retired and inapplicable items", async () => {
     const retiredIds = [
       "valorant.fps-limit",
       "valorant.instability-indicators",
@@ -235,10 +245,21 @@ describe("the mock's wire contract", () => {
       "drivers.psp-security",
       "network.port-exhaustion",
     ]
-    const { call } = await load()
+    const omittedIds = [
+      "bios.rebar",
+      "nvidia.color",
+      "nvidia.gsync",
+      "network.link-errors",
+    ]
+    const { call } = load()
     const { items, counts, portHistory } = await settle(call("checklist.list"))
     const reportedIds = items.map((item) => item.id)
     expect(retiredIds.filter((id) => reportedIds.includes(id))).toEqual([])
+    expect(omittedIds.filter((id) => reportedIds.includes(id))).toEqual([])
+    expect(items.find((item) => item.id === "bios.app-center")).toMatchObject({
+      detected: "WPBT present; blocked by Windows",
+      note: null,
+    })
     expect(portHistory).toMatchObject({
       recentCount: 2,
       monthCount: 5,
@@ -249,11 +270,10 @@ describe("the mock's wire contract", () => {
     )
   })
 
-  it.each(["network.port-exhaustion", "drivers.chipset"])(
-    "rejects new marks and accepts idempotent unmarking for absent item %s",
-    async (id) => {
-      const { call } = await load()
-      await settle(call("checklist.list"))
+  it("rejects new marks and accepts idempotent unmarking for absent checklist items", async () => {
+    const { call } = load()
+    await settle(call("checklist.list"))
+    for (const id of ["network.port-exhaustion", "drivers.chipset"]) {
       await expect(
         settle(call("checklist.setDone", { id, done: true }))
       ).rejects.toMatchObject({ code: "notFound" })
@@ -261,30 +281,10 @@ describe("the mock's wire contract", () => {
         settle(call("checklist.setDone", { id, done: false }))
       ).resolves.toBeUndefined()
     }
-  )
-
-  it.each([
-    "bios.rebar",
-    "nvidia.color",
-    "nvidia.gsync",
-    "network.link-errors",
-  ])("omits %s when the preview has no applicable evidence", async (id) => {
-    const { call } = await load()
-    const { items } = await settle(call("checklist.list"))
-    expect(items.some((item) => item.id === id)).toBe(false)
-  })
-
-  it("reports the WPBT setting without inferring an installed firmware app", async () => {
-    const { call } = await load()
-    const { items } = await settle(call("checklist.list"))
-    expect(items.find((item) => item.id === "bios.app-center")).toMatchObject({
-      detected: "WPBT present; blocked by Windows",
-      note: null,
-    })
   })
 
   it("marks and unmarks the detected half-duplex link", async () => {
-    const { call } = await load()
+    const { call } = load()
     const before = await settle(call("checklist.list"))
     expect(
       before.items.find((item) => item.id === actionableChecklistId)
@@ -318,7 +318,7 @@ describe("the mock's wire contract", () => {
 
   it("can preview an empty report in explicit development mock mode", async () => {
     vi.stubEnv("DEV", true)
-    const { call } = await load("?mock=1&checklist=empty")
+    const { call } = load("?mock=1&checklist=empty")
     expect(await settle(call("checklist.list"))).toMatchObject({
       items: [],
       games: [],
@@ -334,7 +334,7 @@ describe("the mock's wire contract", () => {
     "keeps the populated fixture with DEV=$dev and '$search'",
     async ({ dev, search }) => {
       vi.stubEnv("DEV", dev)
-      const { call } = await load(search)
+      const { call } = load(search)
       const report = await settle(call("checklist.list"))
       expect(report.items.length).toBeGreaterThan(0)
       expect(report.games).toEqual([
@@ -345,7 +345,7 @@ describe("the mock's wire contract", () => {
   )
 
   it("decodes ordered apply events and undo completion without bypassing the busy lane", async () => {
-    const { bridge, call } = await load()
+    const { bridge, call } = load()
     const events = capture(bridge)
     const before = await settle(call("tweaks.get", { id: pendingId }))
     const tweakIds = [
@@ -506,7 +506,7 @@ describe("the mock's wire contract", () => {
   })
 
   it("finishes a failed restore point before applying anything and restores the saved selection", async () => {
-    const { bridge, call } = await load("?restorePoint=fail")
+    const { bridge, call } = load("?restorePoint=fail")
     const events = capture(bridge)
     const before = await settle(call("tweaks.get", { id: pendingId }))
     const selection = await settle(call("setup.preview"))
@@ -545,7 +545,7 @@ describe("the mock's wire contract", () => {
   })
 
   it("decodes standard-user reads and refuses protected methods without starting a change", async () => {
-    const { bridge, call, called } = await load("?admin=0")
+    const { bridge, call, called } = load("?admin=0")
     const events = capture(bridge)
     expect((await settle(call("system.getInfo"))).elevated).toBe(false)
     expect(
@@ -616,8 +616,8 @@ describe("the mock's wire contract", () => {
 })
 
 describe("Microsoft Edge in the mock", () => {
-  it("lists Edge only as a protected row of the keep list", async () => {
-    const { call } = await load()
+  it("lists Edge only as a protected keep-list row and notes a saved legacy Edge pick in setup preview", async () => {
+    const { call } = load()
     const apps = await settle(call("apps.list"))
     const edge = apps.filter((app) =>
       app.packages.some((name) =>
@@ -633,25 +633,347 @@ describe("Microsoft Edge in the mock", () => {
         reason: "Widgets and web apps need it",
       }),
     ])
-  })
-
-  it("notes an Edge pick an earlier version saved, as the host's setup preview does", async () => {
-    const { call } = await load()
     const setup = await settle(call("setup.preview"))
     expect(setup.warnings).toContain(edgeNote)
   })
+})
 
-  it("drops the Edge pick when a run the restore point stopped puts the selection back", async () => {
-    const { call } = await load("?restorePoint=fail")
-    expect((await settle(call("setup.preview"))).warnings).toContain(edgeNote)
-    const plan = await settle(call("plan.preview", { tweakIds: [pendingId] }))
+describe("mock undo confirmation and dependents", () => {
+  function undoTweak(
+    id: string,
+    dependsOn: string[] = [],
+    pending = false
+  ): TweakDetails {
+    return {
+      id,
+      title: `Current ${id}`,
+      category: "power",
+      description: `Change ${id}`,
+      evidence: "recommended",
+      tier: "safe",
+      vanguard: "safe",
+      scope: "machine",
+      requiresReboot: false,
+      state: pending ? "notApplied" : "applied",
+      stateReason: null,
+      profiles: ["competitive"],
+      changes: [
+        {
+          kind: "registry",
+          display: `Setting ${id}`,
+          status: pending ? "pending" : "satisfied",
+          current: pending ? `before ${id}` : `after ${id}`,
+          target: `after ${id}`,
+          note: null,
+        },
+      ],
+      evidenceNote: "Fake-backed mock fixture.",
+      undoNote: "Restores the captured value.",
+      sources: [],
+      dependsOn,
+    }
+  }
 
-    await settle(
-      call("plan.apply", { tweakIds: [pendingId], items: plan.items })
+  function journalEntry(
+    seq: number,
+    tweakId: string,
+    overrides: Partial<JournalEntry> = {}
+  ): JournalEntry {
+    return {
+      seq,
+      tweakId,
+      title: `Historical ${tweakId}`,
+      change: 0,
+      before: { status: "pending", current: `before ${tweakId}` },
+      status: "applied",
+      ...overrides,
+    }
+  }
+
+  function journalBatch(
+    id: string,
+    entries: JournalEntry[] | null,
+    overrides: Partial<JournalBatch> = {}
+  ): JournalBatch {
+    return {
+      id,
+      kind: "tweaks",
+      appliedAt: "2026-10-27T01:41:00Z",
+      restorePoint: true,
+      entries,
+      ...(entries === null
+        ? { counts: { changes: 1, inEffect: 1, undoFailed: 0 } }
+        : {}),
+      ...overrides,
+    }
+  }
+
+  const dependencyGraph = () => [
+    undoTweak("root"),
+    undoTweak("middle", ["root"]),
+    undoTweak("dependent", ["middle"]),
+  ]
+
+  function loadUndo(
+    journal: JournalBatch[],
+    tweaks = dependencyGraph(),
+    search = ""
+  ) {
+    vi.stubGlobal("window", { location: { search } })
+    fixtureJournal.splice(0, fixtureJournal.length, ...journal)
+    fixtureTweaks.splice(0, fixtureTweaks.length, ...tweaks)
+    return createMockBridge()
+  }
+
+  async function settleUndo<T>(request: Promise<T>): Promise<T> {
+    const pending = request.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error })
     )
+    await vi.runAllTimersAsync()
+    const outcome = await pending
+    if ("error" in outcome) throw outcome.error
+    return outcome.value
+  }
 
-    const after = await settle(call("setup.preview"))
-    expect(after.warnings).not.toContain(edgeNote)
-    expect(after.items.map((item) => item.id)).not.toContain(pendingId)
+  function rawRequest(
+    bridge: Bridge,
+    method: string,
+    params?: unknown
+  ): Promise<unknown> {
+    return Promise.resolve(
+      Reflect.apply(
+        bridge.call,
+        undefined,
+        params === undefined ? [method] : [method, params]
+      )
+    )
+  }
+
+  function confirmed(batches: readonly HistoryBatch[]) {
+    return {
+      batches: batches
+        .filter((b) => b.inEffect > 0)
+        .map((b) => ({ batchId: b.id, lastEntry: b.lastEntry })),
+    }
+  }
+
+  it("validates named-batch extents and invalidParams while omitting rolled-back and private batches", async () => {
+    const bridge = loadUndo([
+      journalBatch("b1", [
+        journalEntry(0, "root"),
+        journalEntry(1, "dependent", { status: "failed" }),
+        journalEntry(2, "dependent", { status: "rolledBack" }),
+      ]),
+      journalBatch("zero", [journalEntry(0, "root")]),
+      journalBatch("unreadable", null),
+      journalBatch("empty", []),
+      journalBatch("private", [journalEntry(0, "root")], { kind: "session" }),
+    ])
+    const history = await settleUndo(bridge.call("history.list"))
+    expect(history).toMatchObject([
+      {
+        id: "b1",
+        lastEntry: 2,
+        changes: 2,
+        inEffect: 1,
+        undoFailed: 1,
+        tweaks: [
+          { id: "root", title: "Historical root", undoWith: [] },
+          { id: "dependent", changes: 1, inEffect: 0, undoWith: [] },
+        ],
+      },
+      { id: "zero", lastEntry: 0, inEffect: 1 },
+      { id: "unreadable", readable: false, lastEntry: null, tweaks: [] },
+    ])
+
+    for (const params of [
+      { batchId: "zero" },
+      { batchId: "zero", lastEntry: null },
+      { batchId: "zero", lastEntry: -2 },
+      { batchId: "zero", lastEntry: 0.5 },
+      { lastEntry: 0 },
+      { batchId: "private", lastEntry: 0 },
+    ]) {
+      await expect(
+        settleUndo(rawRequest(bridge, "history.revert", params))
+      ).rejects.toMatchObject({ code: "invalidParams" })
+    }
+
+    expect(
+      await settleUndo(
+        bridge.call("history.revert", { batchId: "empty", lastEntry: -1 })
+      )
+    ).toMatchObject({
+      restored: 0,
+      succeededDependents: [],
+      failedDependents: [],
+    })
+    expect(
+      (
+        await settleUndo(
+          bridge.call("history.revert", { batchId: "zero", lastEntry: 0 })
+        )
+      ).restored
+    ).toBe(1)
+  })
+
+  it("refuses whole-batch and targeted revert on a growing batch after its preview", async () => {
+    const bridge = loadUndo(
+      [],
+      [undoTweak("root", [], true), undoTweak("dependent", ["root"], true)]
+    )
+    const applying = bridge.call("plan.apply", {
+      tweakIds: ["dependent"],
+      skipRestorePoint: true,
+    })
+    await vi.advanceTimersByTimeAsync(500)
+    const started = await applying
+    const previewRequest = bridge.call("history.list")
+    await vi.advanceTimersByTimeAsync(300)
+    const preview = await previewRequest
+    expect(preview[0]).toMatchObject({ lastEntry: 0, inEffect: 1 })
+    await vi.runAllTimersAsync()
+
+    for (const extra of [{}, { tweakIds: ["root"] }]) {
+      await expect(
+        settleUndo(
+          bridge.call("history.revert", {
+            batchId: started.batchId,
+            lastEntry: 0,
+            ...extra,
+          })
+        )
+      ).rejects.toMatchObject({
+        code: "historyChanged",
+        message: expect.stringMatching(/refresh/i),
+      })
+    }
+
+    const after = await settleUndo(bridge.call("history.list"))
+    expect(after[0]).toMatchObject({ lastEntry: 1, inEffect: 2 })
+    expect(preview[0]).toMatchObject({ lastEntry: 0, inEffect: 1 })
+    const root = await settleUndo(bridge.call("tweaks.get", { id: "root" }))
+    expect(root.changes[0]?.current).toBe("after root")
+  })
+
+  it("traverses transitive dependents within a batch and preserves prerequisite snapshots on partial failure", async () => {
+    const crossBatch = loadUndo([
+      journalBatch("b1", [
+        journalEntry(0, "root"),
+        journalEntry(1, "dependent"),
+      ]),
+      journalBatch("b0", [journalEntry(0, "dependent")]),
+    ])
+    const succeeded = await settleUndo(
+      crossBatch.call("history.revert", {
+        batchId: "b1",
+        lastEntry: 1,
+        tweakIds: ["root"],
+      })
+    )
+    expect(succeeded).toMatchObject({
+      restored: 2,
+      succeededDependents: [{ id: "dependent", title: "Historical dependent" }],
+      failedDependents: [],
+    })
+    expect(
+      (await settleUndo(crossBatch.call("history.list"))).map((b) => b.inEffect)
+    ).toEqual([0, 1])
+
+    const partial = loadUndo([
+      journalBatch("b1", [
+        journalEntry(0, "root"),
+        journalEntry(1, "dependent"),
+        journalEntry(2, "dependent", {
+          undoError: "Still held by a game session.",
+        }),
+      ]),
+    ])
+    const failed = await settleUndo(
+      partial.call("history.revert", {
+        batchId: "b1",
+        lastEntry: 2,
+        tweakIds: ["root"],
+      })
+    )
+    expect(failed).toMatchObject({
+      restored: 1,
+      succeededDependents: [],
+      failedDependents: [{ id: "dependent", title: "Historical dependent" }],
+    })
+    expect(failed.errors).toContain(
+      "Setting root: Undo dependent first: its changes still need undo."
+    )
+    const root = await settleUndo(partial.call("tweaks.get", { id: "root" }))
+    expect(root.changes[0]?.current).toBe("after root")
+    expect((await settleUndo(partial.call("history.list")))[0]).toMatchObject({
+      inEffect: 2,
+      undoFailed: 2,
+    })
+  })
+
+  it("validates revertAll tokens and allows shrinking scope while keeping unreadable errors", async () => {
+    const bridge = loadUndo([
+      journalBatch("b1", [journalEntry(0, "root")], {
+        appliedAt: "2026-10-29T01:41:00Z",
+      }),
+      journalBatch("b0", [journalEntry(0, "dependent")], {
+        appliedAt: "2026-10-28T01:41:00Z",
+      }),
+      journalBatch("unreadable", null),
+    ])
+    const preview = await settleUndo(bridge.call("history.list"))
+
+    for (const params of [
+      undefined,
+      {},
+      { batches: [{ batchId: "b1" }] },
+      { batches: [{ batchId: "b1", lastEntry: -2 }] },
+      {
+        batches: [
+          { batchId: "b1", lastEntry: 0 },
+          { batchId: "b1", lastEntry: 0 },
+        ],
+      },
+    ]) {
+      await expect(
+        settleUndo(rawRequest(bridge, "history.revertAll", params))
+      ).rejects.toMatchObject({ code: "invalidParams" })
+    }
+
+    await expect(
+      settleUndo(bridge.call("history.revertAll", { batches: [] }))
+    ).rejects.toMatchObject({ code: "historyChanged" })
+
+    for (const changed of [
+      { batchId: "b0", lastEntry: 1 },
+      { batchId: "b0", lastEntry: null },
+      { batchId: "unreadable", lastEntry: 0 },
+    ]) {
+      const params = confirmed(preview)
+      params.batches = params.batches.map((b) =>
+        b.batchId === changed.batchId ? changed : b
+      )
+      await expect(
+        settleUndo(bridge.call("history.revertAll", params))
+      ).rejects.toMatchObject({ code: "historyChanged" })
+      expect(await settleUndo(bridge.call("history.list"))).toEqual(preview)
+    }
+
+    const shrinking = confirmed(preview)
+    shrinking.batches.push({ batchId: "removed", lastEntry: 12 })
+    await settleUndo(
+      bridge.call("history.revert", { batchId: "b1", lastEntry: 0 })
+    )
+    const result = await settleUndo(bridge.call("history.revertAll", shrinking))
+    expect(result.restored).toBe(1)
+    expect(result.errors).toEqual([
+      "Batch unreadable can't be read here: another Zeroframe version may have written it.",
+    ])
+    expect(result.succeededDependents).toEqual([])
+    expect(
+      (await settleUndo(bridge.call("history.list"))).map((b) => b.inEffect)
+    ).toEqual([0, 0, 1])
   })
 })

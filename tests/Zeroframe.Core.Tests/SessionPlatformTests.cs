@@ -6,30 +6,16 @@ namespace Zeroframe.Core.Tests;
 
 public class ProcessEventQueryTests
 {
-    [Fact]
-    public void A_long_name_is_matched_on_its_first_fifteen_characters()
+    [Theory]
+    [InlineData("VALORANT-Win64-Shipping.exe", "VALORANT-Win64-%")]
+    [InlineData("League of Legends.exe", "League of Legen%")]
+    [InlineData("RainbowSix.exe", "RainbowSix.exe")]
+    [InlineData("my_game%[1].exe", "my[_]game[%][[]1].exe")]
+    [InlineData("it's.exe", @"it\'s.exe")]
+    [InlineData(@"a\b.exe", @"a\\b.exe")]
+    public void Process_name_patterns_truncate_at_fifteen_characters_and_escape_like_and_wql_characters(string exe, string expected)
     {
-        Assert.Equal("VALORANT-Win64-%", ProcessEventQuery.Pattern("VALORANT-Win64-Shipping.exe"));
-        Assert.Equal("League of Legen%", ProcessEventQuery.Pattern("League of Legends.exe"));
-    }
-
-    [Fact]
-    public void A_short_name_is_matched_whole()
-    {
-        Assert.Equal("RainbowSix.exe", ProcessEventQuery.Pattern("RainbowSix.exe"));
-    }
-
-    [Fact]
-    public void Like_wildcards_in_a_name_are_taken_literally()
-    {
-        Assert.Equal("my[_]game[%][[]1].exe", ProcessEventQuery.Pattern("my_game%[1].exe"));
-    }
-
-    [Fact]
-    public void A_quote_or_backslash_is_escaped_in_the_string()
-    {
-        Assert.Equal(@"it\'s.exe", ProcessEventQuery.Pattern("it's.exe"));
-        Assert.Equal(@"a\\b.exe", ProcessEventQuery.Pattern(@"a\b.exe"));
+        Assert.Equal(expected, ProcessEventQuery.Pattern(exe));
     }
 
     [Fact]

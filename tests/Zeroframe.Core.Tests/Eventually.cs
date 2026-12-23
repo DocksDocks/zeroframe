@@ -17,12 +17,14 @@ internal static class Eventually
     /// <summary>
     /// Runs <paramref name="run"/> and returns its result unless <paramref name="held"/> finds in it that another handle
     /// refused the run, or the run threw such a refusal (<see cref="Refused"/>); any other exception is thrown at once. While
-    /// refused, runs it again every 50 ms for up to <paramref name="limit"/> (20 s by default), then throws a TimeoutException
-    /// with the last result or exception. A handle the test's own process leaked never lets go, so it still fails the test.
+    /// refused, runs it again every <paramref name="poll"/> (50 ms by default) for up to <paramref name="limit"/> (20 s by
+    /// default), then throws a TimeoutException with the last result or exception. A handle the test's own process leaked
+    /// never lets go, so it still fails the test.
     /// </summary>
-    public static T WhileHeld<T>(Func<T> run, Func<T, bool>? held = null, TimeSpan? limit = null)
+    public static T WhileHeld<T>(Func<T> run, Func<T, bool>? held = null, TimeSpan? limit = null, TimeSpan? poll = null)
     {
         var deadline = limit ?? DefaultLimit;
+        var interval = poll ?? Poll;
         var clock = Stopwatch.StartNew();
         while (true)
         {
@@ -43,7 +45,7 @@ internal static class Eventually
                 var last = refusal is null ? $"the last result was {value}" : $"the last run failed: {refusal.Message}";
                 throw new TimeoutException($"Another handle still refused the operation {deadline.TotalSeconds:0.###} s on; {last}.", refusal);
             }
-            Thread.Sleep(Poll);
+            Thread.Sleep(interval);
         }
     }
 
