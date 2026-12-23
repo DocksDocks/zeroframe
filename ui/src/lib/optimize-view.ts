@@ -1,7 +1,7 @@
 import type { ProfileId } from "@/bridge"
 import { createStore, useStore } from "@/lib/store"
 
-/** Profile tab shown on Optimize; Overview sets it before navigating. */
+/** Profile tab shown on Optimize. */
 const activeProfile = createStore<ProfileId>("competitive")
 
 export function useActiveProfile() {

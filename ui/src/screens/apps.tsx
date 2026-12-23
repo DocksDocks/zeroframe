@@ -2,15 +2,10 @@ import * as React from "react"
 import { LockIcon, SearchIcon } from "lucide-react"
 
 import { bridge } from "@/bridge"
-import type {
-  AppEntry,
-  AppRating,
-  Tier,
-  TweakDetails,
-  TweakSummary,
-} from "@/bridge"
+import type { AppEntry, TweakDetails, TweakSummary } from "@/bridge"
 import {
   ErrorNotice,
+  LiveNotice,
   LoadingState,
   Notice,
   Page,
@@ -21,6 +16,12 @@ import { RoleBadge } from "@/components/role-badge"
 import { TweakDetailsButton } from "@/components/tweak-details"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty"
 import {
   InputGroup,
   InputGroupAddon,
@@ -36,8 +37,9 @@ import {
   blockedNote,
   plural,
   quoted,
+  ratingBadges,
+  tierBadgeVariant,
   tierLabels,
-  type RoleVariant,
 } from "@/lib/labels"
 import { addPending } from "@/lib/pending"
 import { navigate } from "@/lib/router"
@@ -49,20 +51,6 @@ import {
   useRpcEach,
 } from "@/lib/rpc"
 import { cn } from "@/lib/utils"
-
-const tierVariant: Record<Tier, RoleVariant> = {
-  safe: "success",
-  moderate: "warning",
-  expert: "danger",
-}
-
-/** Win11Debloat's rating of another installed package. */
-const ratingBadges: Record<AppRating, { label: string; variant: RoleVariant }> =
-  {
-    safe: { label: "Rated safe", variant: "success" },
-    optional: { label: "Rated optional", variant: "warning" },
-    unsafe: { label: "Rated unsafe", variant: "danger" },
-  }
 
 /** What Review keeps for a pick: tweaks.list leaves out the other app packages, so theirs comes from their details. */
 function summaryOf({
@@ -82,23 +70,6 @@ const done = (app: AppEntry) => app.state === "applied"
 const hasWork = (app: AppEntry) =>
   app.state === "notApplied" || app.state === "partial"
 
-const groups: { title: string; test: (app: AppEntry) => boolean }[] = [
-  {
-    title: "Safe to remove",
-    test: (a) => !a.guarded && !done(a) && a.tier === "safe",
-  },
-  {
-    title: "Optional",
-    test: (a) => !a.guarded && !done(a) && !a.package && a.tier !== "safe",
-  },
-  {
-    title: "More installed apps",
-    test: (a) => !a.guarded && !done(a) && a.package,
-  },
-  { title: "Already in place", test: (a) => !a.guarded && done(a) },
-  { title: "Protected", test: (a) => a.guarded },
-]
-
 export function AppsScreen() {
   const apps = useRpc("apps.list")
   const debloat = useRpc("tweaks.list", { profile: "debloat" })
@@ -106,6 +77,7 @@ export function AppsScreen() {
   const [error, setError] = React.useState<string>()
   // What else left or rejoined the selection with the last pick.
   const [also, setAlso] = React.useState<string>()
+  const searchRef = React.useRef<HTMLInputElement>(null)
   const adminReason = useAdminReason()
   // The host saves a selection only after a running change ends, so picks wait for it.
   const changing = isChanging(useApplyFlow())
@@ -124,8 +96,9 @@ export function AppsScreen() {
     toDo.flatMap((a) => (a.package && a.tweakId ? [{ id: a.tweakId }] : []))
   )
   const ready = !!debloat.data && packagePicks.every((p) => p.data)
+  const reviewError = debloat.error ?? packagePicks.find((p) => p.error)?.error
 
-  async function toggle(app: AppEntry, next: boolean) {
+  const toggle = React.useCallback(async (app: AppEntry, next: boolean) => {
     if (!app.tweakId) return
     setError(undefined)
     setAlso(undefined)
@@ -157,7 +130,7 @@ export function AppsScreen() {
       setError(errorMessage(e))
       refetch("apps.")
     }
-  }
+  }, [])
 
   function review() {
     const ids = new Set(toDo.map((a) => a.tweakId))
@@ -168,27 +141,69 @@ export function AppsScreen() {
     navigate("review")
   }
 
-  const q = query.trim().toLowerCase()
-  const visible =
-    apps.data?.filter(
-      (a) =>
-        !q ||
-        a.title.toLowerCase().includes(q) ||
-        a.description.toLowerCase().includes(q) ||
-        a.packages.some((name) => name.toLowerCase().includes(q))
-    ) ?? []
+  const { visibleCount, grouped } = React.useMemo(() => {
+    const safeToRemove: AppEntry[] = []
+    const optional: AppEntry[] = []
+    const moreInstalled: AppEntry[] = []
+    const alreadyInPlace: AppEntry[] = []
+    const protectedApps: AppEntry[] = []
+    const q = query.trim().toLowerCase()
+    let count = 0
+
+    for (const a of apps.data ?? []) {
+      if (
+        q &&
+        !a.title.toLowerCase().includes(q) &&
+        !a.description.toLowerCase().includes(q) &&
+        !a.packages.some((name) => name.toLowerCase().includes(q))
+      ) {
+        continue
+      }
+      count++
+      if (a.guarded) {
+        protectedApps.push(a)
+      } else if (done(a)) {
+        alreadyInPlace.push(a)
+      } else if (a.package) {
+        moreInstalled.push(a)
+      } else if (a.tier === "safe") {
+        safeToRemove.push(a)
+      } else {
+        optional.push(a)
+      }
+    }
+
+    return {
+      visibleCount: count,
+      grouped: [
+        { title: "Safe to remove", items: safeToRemove },
+        { title: "Optional", items: optional },
+        { title: "More installed apps", items: moreInstalled },
+        { title: "Already in place", items: alreadyInPlace },
+        { title: "Protected", items: protectedApps },
+      ].filter((g) => g.items.length > 0),
+    }
+  }, [apps.data, query])
 
   return (
     <Page
       title="Apps"
       description={
-        apps.data
-          ? `${picked} in your selection · ${apps.data.filter((a) => a.guarded).length} protected`
-          : "Reading installed packages"
+        apps.data ? (
+          <span className="tabular-nums">
+            {picked} in your selection ·{" "}
+            {apps.data.filter((a) => a.guarded).length} protected
+          </span>
+        ) : apps.error ? (
+          "Couldn't read installed packages"
+        ) : (
+          "Reading installed packages"
+        )
       }
       actions={
         <Button
           size="lg"
+          className="tabular-nums"
           disabled={toDo.length === 0 || !ready}
           onClick={review}
         >
@@ -196,11 +211,12 @@ export function AppsScreen() {
         </Button>
       }
     >
-      <InputGroup className="w-full sm:w-72">
+      <InputGroup className="w-full sm:w-64">
         <InputGroupAddon>
           <SearchIcon aria-hidden />
         </InputGroupAddon>
         <InputGroupInput
+          ref={searchRef}
           type="search"
           placeholder="Search apps"
           aria-label="Search apps"
@@ -220,47 +236,57 @@ export function AppsScreen() {
           Changes are running. Edit the selection when they finish.
         </Notice>
       )}
-      {/* Always mounted, so screen readers hear what else left or rejoined the selection; takes no room while empty. */}
-      <div role="status" className="-mt-6">
-        {also && (
-          <div className="mt-6">
-            <Notice>{also}</Notice>
-          </div>
-        )}
-      </div>
+      <LiveNotice message={also} />
       {error && <ErrorNotice>{error}</ErrorNotice>}
       {apps.error && <ErrorNotice>{apps.error.message}</ErrorNotice>}
+      {reviewError && <ErrorNotice>{reviewError.message}</ErrorNotice>}
       {!apps.data && !apps.error && <LoadingState />}
 
-      {groups.map(({ title, test }) => {
-        const list = visible.filter(test)
-        if (list.length === 0) return null
-        return (
-          <Section key={title} title={title} aside={list.length}>
-            <RowList label={title}>
-              {list.map((app) => (
-                <AppRow
-                  key={app.tweakId ?? (app.packages.join(" ") || app.title)}
-                  app={app}
-                  lockedBy={lockedBy}
-                  onToggle={toggle}
-                />
-              ))}
-            </RowList>
-          </Section>
-        )
-      })}
+      {grouped.map(({ title, items }) => (
+        <Section key={title} title={title} aside={items.length}>
+          <RowList label={title}>
+            {items.map((app) => (
+              <AppRow
+                key={app.tweakId ?? (app.packages.join(" ") || app.title)}
+                app={app}
+                lockedBy={lockedBy}
+                onToggle={toggle}
+              />
+            ))}
+          </RowList>
+        </Section>
+      ))}
 
-      {apps.data && visible.length === 0 && (
-        <p className="px-1 text-sm text-muted-foreground">
-          No apps match “{query}”.
-        </p>
+      {apps.data && visibleCount === 0 && (
+        <Empty className="border border-border bg-card py-10">
+          <EmptyHeader>
+            <EmptyTitle>
+              {query.trim() ? "No apps match" : "No apps found"}
+            </EmptyTitle>
+            <EmptyDescription>
+              {query.trim()
+                ? `No apps match “${query}”. Try another word.`
+                : "Zeroframe didn't find any apps to list."}
+            </EmptyDescription>
+          </EmptyHeader>
+          {query.trim() && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                searchRef.current?.focus()
+                setQuery("")
+              }}
+            >
+              Clear search
+            </Button>
+          )}
+        </Empty>
       )}
     </Page>
   )
 }
 
-function AppRow({
+const AppRow = React.memo(function AppRow({
   app,
   lockedBy,
   onToggle,
@@ -279,7 +305,7 @@ function AppRow({
         ? app.rating
           ? ratingBadges[app.rating]
           : { label: "Not rated", variant: "neutral" as const }
-        : { label: tierLabels[app.tier], variant: tierVariant[app.tier] }
+        : { label: tierLabels[app.tier], variant: tierBadgeVariant[app.tier] }
   // An app Zeroframe can't read or can't remove says so; the run would skip it.
   const note =
     (app.state && blockedNote({ state: app.state, stateReason: null })) ??
@@ -327,4 +353,4 @@ function AppRow({
       {app.tweakId && <TweakDetailsButton id={app.tweakId} title={app.title} />}
     </div>
   )
-}
+})

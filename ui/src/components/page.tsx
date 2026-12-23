@@ -118,8 +118,11 @@ export function RowList({
 
 export function LoadingState({ label = "Loading" }: { label?: string }) {
   return (
-    <div className="flex items-center gap-2 px-1 py-6 text-sm text-muted-foreground">
-      <Spinner className="size-4" />
+    <div
+      role="status"
+      className="flex items-center gap-2 px-1 py-6 text-sm text-muted-foreground"
+    >
+      <Spinner className="size-4" aria-hidden />
       {label}
     </div>
   )
@@ -167,6 +170,24 @@ export function Notice({
     >
       <Icon className="mt-0.5 size-4 shrink-0" aria-hidden />
       <div className="min-w-0">{children}</div>
+    </div>
+  )
+}
+
+/**
+ * Always-mounted status region so screen readers hear notice text when it appears.
+ * When empty, `sr-only` (`position: absolute`) takes it out of flex flow so it adds no gap inside `Page`.
+ */
+export function LiveNotice({
+  message,
+  tone = "info",
+}: {
+  message: string | undefined
+  tone?: "info" | "warning"
+}) {
+  return (
+    <div role="status" className={message ? undefined : "sr-only"}>
+      {message && <Notice tone={tone}>{message}</Notice>}
     </div>
   )
 }

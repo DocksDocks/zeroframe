@@ -9,7 +9,11 @@ const distinct = (items: string[]) => [...new Set(items)]
  * what restarts and what undo does with it, from Zeroframe's list rather than asking either. The notice's text only, as
  * BlockersNotice's: setup's preview and Review each give it a row of their list, with an info-colored DownloadIcon.
  */
-export function InstallList({ packages }: { packages: PackagePreview[] }) {
+export function InstallList({
+  packages,
+}: {
+  packages: readonly PackagePreview[]
+}) {
   const one = packages.length === 1
   const closeFirst = distinct(packages.flatMap((p) => p.closeFirst))
   const recheck = distinct(packages.flatMap((p) => p.recheck))
@@ -23,7 +27,7 @@ export function InstallList({ packages }: { packages: PackagePreview[] }) {
       {/* Spans, since each row's text is a span. */}
       <span className="mt-1 flex flex-col gap-1">
         {packages.map((p) => (
-          <span key={p.name} className="flex flex-col break-words">
+          <span key={p.name} className="flex flex-col wrap-break-word">
             <span>
               <span className="font-medium">{p.name}</span>
               <span className="text-muted-foreground">

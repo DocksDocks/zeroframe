@@ -1,8 +1,11 @@
 import type {
+  AppRating,
   ChecklistGame,
   Evidence,
+  HistoryStatus,
   OpStatus,
   ProfileId,
+  Severity,
   Tier,
   TweakSummary,
   VanguardStatus,
@@ -32,6 +35,34 @@ export const tierLabels: Record<Tier, string> = {
   moderate: "Moderate",
   expert: "Expert",
 }
+
+export const tierBadgeVariant: Record<Tier, RoleVariant> = {
+  safe: "success",
+  moderate: "warning",
+  expert: "danger",
+}
+
+/** Win11Debloat's rating of another installed package. */
+export const ratingBadges = {
+  safe: { label: "Rated safe", variant: "success" },
+  optional: { label: "Rated optional", variant: "warning" },
+  unsafe: { label: "Rated unsafe", variant: "danger" },
+} as const satisfies Record<AppRating, { label: string; variant: RoleVariant }>
+
+export const severityBadges = {
+  harmful: { label: "Harmful", variant: "danger" },
+  vanguardRisk: { label: "Vanguard risk", variant: "warning" },
+  placebo: { label: "Does nothing", variant: "neutral" },
+} as const satisfies Record<Severity, { label: string; variant: RoleVariant }>
+
+export const historyStatusBadges = {
+  applied: { label: "Applied", variant: "success" },
+  partial: { label: "Partly in effect", variant: "warning" },
+  reverted: { label: "Undone", variant: "neutral" },
+} as const satisfies Record<
+  HistoryStatus,
+  { label: string; variant: RoleVariant }
+>
 
 /** How a live value reads when the engine has none to show. */
 export const missingValueLabels: Record<OpStatus, string> = {
@@ -132,7 +163,7 @@ const categories: [id: string, label: string][] = [
   ["scan", "Scan fixes"],
 ]
 
-const categoryOrder = categories.map(([id]) => id)
+const categoryRank = new Map(categories.map(([id], index) => [id, index]))
 const categoryLabels = new Map(categories)
 
 export function categoryLabel(id: string) {
@@ -149,10 +180,8 @@ export function groupByCategory<T extends { category: string }>(
     list.push(item)
     groups.set(item.category, list)
   }
-  const rank = (category: string) => {
-    const index = categoryOrder.indexOf(category)
-    return index === -1 ? categoryOrder.length : index
-  }
+  const rank = (category: string) =>
+    categoryRank.get(category) ?? categories.length
   return [...groups.entries()].sort(([a], [b]) => rank(a) - rank(b))
 }
 

@@ -20,7 +20,10 @@ export function PendingBar() {
   return (
     <div className="sticky bottom-4 z-10 mt-2">
       <div className="flex items-center gap-3 rounded-xl border border-border bg-popover py-2 pr-2 pl-4 shadow-popover">
-        <p role="status" className="min-w-0 flex-1 truncate text-sm">
+        <p
+          role="status"
+          className="min-w-0 flex-1 truncate text-sm tabular-nums"
+        >
           <span className="font-medium">{plural(count, "change")} ready</span>
           {restarts > 0 && (
             <span className="text-muted-foreground">

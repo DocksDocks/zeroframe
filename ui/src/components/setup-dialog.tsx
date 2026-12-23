@@ -1,20 +1,11 @@
 import * as React from "react"
-import {
-  CircleHelpIcon,
-  DownloadIcon,
-  Link2Icon,
-  RotateCwIcon,
-  ShieldAlertIcon,
-  ShieldCheckIcon,
-  TriangleAlertIcon,
-} from "lucide-react"
+import { CircleHelpIcon, Link2Icon, RotateCwIcon } from "lucide-react"
 
 import { bridge } from "@/bridge"
 import type { SetupChoice, SetupPreview } from "@/bridge"
-import { BlockersNotice } from "@/components/blockers-notice"
 import { ChangeButton, ChangingNotice } from "@/components/change-button"
-import { InstallList } from "@/components/install-list"
-import { ErrorNotice, LoadingState } from "@/components/page"
+import { ErrorNotice, LoadingState, Notice } from "@/components/page"
+import { PreviewNoteItem, PreviewNotes } from "@/components/preview-notes"
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -31,7 +22,7 @@ import { Switch } from "@/components/ui/switch"
 import { applySetup, refreshAfterSelection } from "@/lib/apply-flow"
 import { categoryLabel, groupByCategory, listOf, plural } from "@/lib/labels"
 import { navigate } from "@/lib/router"
-import { errorMessage, refetch, useRpc, useRpcEach } from "@/lib/rpc"
+import { errorMessage, refetch, useRpc } from "@/lib/rpc"
 
 const SHOWN_PER_CATEGORY = 3
 
@@ -191,9 +182,9 @@ function ChooseStep({
         <ChangingNotice id={changingId} />
         {shownError && <ErrorNotice>{shownError}</ErrorNotice>}
         {stale && (
-          <p className="text-sm text-muted-foreground">
+          <Notice>
             Previous choices. Refresh the preview before continuing.
-          </p>
+          </Notice>
         )}
         <div
           role="region"
@@ -332,21 +323,9 @@ function PreviewStep({
   React.useEffect(() => {
     if (focusTitle) titleRef.current?.focus()
   }, [focusTitle])
-  // Added tweaks are usually in the list already; ones with nothing to do aren't, so read their titles.
-  const added = useRpcEach(
-    "tweaks.get",
-    (data?.addedDependencies ?? []).map((id) => ({ id }))
-  )
   const restarts = data?.items.filter((item) => item.requiresReboot) ?? []
-  const packages = data?.items.flatMap((item) => item.package ?? []) ?? []
   const hasWork = !!data && data.items.length > 0
   const current = !!data && !loading && !error
-  const addedTitles = (data?.addedDependencies ?? []).map(
-    (id, index) =>
-      data?.items.find((item) => item.id === id)?.title ??
-      added[index]?.data?.title ??
-      id
-  )
 
   return (
     <>
@@ -368,9 +347,7 @@ function PreviewStep({
         {hasWork && <ChangingNotice id={changingId} />}
         {error && !loading && <ErrorNotice>{error.message}</ErrorNotice>}
         {data && !current && (
-          <p className="text-sm text-muted-foreground">
-            Previous preview. Refresh it before applying changes.
-          </p>
+          <Notice>Previous preview. Refresh it before applying changes.</Notice>
         )}
         {!data && loading && <LoadingState label="Checking your selection" />}
 
@@ -436,70 +413,47 @@ function PreviewStep({
         {data &&
           (hasWork ||
             data.warnings.length > 0 ||
+            data.memoryIntegrityBlockers.length > 0 ||
             data.unknown.length > 0 ||
             leftOut.length > 0) && (
-            // Focusable like the change list, to scroll by keyboard.
-            <div
-              role="region"
-              aria-label="Notes"
-              tabIndex={0}
-              className="overflow-y-auto rounded-lg bg-panel"
+            <PreviewNotes
+              items={data.items}
+              addedDependencies={data.addedDependencies}
+              warnings={data.warnings}
+              memoryIntegrityBlockers={data.memoryIntegrityBlockers}
+              compact
             >
-              <ul className="flex flex-col gap-2 px-3 py-2.5 text-[13px]">
-                {hasWork && (
-                  <Notice icon={<ShieldCheckIcon className="text-success" />}>
-                    Windows saves a restore point first. Undo any batch from
-                    History.
-                  </Notice>
-                )}
-                {hasWork && addedTitles.length > 0 && (
-                  <Notice icon={<Link2Icon className="text-info" />}>
-                    Also applies {listOf(addedTitles)}, which your selection
-                    needs.
-                  </Notice>
-                )}
-                {leftOut.length > 0 && (
-                  <Notice icon={<Link2Icon className="text-info" />}>
-                    Also leaves out {listOf(leftOut)}, which{" "}
-                    {leftOut.length === 1 ? "needs" : "need"} a feature you
-                    kept.
-                  </Notice>
-                )}
-                {restarts.length > 0 && (
-                  <Notice icon={<RotateCwIcon className="text-warning" />}>
-                    Needs a restart:{" "}
-                    {restarts.map((item) => item.title).join(", ")}
-                  </Notice>
-                )}
-                {packages.length > 0 && (
-                  <Notice icon={<DownloadIcon className="text-info" />}>
-                    <InstallList packages={packages} />
-                  </Notice>
-                )}
-                {data.memoryIntegrityBlockers.length > 0 && (
-                  <Notice icon={<ShieldAlertIcon className="text-warning" />}>
-                    <BlockersNotice blockers={data.memoryIntegrityBlockers} />
-                  </Notice>
-                )}
-                {data.unknown.map((item) => (
-                  <Notice
-                    key={item.id}
-                    icon={<CircleHelpIcon className="text-muted-foreground" />}
-                  >
+              {leftOut.length > 0 && (
+                <PreviewNoteItem
+                  icon={<Link2Icon className="text-info" />}
+                  compact
+                >
+                  Also leaves out {listOf(leftOut)}, which{" "}
+                  {leftOut.length === 1 ? "needs" : "need"} a feature you kept.
+                </PreviewNoteItem>
+              )}
+              {restarts.length > 0 && (
+                <PreviewNoteItem
+                  icon={<RotateCwIcon className="text-warning" />}
+                  compact
+                >
+                  Needs a restart:{" "}
+                  {restarts.map((item) => item.title).join(", ")}
+                </PreviewNoteItem>
+              )}
+              {data.unknown.map((item) => (
+                <PreviewNoteItem
+                  key={item.id}
+                  icon={<CircleHelpIcon className="text-muted-foreground" />}
+                  compact
+                >
+                  <span className="wrap-break-word">
                     Can't check, so skipped: {item.title}
                     {item.reason && ` · ${item.reason}`}
-                  </Notice>
-                ))}
-                {data.warnings.map((warning) => (
-                  <Notice
-                    key={warning}
-                    icon={<TriangleAlertIcon className="text-warning" />}
-                  >
-                    {warning}
-                  </Notice>
-                ))}
-              </ul>
-            </div>
+                  </span>
+                </PreviewNoteItem>
+              ))}
+            </PreviewNotes>
           )}
       </div>
 
@@ -554,21 +508,4 @@ function nothingToChange(preview: SetupPreview) {
       `${notApplicable} ${notApplicable === 1 ? "doesn't" : "don't"} apply`,
   ]
   return `Nothing to change: ${counts.filter(Boolean).join(" · ")}.`
-}
-
-function Notice({
-  icon,
-  children,
-}: {
-  icon: React.ReactElement
-  children: React.ReactNode
-}) {
-  return (
-    <li className="flex items-start gap-2">
-      <span className="mt-0.5 flex shrink-0 [&_svg]:size-3.5" aria-hidden>
-        {icon}
-      </span>
-      <span className="min-w-0">{children}</span>
-    </li>
-  )
 }

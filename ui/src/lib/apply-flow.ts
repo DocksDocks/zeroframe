@@ -16,7 +16,7 @@ import type {
   UndoStatus,
 } from "@/bridge"
 import { pendingVersion, removePending } from "@/lib/pending"
-import { errorCode, errorMessage, refetch } from "@/lib/rpc"
+import { errorCode, errorMessage, invalidate } from "@/lib/rpc"
 import { createStore, useStore } from "@/lib/store"
 
 /**
@@ -137,28 +137,28 @@ export function isChanging(state: ApplyFlow) {
   )
 }
 
-/** Reloads every read a change or an undo can make stale. */
+/** Invalidates every read a change or an undo can make stale; mounted reads reload at once. */
 export function refreshAfterChange() {
-  refetch("tweaks.")
-  refetch("history.")
-  refetch("apps.")
-  refetch("setup.")
-  refetch("scan.")
+  invalidate("tweaks.")
+  invalidate("history.")
+  invalidate("apps.")
+  invalidate("setup.")
+  invalidate("scan.")
   // Review's plan says whether Memory integrity still has work, which drivers would block it, and which drivers it
   // still installs.
-  refetch("plan.")
+  invalidate("plan.")
   // The checklist reads game and driver settings that valorant.* and nvidia.* tweaks write.
-  refetch("checklist.")
+  invalidate("checklist.")
 }
 
 /**
- * Reloads every read an edit of the saved selection can make stale: setup's preview, the Apps picks, which can take
- * other apps in or out with them, and the tweaks Optimize says setup leaves out.
+ * Invalidates every read an edit of the saved selection can make stale: setup's preview, the Apps picks, which can
+ * take other apps in or out with them, and the tweaks Optimize says setup leaves out.
  */
 export function refreshAfterSelection() {
-  refetch("setup.")
-  refetch("apps.")
-  refetch("tweaks.")
+  invalidate("setup.")
+  invalidate("apps.")
+  invalidate("tweaks.")
 }
 
 /**

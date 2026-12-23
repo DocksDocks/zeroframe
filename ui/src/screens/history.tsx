@@ -9,9 +9,7 @@ import {
 
 import type { HistoryBatch, HistoryTweak } from "@/bridge"
 import { ChangeButton, ChangingNotice } from "@/components/change-button"
-import { ExplorerNotice } from "@/components/explorer-notice"
-import { LeftOutNotice } from "@/components/left-out-notice"
-import { ErrorNotice, LoadingState, Notice, Page } from "@/components/page"
+import { ErrorNotice, LoadingState, Page } from "@/components/page"
 import { RoleBadge } from "@/components/role-badge"
 import {
   AlertDialog,
@@ -36,30 +34,19 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
+import { UndoOutcomeNotices } from "@/components/undo-outcome"
 import {
   isChanging,
   undoHistory,
   useApplyFlow,
   type HistoryUndo,
 } from "@/lib/apply-flow"
-import { formatDate, plural, quoted, type RoleVariant } from "@/lib/labels"
+import { formatDate, historyStatusBadges, plural, quoted } from "@/lib/labels"
 import { errorCode, useRpc } from "@/lib/rpc"
 import { cn } from "@/lib/utils"
 
-const statusBadge: Record<
-  HistoryBatch["status"],
-  { label: string; variant: RoleVariant }
-> = {
-  applied: { label: "Applied", variant: "success" },
-  partial: { label: "Partly in effect", variant: "warning" },
-  reverted: { label: "Undone", variant: "neutral" },
-}
-
 /** Tweak titles a batch shows before "+N more"; the fold below lists them all. */
 const SHOWN_TWEAKS = 3
-
-/** How HostMethods words a batch it can't read: "Batch {id} can't be read here: …". Undoing again won't help it. */
-const UNREADABLE_BATCH = /^Batch \S+ can't be read here/
 
 /** Codes the host refuses an undo with before it changes anything. */
 const REFUSED = new Set([
@@ -175,7 +162,9 @@ export function HistoryScreen() {
                 })
               }
             >
-              {busy === "all" && <Spinner data-icon="inline-start" />}
+              {busy === "all" && (
+                <Spinner data-icon="inline-start" aria-hidden />
+              )}
               Undo everything
             </AlertDialogTrigger>
           )
@@ -192,6 +181,12 @@ export function HistoryScreen() {
           </div>
         )}
 
+        {!needsAdmin && history.error && (
+          <ErrorNotice>
+            Couldn't read the history. {history.error.message}
+          </ErrorNotice>
+        )}
+
         {needsAdmin ? (
           <Empty className="border border-border bg-card py-10">
             <EmptyHeader>
@@ -202,12 +197,8 @@ export function HistoryScreen() {
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
-        ) : history.error && !history.data ? (
-          <ErrorNotice>
-            Couldn't read the history. {history.error.message}
-          </ErrorNotice>
         ) : !history.data ? (
-          <LoadingState />
+          !history.error && <LoadingState />
         ) : batches.length === 0 ? (
           <Empty className="border border-border bg-card py-10">
             <EmptyHeader>
@@ -302,96 +293,7 @@ function UndoOutcome({ result }: { result: HistoryUndo }) {
       </ErrorNotice>
     )
   }
-  const {
-    succeededDependents,
-    failedDependents,
-    restored,
-    errors,
-    leftOut,
-    explorer,
-    kept,
-    otherAccounts,
-    rebootRequired,
-  } = result.summary
-  const unreadable = errors.filter((error) => UNREADABLE_BATCH.test(error))
-  const failed = errors.filter((error) => !UNREADABLE_BATCH.test(error))
-  return (
-    <>
-      {/* A kept change, such as a security driver, isn't counted as undone, but had something to undo. */}
-      {(restored > 0 ||
-        (errors.length === 0 &&
-          kept.length === 0 &&
-          otherAccounts.length === 0)) && (
-        <Notice>
-          {restored === 0
-            ? "Nothing needed undoing."
-            : `${plural(restored, "change")} undone.`}
-        </Notice>
-      )}
-      {kept.map((line) => (
-        <Notice key={line}>{line}</Notice>
-      ))}
-      {rebootRequired && (
-        <Notice tone="warning">Restart Windows to finish undoing.</Notice>
-      )}
-      {succeededDependents.length > 0 && (
-        <Notice>
-          Dependent undo completed:{" "}
-          {quoted(succeededDependents.map((tweak) => tweak.title))}.
-        </Notice>
-      )}
-      {failedDependents.length > 0 && (
-        <Notice tone="warning">
-          Dependent tweaks still need undo:{" "}
-          {quoted(failedDependents.map((tweak) => tweak.title))}.
-        </Notice>
-      )}
-      {leftOut.length > 0 && <LeftOutNotice tweaks={leftOut} />}
-      {explorer && <ExplorerNotice result={explorer} />}
-      {/* Undoing again from here can't help these, and putting a value back by hand would put it in the wrong account. */}
-      {otherAccounts.length > 0 && (
-        <Notice tone="warning">
-          <p>
-            {plural(otherAccounts.length, "change")}{" "}
-            {otherAccounts.length === 1 ? "stays" : "stay"} in effect for
-            another account to undo:
-          </p>
-          <MessageList messages={otherAccounts} />
-        </Notice>
-      )}
-      {failed.length > 0 && (
-        <ErrorNotice>
-          <p>
-            {plural(failed.length, "change")} couldn't be undone. Undo again to
-            retry, or put the value back by hand:
-          </p>
-          <MessageList messages={failed} />
-        </ErrorNotice>
-      )}
-      {unreadable.length > 0 && (
-        <Notice>
-          <p>
-            {unreadable.length === 1
-              ? "This batch stays as it is. Use the Zeroframe version that wrote it, or the restore point:"
-              : "These batches stay as they are. Use the Zeroframe version that wrote them, or the restore point:"}
-          </p>
-          <MessageList messages={unreadable} />
-        </Notice>
-      )}
-    </>
-  )
-}
-
-function MessageList({ messages }: { messages: readonly string[] }) {
-  return (
-    <ul className="mt-1 flex list-disc flex-col gap-0.5 pl-4">
-      {messages.map((message, index) => (
-        <li key={index} className="break-words">
-          {message}
-        </li>
-      ))}
-    </ul>
-  )
+  return <UndoOutcomeNotices summary={result.summary} context="history" />
 }
 
 function TimelineEntry({
@@ -408,7 +310,7 @@ function TimelineEntry({
   onUndo: (tweak?: HistoryTweak) => void
 }) {
   const reverted = batch.status === "reverted"
-  const badge = statusBadge[batch.status]
+  const badge = historyStatusBadges[batch.status]
   const date = formatDate(batch.appliedAt)
   const canUndo =
     batch.readable && batch.lastEntry !== null && batch.inEffect > 0
@@ -439,10 +341,10 @@ function TimelineEntry({
           <div className="flex items-start gap-3 px-4 py-3">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="text-sm font-medium">
+                <span className="text-sm font-medium tabular-nums">
                   <time dateTime={batch.appliedAt}>{date}</time>
                 </span>
-                <span className="text-[13px] text-muted-foreground">
+                <span className="text-[13px] text-muted-foreground tabular-nums">
                   · {plural(batch.changes, "change")}
                 </span>
                 <RoleBadge variant={badge.variant}>{badge.label}</RoleBadge>
@@ -456,7 +358,9 @@ function TimelineEntry({
                     .slice(0, SHOWN_TWEAKS)
                     .map((tweak) => tweak.title)
                     .join(", ")}
-                  {moreTweaks > 0 && `, +${moreTweaks} more`}
+                  {moreTweaks > 0 && (
+                    <span className="tabular-nums">, +{moreTweaks} more</span>
+                  )}
                 </span>
               ) : batch.inEffect > 0 ? (
                 <span className="text-[13px] text-muted-foreground">
@@ -469,7 +373,7 @@ function TimelineEntry({
                 </span>
               )}
               {canUndo && batch.undoFailed > 0 && (
-                <span className="flex items-start gap-1.5 text-[13px] text-muted-foreground">
+                <span className="flex items-start gap-1.5 text-[13px] text-muted-foreground tabular-nums">
                   <TriangleAlertIcon
                     className="mt-0.5 size-3.5 shrink-0 text-warning"
                     aria-hidden
@@ -506,7 +410,7 @@ function TimelineEntry({
                 onClick={() => onUndo()}
               >
                 {undoing ? (
-                  <Spinner data-icon="inline-start" />
+                  <Spinner data-icon="inline-start" aria-hidden />
                 ) : (
                   <RotateCcwIcon data-icon="inline-start" />
                 )}
@@ -553,18 +457,25 @@ function BatchTweaks({
   changingNotice: string
   onUndo: (tweak: HistoryTweak) => void
 }) {
+  const [open, setOpen] = React.useState(false)
+  const tweaksLabel = plural(batch.tweaks.length, "tweak")
+
   return (
-    <Collapsible className="border-t border-border">
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className="border-t border-border"
+    >
       <CollapsibleTrigger
         render={
           <Button
             variant="ghost"
             size="sm"
-            className="group/tweaks h-9 w-full justify-between rounded-none rounded-b-xl px-4 text-[13px] font-normal text-muted-foreground"
+            className="group/tweaks h-9 w-full justify-between rounded-none rounded-b-xl px-4 text-[13px] font-normal text-muted-foreground tabular-nums data-panel-open:rounded-b-none"
           />
         }
       >
-        Show {plural(batch.tweaks.length, "tweak")}
+        {open ? `Hide ${tweaksLabel}` : `Show ${tweaksLabel}`}
         <ChevronDownIcon
           className="transition-transform duration-(--motion-fast) group-data-panel-open/tweaks:rotate-180"
           aria-hidden
@@ -576,7 +487,7 @@ function BatchTweaks({
             <li key={tweak.id} className="flex items-center gap-3 px-4 py-2">
               <div className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-[13px]">{tweak.title}</span>
-                <span className="text-xs text-muted-foreground">
+                <span className="text-xs text-muted-foreground tabular-nums">
                   {tweakState(tweak)}
                 </span>
               </div>
@@ -594,7 +505,7 @@ function BatchTweaks({
                   onClick={() => onUndo(tweak)}
                 >
                   {busy === `${batch.id} ${tweak.id}` && (
-                    <Spinner data-icon="inline-start" />
+                    <Spinner data-icon="inline-start" aria-hidden />
                   )}
                   Undo
                 </AlertDialogTrigger>

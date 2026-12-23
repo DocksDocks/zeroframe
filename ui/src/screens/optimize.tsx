@@ -6,8 +6,8 @@ import type { Evidence, ProfileId, TweakSummary } from "@/bridge"
 import { ChangingNotice } from "@/components/change-button"
 import {
   ErrorNotice,
+  LiveNotice,
   LoadingState,
-  Notice,
   Page,
   RowList,
   Section,
@@ -74,6 +74,7 @@ export function OptimizeScreen() {
   const acknowledged = useExpertAcknowledged()
   const [askExpert, setAskExpert] = React.useState(false)
   const [query, setQuery] = React.useState("")
+  const deferredQuery = React.useDeferredValue(query)
   const [evidence, setEvidence] = React.useState<Evidence[]>([])
   const searchRef = React.useRef<HTMLInputElement>(null)
 
@@ -109,7 +110,7 @@ export function OptimizeScreen() {
               </TabsTrigger>
             ))}
           </TabsList>
-          <InputGroup className="w-full sm:w-60">
+          <InputGroup className="w-full sm:w-64">
             <InputGroupAddon>
               <SearchIcon aria-hidden />
             </InputGroupAddon>
@@ -153,7 +154,7 @@ export function OptimizeScreen() {
             {p === profile && (
               <ProfileTweaks
                 profile={p}
-                query={query}
+                query={deferredQuery}
                 evidence={evidence}
                 onClearFilters={clearFilters}
               />
@@ -210,42 +211,56 @@ function ProfileTweaks({
   const [addError, setAddError] = React.useState<string>()
   const changingId = React.useId()
 
-  async function addToSetup(tweak: TweakSummary) {
-    setAdding(tweak.id)
-    setAdded(undefined)
-    setAddError(undefined)
-    try {
-      const { alsoBack } = await updateCached(
-        "tweaks.list",
-        { profile },
-        (list) =>
-          list.map((t) => (t.id === tweak.id ? { ...t, leftOut: false } : t)),
-        () => bridge.call("tweaks.select", { id: tweak.id })
-      )
-      // What it needs, or what leaving it out left out, is back with it.
-      setAdded(
-        `${quoted([tweak.title, ...alsoBack])} ${alsoBack.length === 0 ? "is" : "are"} back in setup.`
-      )
-    } catch (e) {
-      setAddError(errorMessage(e))
-    } finally {
-      setAdding(undefined)
-    }
-    refreshAfterSelection()
-  }
-
-  if (error) return <ErrorNotice>{error.message}</ErrorNotice>
-  if (!data) return <LoadingState />
+  const addToSetup = React.useCallback(
+    async (tweak: TweakSummary) => {
+      setAdding(tweak.id)
+      setAdded(undefined)
+      setAddError(undefined)
+      try {
+        const { alsoBack } = await updateCached(
+          "tweaks.list",
+          { profile },
+          (list) =>
+            list.map((t) => (t.id === tweak.id ? { ...t, leftOut: false } : t)),
+          () => bridge.call("tweaks.select", { id: tweak.id })
+        )
+        // What it needs, or what leaving it out left out, is back with it.
+        setAdded(
+          `${quoted([tweak.title, ...alsoBack])} ${alsoBack.length === 0 ? "is" : "are"} back in setup.`
+        )
+      } catch (e) {
+        setAddError(errorMessage(e))
+      } finally {
+        setAdding(undefined)
+      }
+      refreshAfterSelection()
+    },
+    [profile]
+  )
 
   // App removals are picked on the Apps screen, which edits the saved selection.
-  const hasApps = data.some((t) => t.category === "apps")
-  const visible = data.filter(
-    (t) =>
-      t.category !== "apps" &&
-      (evidence.length === 0 || evidence.includes(t.evidence)) &&
-      matches(t, query)
+  const hasApps = React.useMemo(
+    () => data?.some((t) => t.category === "apps") ?? false,
+    [data]
   )
-  const groups = groupByCategory(visible)
+  const visible = React.useMemo(
+    () =>
+      data
+        ? data.filter(
+            (t) =>
+              t.category !== "apps" &&
+              (evidence.length === 0 || evidence.includes(t.evidence)) &&
+              matches(t, query)
+          )
+        : [],
+    [data, evidence, query]
+  )
+  const groups = React.useMemo(() => groupByCategory(visible), [visible])
+
+  if (!data) {
+    return error ? <ErrorNotice>{error.message}</ErrorNotice> : <LoadingState />
+  }
+
   const offersAdd = visible.some((t) => t.state === "applied" && t.leftOut)
 
   return (
@@ -253,18 +268,12 @@ function ProfileTweaks({
       <p className="-mt-1 px-1 text-[13px] text-muted-foreground">
         {profileNotes[profile]}
       </p>
+      {error && <ErrorNotice>{error.message}</ErrorNotice>}
       {offersAdd && <ChangingNotice id={changingId} />}
-      {/* Always mounted, so screen readers hear what's back in setup; takes no room while empty. */}
-      <div role="status" className="-mt-6">
-        {added && (
-          <div className="mt-6">
-            <Notice>{added}</Notice>
-          </div>
-        )}
-      </div>
+      <LiveNotice message={added} />
       {addError && <ErrorNotice>{addError}</ErrorNotice>}
       {groups.length === 0 ? (
-        <Empty className="border border-border bg-card">
+        <Empty className="border border-border bg-card py-10">
           <EmptyHeader>
             <EmptyTitle>No tweaks match</EmptyTitle>
             <EmptyDescription>
