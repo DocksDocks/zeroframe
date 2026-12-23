@@ -1,7 +1,8 @@
 # Zeroframe
 
 A Windows 11 debloat and latency optimizer, with VALORANT as the first supported game: C# .NET 10 (`src/Zeroframe.Core`,
-`Host`, `App`, `Cli`) and a React UI in `ui/` on Bun. Read before changing code:
+`Host`, `Cli`) and a Rust 1.99.1 / Rune desktop app (`crates/zeroframe-app`, `zeroframe-rpc`, `zeroframe-update`). Read
+before changing code:
 
 - `README.md`, Development section: requirements, layout, run, publish, CI.
 - `docs/architecture.md`: where things are and how a change flows through them.
@@ -42,11 +43,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gates.ps1 -Dotnet -C
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\land.ps1 -Branch <branch> -MessageFile <file>
 ```
 
-- The scripts find `dotnet` (else `C:\Program Files\dotnet\dotnet.exe`) and `bun` (else `%USERPROFILE%\.bun\bin\bun.exe`).
+- `scripts\gates.ps1` runs the Rust (`cargo fmt`, `cargo clippy` lint, `cargo test`, `cargo build`) and .NET (`dotnet build`,
+  `dotnet test`) checks in CI's order.
+- The scripts find `dotnet` (else `C:\Program Files\dotnet\dotnet.exe`) and `cargo` / `rustc` via `scripts/tools.ps1`
+  (including automatic local GNU linker handling when MSVC build tools are not installed).
 - `-LowPriority` on either script runs at Idle CPU priority without build servers.
-- After changing `src/Zeroframe.Host/Contract.cs`, write `ui/src/bridge/contract.ts` again (README, Build and test).
-- End to end, the way a user runs Zeroframe: `.agents/skills/verify/SKILL.md` builds it and drives the CLI, the browser
-  preview and the desktop app's smoke run without changing this PC; its folder map says which commands a change needs.
+- After changing `src/Zeroframe.Host/Contract.cs`, regenerate `crates/zeroframe-rpc/src/contract.rs` from
+  `src/Zeroframe.Host/RustContract.cs` with `ZEROFRAME_WRITE_CONTRACT=1` (README, Build and test). The desktop app
+  communicates with `zeroframe host --stdio` over NDJSON JSON-RPC.
+- End to end, the way a user runs Zeroframe: `.agents/skills/verify/SKILL.md` builds it and drives the CLI, the desktop
+  app in `--demo` mode and its `--smoke` run without changing this PC; its folder map says which commands a change needs.
 
 ## Workflow
 
@@ -76,12 +82,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\land.ps1 -Branch <br
 - Native programs lose inner double quotes in arguments, so a `gh --jq` filter with strings breaks: take `--json` and
   filter in PowerShell.
 - `Set-Content` writes the ANSI code page: write files with `[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))`.
-- Bun and git write progress to stderr, which becomes an error under `$ErrorActionPreference = 'Stop'` when output is
+- Cargo and git write progress to stderr, which becomes an error under `$ErrorActionPreference = 'Stop'` when output is
   redirected: judge native commands by `$LASTEXITCODE`.
 - Names ignore case: `$dotnet = …` in a script with a `-Dotnet` switch assigns to the switch. `$args` is automatic.
 - More than a few commands belong in a `.ps1` file, not a one-liner.
-- Text is LF in the repository (`.gitattributes`). When `bun fmt --check` lists files you didn't touch, the checkout has CRLF
-  copies from before that: `bun fmt --no-script` in `ui` fixes only their line endings.
+- Text is LF in the repository (`.gitattributes`). Keep edited files UTF-8 without BOM and LF.
 
 ## Context tree
 

@@ -1,22 +1,22 @@
-.NET 10 and WPF Windows Distribution Terms Notice
+.NET 10 Windows Distribution Terms Notice
 
-Self-contained Windows builds of Zeroframe ship native and managed binaries from
-the .NET 10 and Windows Desktop (WPF) runtime packs (Microsoft.NETCore.App and
-Microsoft.WindowsDesktop.App).
+Self-contained Windows builds of Zeroframe's CLI (zeroframe.exe) ship native
+and managed binaries from the .NET 10 runtime pack
+(Microsoft.NETCore.App.Runtime.win-x64).
 
-The NuGet MIT LICENSE / LICENSE.TXT files copied from those runtime packs are
+The NuGet MIT LICENSE / LICENSE.TXT files copied from that runtime pack are
 not the sole redistribution terms for Microsoft's Windows binaries. Windows
 redistribution terms are governed by Microsoft's Windows license inventory:
 
   https://github.com/dotnet/core/blob/main/license-information-windows.md
 
-That inventory distinguishes three license regimes across shipped Windows files:
+That inventory distinguishes two license regimes across shipped .NET 10
+CoreCLR Windows files:
 
 - Microsoft .NET Library License: applies to certain Windows binaries, including
-  single-file CoreCLR host/runtime components and specific WPF native DLLs.
-- Microsoft Windows SDK License: applies to D3DCompiler_47_cor3.dll.
+  single-file CoreCLR host/runtime components.
 - MIT License: applies to the remaining managed and runtime assemblies covered
   by the .NET MIT license.
 
-See licenses/INVENTORY.txt for the exact resolved runtime pack versions and
+See licenses/INVENTORY.txt for the exact resolved runtime pack version and
 preserved package notice files included in this release.

@@ -3,15 +3,13 @@
     Publishes Zeroframe into one folder that runs on a PC without .NET.
 
 .DESCRIPTION
-    Builds the UI, then publishes Zeroframe.App.exe (the window) and zeroframe.exe (the command line) for win-x64,
-    self-contained and as single files, into publish\Zeroframe. The window loads the UI from the "ui" folder next to
-    it. WPF's native libraries and WebView2Loader.dll stay beside Zeroframe.App.exe instead of being extracted to
-    %TEMP% at start (see Zeroframe.App.csproj). Ends by running "zeroframe.exe status", which changes nothing.
+    Builds Zeroframe.App.exe (the native Rust + Rune window) and publishes zeroframe.exe (the self-contained .NET
+    single-file CLI/host) for win-x64 into publish\Zeroframe alongside all required license and third-party notice
+    files. Ends by running "zeroframe.exe status", which changes nothing.
 
     Sources:
     https://learn.microsoft.com/dotnet/core/deploying/single-file/overview
     https://learn.microsoft.com/dotnet/core/tools/dotnet-publish
-    https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution#files-to-ship-with-the-app
 
 .PARAMETER Output
     The folder to publish into: a new or empty one, or one this script published to. A publish lists the files it
@@ -24,23 +22,31 @@
     host trace format and does not certify a clean .NET-free machine or Release GUI startup.
 
 .PARAMETER SkipUiBuild
-    Skips installing UI packages and building the UI, reusing an existing ui\dist\index.html instead. Fails if
-    ui\dist\index.html does not exist.
+    Skips building Zeroframe.App.exe with Cargo, reusing an existing target\release\zeroframe-app.exe (or
+    target\ci-release\zeroframe-app.exe when -Fast is also set). Fails if that binary does not exist.
 
 .PARAMETER NoCompress
-    Disables compression of assemblies embedded inside the single-file executables
+    Disables compression of assemblies embedded inside the single-file CLI executable
     (by default publish.ps1 passes -p:EnableCompressionInSingleFile=true).
+
+.PARAMETER Fast
+    Builds zeroframe-app.exe with Cargo's ci-release profile (LTO off, 32 codegen units) instead of release.
+
+.PARAMETER Zip
+    Optional destination path for a portable ZIP archive of the published files with forward-slash relative entry names
+    matching zeroframe-update's archive validator.
 #>
 [CmdletBinding()]
 param(
     [string]$Output,
     [switch]$VerifyBundledRuntime,
     [switch]$SkipUiBuild,
-    [switch]$NoCompress
+    [switch]$NoCompress,
+    [switch]$Fast,
+    [string]$Zip
 )
 
 $ErrorActionPreference = 'Stop'
-# Bun sends crash reports on Windows unless this is set.
 $env:DO_NOT_TRACK = '1'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Output) {
@@ -53,26 +59,40 @@ if ($Output.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($Output).TrimEnd('\', '
     throw 'A drive root is not a publish folder.'
 }
 $Output = $Output.TrimEnd('\', '/')
+
+if ($Zip) {
+    $Zip = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Zip))
+    if ($Zip.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($Zip).TrimEnd('\', '/')) {
+        throw 'A drive root is not a ZIP destination.'
+    }
+}
+
 . (Join-Path $PSScriptRoot 'tools.ps1')
 . (Join-Path $PSScriptRoot 'publish-output.ps1')
 
 $dotnetExe = Find-Dotnet
-$ui = Join-Path $root 'ui'
-$bunExe = $null
+$cargoExe = Find-Cargo
+Initialize-RustEnv
+
+$cargoProfileDir = if ($Fast) { 'ci-release' } else { 'release' }
+$builtAppExe = Join-Path $root ("target\$cargoProfileDir\zeroframe-app.exe")
 if ($SkipUiBuild) {
-    $uiIndex = Join-Path $ui 'dist\index.html'
-    if (-not (Test-Path -LiteralPath $uiIndex -PathType Leaf)) {
-        throw "SkipUiBuild was specified, but $uiIndex does not exist. Build the UI first (for example, 'bun run --cwd ui build') or omit -SkipUiBuild."
+    $existingBuiltApp = Get-PublishItem $builtAppExe
+    if (-not $existingBuiltApp -or $existingBuiltApp.PSIsContainer -or $existingBuiltApp.Length -eq 0) {
+        $hintCmd = if ($Fast) {
+            'cargo build --locked --profile ci-release -p zeroframe-app --bin zeroframe-app'
+        }
+        else {
+            'cargo build --locked --release -p zeroframe-app --bin zeroframe-app'
+        }
+        throw "SkipUiBuild was specified, but $builtAppExe does not exist. Build it first (for example, '$hintCmd') or omit -SkipUiBuild."
     }
-}
-else {
-    $bunExe = Find-Bun
 }
 
 # Exercise the actual Release CLI, not dotnet or a build-tree apphost. The overrides and trace belong only to this child.
 function Test-PublishedCli([string]$Published, [string]$Scratch) {
-    $emptyRuntime = Join-Path $scratch 'empty-dotnet'
-    $trace = Join-Path $scratch 'host-trace.txt'
+    $emptyRuntime = Join-Path $Scratch 'empty-dotnet'
+    $trace = Join-Path $Scratch 'host-trace.txt'
     $child = [Diagnostics.Process]::new()
     try {
         [void][IO.Directory]::CreateDirectory($emptyRuntime)
@@ -97,11 +117,11 @@ function Test-PublishedCli([string]$Published, [string]$Scratch) {
             [void]$child.WaitForExit(5000)
             throw 'The published CLI did not finish status within 90 seconds.'
         }
-        $output = $stdout.GetAwaiter().GetResult()
-        $errors = $stderr.GetAwaiter().GetResult()
-        if ($output) { Write-Host $output.TrimEnd() }
-        if ($errors) { Write-Host $errors.TrimEnd() }
-        if ($child.ExitCode -ne 0 -or $output -notmatch '(?m)^[ \t]*Catalog:[ \t]+[1-9][0-9]* tweaks[ \t]*\r?$') {
+        $cliOut = $stdout.GetAwaiter().GetResult()
+        $cliErr = $stderr.GetAwaiter().GetResult()
+        if ($cliOut) { Write-Host $cliOut.TrimEnd() }
+        if ($cliErr) { Write-Host $cliErr.TrimEnd() }
+        if ($child.ExitCode -ne 0 -or $cliOut -notmatch '(?m)^[ \t]*Catalog:[ \t]+[1-9][0-9]* tweaks[ \t]*\r?$') {
             throw "The published CLI did not report its managed catalog (exit code $($child.ExitCode))."
         }
 
@@ -124,7 +144,7 @@ function Test-PublishedCli([string]$Published, [string]$Scratch) {
         $child.Dispose()
         if (Test-Path -LiteralPath $trace -PathType Leaf) { Remove-Item -LiteralPath $trace }
         if (Test-Path -LiteralPath $emptyRuntime -PathType Container) { [IO.Directory]::Delete($emptyRuntime) }
-        if (Test-Path -LiteralPath $scratch -PathType Container) { [IO.Directory]::Delete($scratch) }
+        if (Test-Path -LiteralPath $Scratch -PathType Container) { [IO.Directory]::Delete($Scratch) }
     }
 }
 
@@ -147,23 +167,38 @@ try {
     $backup = Join-Path $stageRoot 'previous'
     $null = [IO.Directory]::CreateDirectory($staging)
     $null = [IO.Directory]::CreateDirectory($backup)
+
     if (-not $SkipUiBuild) {
-        if (-not (Test-Path (Join-Path $ui 'node_modules'))) {
-            Invoke-PublishStep 'Installing the UI packages' { & $bunExe install --cwd $ui --frozen-lockfile --ignore-scripts }
+        $cargoArgs = if ($Fast) {
+            @('build', '--locked', '--profile', 'ci-release', '-p', 'zeroframe-app', '--bin', 'zeroframe-app')
         }
-        # Release builds copy ui\dist into the "ui" folder; Zeroframe.App.csproj stops when it's missing. --cwd goes after
-        # run: "bun --cwd <folder> run build" lists the scripts and builds nothing.
-        Invoke-PublishStep 'Building the UI' { & $bunExe run --cwd $ui build }
+        else {
+            @('build', '--locked', '--release', '-p', 'zeroframe-app', '--bin', 'zeroframe-app')
+        }
+        Push-Location $root
+        try {
+            Invoke-PublishStep "Building Zeroframe.App.exe ($cargoProfileDir)" { & $cargoExe @cargoArgs }
+        }
+        finally {
+            Pop-Location
+        }
     }
 
-    # DebugType=embedded keeps the symbols inside the assemblies, so no .pdb files sit next to the exes; nor do the
+    Assert-PublishDirectory ([IO.Path]::GetDirectoryName($builtAppExe))
+    $appSource = Get-PublishItem $builtAppExe
+    if (-not $appSource -or $appSource.PSIsContainer -or $appSource.Length -eq 0) {
+        throw "Built zeroframe-app executable is missing or empty at $builtAppExe."
+    }
+    $null = Get-PublishFile $staging 'Zeroframe.App.exe'
+    [IO.File]::Copy($appSource.FullName, (Join-Path $staging 'Zeroframe.App.exe'), $false)
+
+    # DebugType=embedded keeps the symbols inside the assemblies, so no .pdb files sit next to the exe; nor do the
     # packages' XML API docs. Single-file compression is enabled by default unless -NoCompress is passed.
     $publish = @('-c', 'Release', '-r', 'win-x64', '--self-contained', '-p:DebugType=embedded', '-p:PublishDocumentationFiles=false',
         '-o', $staging, '--nologo')
     if (-not $NoCompress) {
         $publish += '-p:EnableCompressionInSingleFile=true'
     }
-    Invoke-PublishStep 'Publishing Zeroframe.App.exe' { & $dotnetExe publish (Join-Path $root 'src\Zeroframe.App\Zeroframe.App.csproj') @publish }
     Invoke-PublishStep 'Publishing zeroframe.exe' { & $dotnetExe publish (Join-Path $root 'src\Zeroframe.Cli\Zeroframe.Cli.csproj') @publish }
 
     $sdkVersion = $null
@@ -197,21 +232,30 @@ try {
 
     Copy-PublishNotices $root $staging
     Copy-PublishDependencyNotices -Root $root -Staging $staging -SdkVersion $sdkVersion -GitSha $gitSha
+    Copy-PublishRustNotices -Root $root -Staging $staging -CargoExe $cargoExe -GitSha $gitSha
 
-    foreach ($file in 'Zeroframe.App.exe', 'zeroframe.exe', 'WebView2Loader.dll', 'ui\index.html', 'ui\THIRD_PARTY_LICENSES.md',
-        'licenses\INVENTORY.txt', 'licenses\dotnet\DOTNET_WINDOWS_DISTRIBUTION_TERMS.txt') {
-        if (-not (Get-PublishFile $staging $file)) {
+    foreach ($file in 'Zeroframe.App.exe', 'zeroframe.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
+        'licenses\INVENTORY.txt', 'licenses\dotnet\DOTNET_WINDOWS_DISTRIBUTION_TERMS.txt', 'licenses\rust\SPDX_MANIFEST.txt') {
+        $stagedItem = Get-PublishFile $staging $file
+        if (-not $stagedItem -or $stagedItem.Length -eq 0) {
             throw "The publish has no $file."
         }
     }
-    $uiLicensesText = [IO.File]::ReadAllText((Join-Path $staging 'ui\THIRD_PARTY_LICENSES.md'), [Text.UTF8Encoding]::new($false))
-    if (-not $uiLicensesText.Contains('lucide-react') -or -not $uiLicensesText.Contains('Feather')) {
-        throw 'ui\THIRD_PARTY_LICENSES.md is missing required lucide-react / Feather attribution.'
+    $rustLicensesDir = Get-PublishItem (Join-Path $staging 'licenses\rust')
+    if (-not $rustLicensesDir -or -not $rustLicensesDir.PSIsContainer) {
+        throw 'The publish has no licenses\rust\ directory.'
     }
-    # Zeroframe's own assemblies belong inside the exes.
+
+    # Zeroframe's own assemblies belong inside zeroframe.exe; legacy WebView2 / ui\ artifacts must not ship.
     $loose = @(Get-ChildItem -LiteralPath $staging -Filter 'Zeroframe*.dll')
     if ($loose.Count -gt 0) {
         throw "Not bundled into one file: $($loose.Name -join ', ')."
+    }
+    if (Get-PublishItem (Join-Path $staging 'WebView2Loader.dll')) {
+        throw 'Unexpected legacy WebView2Loader.dll found in publish output.'
+    }
+    if (Get-PublishItem (Join-Path $staging 'ui')) {
+        throw 'Unexpected legacy ui\ directory found in publish output.'
     }
 
     $null = @(Get-StagedPublishFiles $staging)
@@ -222,6 +266,11 @@ try {
         Invoke-PublishStep 'Starting zeroframe.exe status' { & (Join-Path $staging 'zeroframe.exe') status }
     }
     $written = @(Complete-StagedPublish $Output $staging $backup ([ref]$keepBackup))
+
+    if ($Zip) {
+        Write-Host "== Creating ZIP archive $Zip"
+        New-PublishZip $Output $written $Zip
+    }
 }
 finally {
     try {
@@ -240,5 +289,11 @@ Write-Host ''
 Write-Host "Published $($written.Count) files ($megabytes MB) to $Output"
 Get-ChildItem -LiteralPath $Output | ForEach-Object {
     if ($_.PSIsContainer) { "  $($_.Name)\" } else { '  {0,-34} {1,6:N1} MB' -f $_.Name, ($_.Length / 1MB) }
+}
+if ($Zip) {
+    $zipMb = (Get-Item -LiteralPath $Zip).Length / 1MB
+    $zipHash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash
+    Write-Host ('Created ZIP archive: {0} ({1:N1} MB)' -f $Zip, $zipMb)
+    Write-Host ('  SHA-256: {0}' -f $zipHash)
 }
 Write-Host 'Zeroframe.App.exe asks for admin rights when it starts; zeroframe.exe runs from any terminal.'

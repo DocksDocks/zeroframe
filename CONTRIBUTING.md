@@ -20,36 +20,39 @@ opening a public issue.
 
 Fork the repository on GitHub and start a branch from its latest `main`. Work from the repository
 root in a non-elevated PowerShell terminal. For the full build, use Windows 11 x64, Git, the
-[.NET 10 SDK](https://dotnet.microsoft.com/download) selected by [global.json](global.json),
-[Bun](https://bun.com/docs/installation) at the version in [ui/.bun-version](ui/.bun-version),
-and the Microsoft Edge WebView2 Runtime for the desktop window.
+[.NET 10 SDK](https://dotnet.microsoft.com/download) selected by [global.json](global.json), and
+[Rust](https://www.rust-lang.org/tools/install) `1.99.1` pinned in
+[rust-toolchain.toml](rust-toolchain.toml) (with `clippy` and `rustfmt`).
 
 ```powershell
 git clone https://github.com/YOUR-USER/zeroframe.git
 Set-Location zeroframe
 git switch -c describe-your-change
-bun install --cwd ui --frozen-lockfile --ignore-scripts
+cargo build --locked -p zeroframe-app
 ```
 
-Use a fresh checkout or isolated worktree for local checks. The frozen lockfile keeps the
+Use a fresh checkout or isolated worktree for local checks. [Cargo.lock](Cargo.lock) keeps Rust
 dependency versions reproducible; do not change it unless your contribution needs to.
 
 ## Find the right place to make a change
 
 Read the [architecture map](docs/architecture.md) and [repository rules](AGENTS.md). The
 engine, tweak catalog and undo journal live in `src/Zeroframe.Core`; `src/Zeroframe.Host`
-owns the UI contract, `src/Zeroframe.App` the WebView2 window, `src/Zeroframe.Cli` the
-command line, and `ui` the React interface.
+owns the UI contract and Rust contract generator, `src/Zeroframe.Cli` owns the command line
+(including `zeroframe host --stdio`), `crates/zeroframe-app` owns the native Rust + Rune
+desktop window, `crates/zeroframe-rpc` owns the stdio JSON-RPC client and mock, and
+`crates/zeroframe-update` owns the verified GitHub Releases updater.
 
-- **UI changes:** use the demo data for layout and interaction. Run `bun run --cwd ui dev`
-  and open `http://localhost:5173/?mock=1` in a normal browser. Add a UI test for changed
-  behavior and include a screenshot if it helps review. Mock mode does not exercise the
-  Windows backend.
+- **UI changes:** use demo mode for layout and interaction. Run `cargo build -p zeroframe-app`
+  and launch `target\debug\zeroframe-app.exe --demo` (renders on `MockRpcClient::demo()`
+  without spawning `zeroframe.exe` or reading this PC). Add a headless UI test in
+  `crates/zeroframe-app/tests/ui_headless.rs` for changed behavior and include a screenshot if
+  it helps review. Demo mode does not exercise the Windows backend.
 - **Engine or catalog changes:** read the [tweak catalog guide](.agents/skills/tweak-catalog/SKILL.md).
   Cite the source, document applicability and side effects, and add tests using the platform
   fakes. Undo must restore the captured original value or absence, not an assumed default.
-- **Host contract or catalog metadata changes:** regenerate the relevant checked-in UI
-  contract or fixtures using [Build and test](README.md#build-and-test). Use fictional data
+- **Host contract or catalog metadata changes:** regenerate `crates/zeroframe-rpc/src/contract.rs`
+  and any affected fixtures using [Build and test](README.md#build-and-test). Use fictional data
   in new fixtures.
 
 Do not add overclocking, disable Windows Update, remove Edge, change WebView2, weaken

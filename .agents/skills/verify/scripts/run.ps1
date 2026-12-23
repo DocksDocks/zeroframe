@@ -6,7 +6,8 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/verify/scripts/run.ps1 -Seconds <s> -- <program> [arguments]
 #
-# <program> is dotnet, bun (found as scripts\tools.ps1 finds them), a path, or an .exe on PATH.
+# <program> is dotnet, cargo, rustc (found as scripts\tools.ps1 finds them, including local GNU linker setup when
+# needed), a path, or an .exe on PATH.
 # No param block: Windows PowerShell's -File reads "--" as a parameter name, so this script reads $args itself.
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +27,8 @@ $arguments = @($argv | Select-Object -Skip 4)
 $folder = (Get-Location).ProviderPath
 $program = switch ($name) {
     'dotnet' { Find-Dotnet }
-    'bun' { Find-Bun }
+    'cargo' { Initialize-RustEnv; Find-Cargo }
+    'rustc' { Initialize-RustEnv; Find-Rustc }
     default {
         if ($name -match '[\\/]') {
             [IO.Path]::GetFullPath((Join-Path $folder $name))

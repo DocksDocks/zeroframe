@@ -6,8 +6,8 @@
     Run it in the main checkout, on main, with nothing uncommitted. The branch must already contain main (merge main into
     it first), and scripts\gates.ps1 must have passed on the branch's exact tree, which gates.ps1 records. Then it merges
     with --no-ff and the message file, checks that main ends on exactly that tree, and pushes main. GitHub Actions is
-    manual and isn't started or watched by this script. Last, it rebuilds the Release app unless Zeroframe.App.exe is running, so the app started next
-    is the merged one.
+    manual and isn't started or watched by this script. Last, it republishes the Release package via scripts\publish.ps1
+    unless Zeroframe.App.exe is running, so the app started next is the merged one.
 
 .PARAMETER Branch
     The local branch to merge.
@@ -22,7 +22,7 @@
     Leave the Release app as it is.
 
 .PARAMETER LowPriority
-    Runs the rebuild at Idle CPU priority and without build servers.
+    Runs the rebuild at Idle CPU priority; .NET build servers are shut down when the rebuild finishes.
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\land.ps1 -Branch power/timeouts -MessageFile C:\temp\merge.txt
@@ -79,29 +79,29 @@ if (-not $NoPush) {
 }
 
 if (-not $NoRebuild) {
-    $exe = Join-Path $root 'src\Zeroframe.App\bin\Release\net10.0-windows\win-x64\Zeroframe.App.exe'
+    $exe = Join-Path $root 'publish\Zeroframe\Zeroframe.App.exe'
+    $cliExe = Join-Path $root 'publish\Zeroframe\zeroframe.exe'
     $running = $false
-    if (Test-Path -LiteralPath $exe) {
-        # A running exe can't be opened without sharing; this opens only the file, never the process.
-        try { [IO.File]::Open($exe, 'Open', 'Read', 'None').Dispose() } catch [IO.IOException] { $running = $true }
+    foreach ($candidate in $exe, $cliExe) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            # A running exe can't be opened without sharing; this opens only the file, never the process.
+            try { [IO.File]::Open($candidate, 'Open', 'Read', 'None').Dispose() } catch [IO.IOException] { $running = $true }
+        }
     }
     if ($running) {
-        Write-Host 'Zeroframe.App.exe is running, so the Release app wasn''t rebuilt. Once it''s closed, scripts\gates.ps1 in this checkout builds it.'
+        Write-Host 'Zeroframe is running, so publish\Zeroframe wasn''t rebuilt. Once it''s closed, run scripts\publish.ps1 in this checkout.'
     }
     else {
         $env:DO_NOT_TRACK = '1'
-        $bun = Find-Bun
-        $dotnet = Find-Dotnet
-        # @() around the if: PowerShell unrolls a one-item array an if returns, and @servers would then splat a string's characters.
-        $servers = @(if ($LowPriority) { '--disable-build-servers' })
+        $dotnetExe = Find-Dotnet
+        $publishScript = Join-Path $PSScriptRoot 'publish.ps1'
+        $psExe = Join-Path $PSHOME 'powershell.exe'
+        if (-not (Test-Path -LiteralPath $psExe -PathType Leaf)) { $psExe = 'powershell.exe' }
         try {
-            Invoke-Step 'Install UI packages' { & $bun install --cwd (Join-Path $root 'ui') --frozen-lockfile --ignore-scripts }
-            # --cwd goes after run: "bun --cwd <folder> run build" lists the scripts and builds nothing.
-            Invoke-Step 'Build UI' { & $bun run --cwd (Join-Path $root 'ui') build }
-            Invoke-Step 'Build (Release)' { & $dotnet build (Join-Path $root 'Zeroframe.slnx') -c Release -warnaserror -nologo @servers }
+            Invoke-Step 'Publish Release' { & $psExe -NoProfile -ExecutionPolicy Bypass -File $publishScript }
         }
         finally {
-            & $dotnet build-server shutdown *> $null
+            & $dotnetExe build-server shutdown *> $null
         }
         Write-Host "Rebuilt $exe."
     }

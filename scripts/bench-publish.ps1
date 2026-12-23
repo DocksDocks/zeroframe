@@ -3,11 +3,10 @@
     Benchmarks Zeroframe Release publish size and CLI startup latency across single-file packaging options.
 
 .DESCRIPTION
-    Benchmark harness that reuses an existing ui\dist\index.html and makes no system changes (dotnet publish still
-    writes intermediate and build outputs under src\*\obj and src\*\bin). Warms the Release build once, publishes
-    Zeroframe.App.exe and zeroframe.exe into isolated folders under %TEMP%\zeroframe-bench-<guid> (or a new/empty
-    -OutputRoot), verifies bundled CoreCLR and notices, measures uncompressed and ZIP sizes, and times read-only
-    "zeroframe.exe status" and "zeroframe.exe plan" runs.
+    Benchmark harness that builds Zeroframe.App.exe (Rust + Rune) once in Release mode and benchmarks
+    self-contained Zeroframe.Cli single-file variants into isolated folders under %TEMP%\zeroframe-bench-<guid>
+    (or a new/empty -OutputRoot), verifies bundled CoreCLR and notices, measures uncompressed and ZIP sizes,
+    and times read-only "zeroframe.exe status" and "zeroframe.exe plan" runs.
 
 .PARAMETER IncludeReadyToRun
     Also benchmark PublishReadyToRun=true (non-composite, PublishReadyToRunComposite=false) variants with and
@@ -24,17 +23,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$env:DO_NOT_TRACK = '1'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'tools.ps1')
 . (Join-Path $PSScriptRoot 'publish-output.ps1')
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-
-$uiIndex = Join-Path $root 'ui\dist\index.html'
-if (-not (Test-Path -LiteralPath $uiIndex -PathType Leaf)) {
-    throw "Missing $uiIndex. Build the UI first (for example, 'bun run --cwd ui build') before running bench-publish.ps1."
-}
 
 $dotnetExe = Find-Dotnet
+$cargoExe = Find-Cargo
+Initialize-RustEnv
+
 $sdkVersion = $null
 $gitSha = $null
 $prevErrorPref = $ErrorActionPreference
@@ -223,11 +220,23 @@ $results = [Collections.Generic.List[object]]::new()
 try {
     $null = [IO.Directory]::CreateDirectory($OutputRoot)
 
-    # Warm the Release build once before timing variants so Variant 1 isn't skewed by a cold Release compile.
-    $warmArgs = @('-c', 'Release', '-r', 'win-x64', '--self-contained', '-p:DebugType=embedded', '-p:PublishDocumentationFiles=false', '--nologo')
-    Invoke-PublishStep 'Warming Release build (Zeroframe.App)' {
-        & $dotnetExe build (Join-Path $root 'src\Zeroframe.App\Zeroframe.App.csproj') @warmArgs
+    # Warm the Release builds once before timing variants so Variant 1 isn't skewed by a cold Release compile.
+    Push-Location $root
+    try {
+        Invoke-PublishStep 'Warming Release build (zeroframe-app)' {
+            & $cargoExe build --locked --release -p zeroframe-app --bin zeroframe-app
+        }
     }
+    finally {
+        Pop-Location
+    }
+    $builtAppExe = Join-Path $root 'target\release\zeroframe-app.exe'
+    $appSource = Get-PublishItem $builtAppExe
+    if (-not $appSource -or $appSource.PSIsContainer -or $appSource.Length -eq 0) {
+        throw "Built zeroframe-app executable is missing or empty at $builtAppExe."
+    }
+
+    $warmArgs = @('-c', 'Release', '-r', 'win-x64', '--self-contained', '-p:DebugType=embedded', '-p:PublishDocumentationFiles=false', '--nologo')
     Invoke-PublishStep 'Warming Release build (Zeroframe.Cli)' {
         & $dotnetExe build (Join-Path $root 'src\Zeroframe.Cli\Zeroframe.Cli.csproj') @warmArgs
     }
@@ -258,9 +267,7 @@ try {
         }
 
         $pubWatch = [Diagnostics.Stopwatch]::StartNew()
-        Invoke-PublishStep "Publishing Zeroframe.App.exe ($($v.Name))" {
-            & $dotnetExe publish (Join-Path $root 'src\Zeroframe.App\Zeroframe.App.csproj') @publishArgs
-        }
+        [IO.File]::Copy($appSource.FullName, (Join-Path $variantDir 'Zeroframe.App.exe'), $false)
         Invoke-PublishStep "Publishing zeroframe.exe ($($v.Name))" {
             & $dotnetExe publish (Join-Path $root 'src\Zeroframe.Cli\Zeroframe.Cli.csproj') @publishArgs
         }
@@ -268,9 +275,10 @@ try {
 
         Copy-PublishNotices $root $variantDir
         Copy-PublishDependencyNotices -Root $root -Staging $variantDir -SdkVersion $sdkVersion -GitSha $gitSha
+        Copy-PublishRustNotices -Root $root -Staging $variantDir -CargoExe $cargoExe -GitSha $gitSha
 
-        foreach ($reqFile in 'Zeroframe.App.exe', 'zeroframe.exe', 'WebView2Loader.dll', 'ui\index.html',
-            'ui\THIRD_PARTY_LICENSES.md', 'licenses\INVENTORY.txt', 'licenses\dotnet\DOTNET_WINDOWS_DISTRIBUTION_TERMS.txt') {
+        foreach ($reqFile in 'Zeroframe.App.exe', 'zeroframe.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
+            'licenses\INVENTORY.txt', 'licenses\dotnet\DOTNET_WINDOWS_DISTRIBUTION_TERMS.txt', 'licenses\rust\SPDX_MANIFEST.txt') {
             if (-not (Get-PublishFile $variantDir $reqFile)) {
                 throw "Variant '$($v.Name)' is missing required file: $reqFile."
             }
@@ -278,6 +286,12 @@ try {
         $loose = @(Get-ChildItem -LiteralPath $variantDir -Filter 'Zeroframe*.dll')
         if ($loose.Count -gt 0) {
             throw "Variant '$($v.Name)' emitted loose Zeroframe assemblies: $($loose.Name -join ', ')."
+        }
+        if (Get-PublishItem (Join-Path $variantDir 'WebView2Loader.dll')) {
+            throw "Variant '$($v.Name)' emitted legacy WebView2Loader.dll."
+        }
+        if (Get-PublishItem (Join-Path $variantDir 'ui')) {
+            throw "Variant '$($v.Name)' emitted legacy ui\ directory."
         }
 
         # Measure status BEFORE CoreCLR host-trace probe so its first run is cold on the new binary.
@@ -301,12 +315,8 @@ try {
         if (Get-PublishItem $zipPath) {
             throw "Benchmark ZIP path appeared unexpectedly: $zipPath."
         }
-        [IO.Compression.ZipFile]::CreateFromDirectory(
-            $variantDir,
-            $zipPath,
-            [IO.Compression.CompressionLevel]::Optimal,
-            $false
-        )
+        $variantFiles = @(Get-StagedPublishFiles $variantDir | Sort-Object)
+        New-PublishZip $variantDir $variantFiles $zipPath
 
         $appBytes = (Get-Item -LiteralPath (Join-Path $variantDir 'Zeroframe.App.exe')).Length
         $cliBytes = (Get-Item -LiteralPath (Join-Path $variantDir 'zeroframe.exe')).Length
@@ -341,7 +351,7 @@ try {
             $r.Variant, $r.PublishSec, $r.AppMb, $r.CliMb, $r.FolderMb, $r.ZipMb, $statusCell, $planCell)
     }
     Write-Host ''
-    Write-Host 'Notes: Release build was warmed once before timing variants (Publish reflects per-variant publish/bundling).'
+    Write-Host 'Notes: Release builds were warmed once before timing variants (Publish reflects per-variant CLI publish/bundling).'
     Write-Host '       status cold is the first run on the newly published binary; plan first runs after status (OS file cache warm).'
 }
 finally {

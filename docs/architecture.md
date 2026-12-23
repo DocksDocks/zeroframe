@@ -4,14 +4,19 @@ Where things are and how a change flows through them. Names are files or types; 
 README's Development section has the commands, and the
 [tweak-catalog skill](../.agents/skills/tweak-catalog/SKILL.md) the rules for tweaks, operations and handlers.
 
-The desktop app uses WPF and WebView2 for its React interface, and the app and CLI share the same engine. The service,
-automatic game sessions, and temporary display layout planning are not part of the portable release.
+Zeroframe ships as two binaries that share the same .NET engine: `Zeroframe.App.exe` is a native Rust + Rune desktop
+app (`crates/zeroframe-app`, with pure-Rust COFF `.rsrc` embedding, `ShareCordBR`-style chrome and a verified GitHub
+Releases updater in `crates/zeroframe-update`), and `zeroframe.exe` (`src/Zeroframe.Cli`) is the .NET 10 CLI that also
+serves `zeroframe host --stdio` over NDJSON JSON-RPC (`crates/zeroframe-rpc`). The service, automatic game sessions,
+and temporary display layout planning are not part of the portable release.
 
 ## How a change flows
 
 1. **Entry.** `zeroframe.exe` (`src/Zeroframe.Cli`: `Program.cs` → `CommandLine.cs` parses → `Commands*.cs` runs; `Session.cs`
-   creates what a command needs on first use) or the window (`src/Zeroframe.App`: `MainWindow.xaml.cs` hosts the UI in
-   WebView2 and hands each web message to `RpcDispatcher` in `src/Zeroframe.Host`).
+   creates what a command needs on first use) or the native desktop window (`crates/zeroframe-app`: `main.rs` → `lib.rs`
+   starts the trusted sibling `zeroframe.exe host --stdio` through `zeroframe_rpc::spawn::spawn_trusted_host`, exchanges
+   multiplexed NDJSON messages via `StdioRpcClient`, and `HostStdioCommand` in `src/Zeroframe.Cli/HostStdioCommand.cs`
+   redirects `Console.Out` to `Console.Error` and dispatches each request to `RpcDispatcher` in `src/Zeroframe.Host`).
 2. **What to change.** `TweakCatalog` loads and validates `Catalog/*.json` at startup and refuses to run on any error.
    `SelectionResolver` (`Catalog/Selection.cs`) turns the saved selection into tweaks, and lists leftovers: changes in
    effect that the selection no longer asks for.
@@ -68,12 +73,12 @@ transitions and formerly readable batches that can no longer be read refuse the 
 below `-1` are invalid. Only absent or fully undone batches and already-undone entries may safely shrink the target;
 still-unreadable batches stay skipped with errors. CLI `revert --all` uses the same complete-set preflight.
 
-History freezes dialog data, counts and kept-driver warnings rather than following background refreshes. Review's
-`UndoAppliedBatch` loads `history.list` on opening, freezes the finished batch's titles, remaining count and warnings,
-and passes its ID and extent together to `undoApply`. Loading, missing, unreadable or undone history, a changed
-finished run, or a running change disables confirmation; Cancel sends no undo. `undoApply` also checks that the
-confirmed ID still matches the finished run. A `historyChanged` refusal triggers refresh and requires a new
-confirmation, never an automatic token replacement or retry.
+History and Review freeze confirmation modal data, counts and kept-driver warnings rather than following background
+refreshes (`open_undo_batch`, `open_undo_single_tweak`, `open_undo_all`, `confirm_undo`, `cancel_undo_confirm` in
+`crates/zeroframe-app/src/state.rs`). Review loads `history.list`, freezes the finished batch's titles, remaining count
+and warnings, and passes its ID and extent together when confirming undo. Loading, missing, unreadable or undone
+history, a changed finished run, or a running change disables confirmation; Cancel sends no undo. A `historyChanged`
+refusal triggers refresh and requires a new confirmation, never an automatic token replacement or retry.
 
 `ChangeLease.TryAcquire` acquires a process-held `LeaseOwnerFile` beside the database (`.change-owner`) within the
 acquisition transaction and transfers it only on success to disposable `ChangeLeaseOwner`. Its exclusive
@@ -95,11 +100,12 @@ progress callbacks. It does not duplicate every journal entry. `ChangeDiagnostic
 and optional numeric error code; `ChangeOutcome` is separate from the Host contract's `ChangeStatus`.
 
 The CLI's `Session` supplies one `JsonChangeLog` with `ChangeProcess.Cli` to leased mutation engines; evaluation
-engines stay log-free. `Commands` sets `ApplyOptions.RunKind` to `Setup`, `Apply` or `ScanFix`. In the app,
-`MainWindow` calls `HostServices.Create`, which supplies one `ChangeProcess.App` writer in `HostServices.ChangeLog`.
-`HostMethods` passes it to mutation engines and maps `plan.apply`, `setup.apply` and `scan.fix` to those run kinds.
-There is no second App writer. Named and global undo use `RevertOptions`, retaining confirmation, scope preflight and lease.
-Read-only, dry-run, unelevated, refused, cancelled and no-work frontend paths do not write diagnostics.
+engines stay log-free. `Commands` sets `ApplyOptions.RunKind` to `Setup`, `Apply` or `ScanFix`. In the stdio host that
+backs the desktop app, `HostStdioCommand.Run` calls `HostServices.Create`, which supplies one `ChangeProcess.App` writer
+in `HostServices.ChangeLog`. `HostMethods` passes it to mutation engines and maps `plan.apply`, `setup.apply` and
+`scan.fix` to those run kinds. There is no second App writer. Named and global undo use `RevertOptions`, retaining
+confirmation, scope preflight and lease. Read-only, dry-run, unelevated, refused, cancelled and no-work frontend paths
+do not write diagnostics.
 
 `ChangeEvent.BatchId` links batch outcomes, including the app's reserved ID. It can describe an attempted batch that
 was never persisted; a required restore-point failure is one example. `RunId` is not a universal event ID:
@@ -148,20 +154,22 @@ state, and an absent diagnostic record is not evidence that no change occurred.
 | `Drift` | DriftGuard: `DriftRouting` (re-apply, report or skip per operation kind), `DriftGuard`, `DriftSchedule`, `DriftStore`, `UserHiveRegistry` |
 | `Ipc` | Named-pipe infrastructure for the deferred service: `Messages.cs`, `FrameCodec.cs`, `PipeServer.cs`, `PipeDispatcher.cs`, `PipeServerPolicy.cs`, `PipeSecurityFactory.cs` |
 
-## The other projects
+## The other projects and crates
 
-| Project | What it holds |
+| Project / Crate | What it holds |
 | --- | --- |
-| `src/Zeroframe.Host` | `HostMethods*.cs` (every method the UI calls, registered in `HostMethods.cs` and split by area across `HostMethods.Apply.cs`, `History.cs`, `Inventory.cs`, `Selection.cs`, `System.cs`), `Contract.cs` (the records they exchange), `RpcDispatcher.cs` (requests, replies, events, error codes), `HostServices.cs`, `AppOrigin.cs` (which origin may call), `TypeScriptContract.cs` (writes `ui/src/bridge/contract.ts`) |
-| `src/Zeroframe.App` | WPF window: `MainWindow.xaml.cs` (WebView2, web messages), `UiSource.cs` (dev server, `--dist` or the `ui` folder), `SmokeRun.cs`, `AppLog.cs`, `ShellLauncher.cs` (opens links as the signed-in user, unelevated, through Explorer) |
-| `src/Zeroframe.Cli` | `zeroframe.exe`: `CommandLine.cs`, `Commands*.cs` (verb dispatch in `Commands.cs` and handlers in `Commands.Apply.cs`, `History.cs`, `Inspect.cs`, `Selection.cs`), `CliOutput.cs`, `Session.cs`, `PrintableWriter.cs` (the output rule: a control or format character from the PC prints as its code) |
-| `ui` | React UI. `src/bridge`: `index.ts` picks the WebView2 bridge (`webview.ts`) or the mock (`mock.ts` + `fixtures.ts`) in a browser; `contract.ts` is generated, `types.ts` adds the UI's own. `src/screens` (one per sidebar page), `src/components` (`ui/` holds the shadcn/Base UI parts), `src/lib` (state, labels, routing, and `apply-flow.ts`, which follows runs and undos and takes up the one running when the page loads again, from `changes.status`) |
-| `tests/Zeroframe.Core.Tests` | xUnit, one file per area (`EngineTests`, `CatalogTests`, `GuardrailTests`, `Session*Tests`, `DriftGuardTests`, `PipeTests`, `HostTests`, `CliChangeTests` (CLI commands on a fake PC) …). `Fakes/` holds the fake platform and sources; `TempDatabase`/`TempFolder` give each test its own files |
+| `src/Zeroframe.Host` | `HostMethods*.cs` (every method the desktop UI calls, registered in `HostMethods.cs` and split by area across `HostMethods.Apply.cs`, `History.cs`, `Inventory.cs`, `Selection.cs`, `System.cs`), `Contract.cs` (the records they exchange), `RpcDispatcher.cs` (requests, replies, events, error codes), `HostServices.cs`, `RustContract.cs` (writes `crates/zeroframe-rpc/src/contract.rs`) |
+| `src/Zeroframe.Cli` | `zeroframe.exe`: `CommandLine.cs`, `Commands*.cs` (verb dispatch in `Commands.cs` and handlers in `Commands.Apply.cs`, `History.cs`, `Inspect.cs`, `Selection.cs`), `HostStdioCommand.cs` (`host --stdio` NDJSON bridge with `Console.Out` redirected to stderr and a 16 MiB per-line limit), `CliOutput.cs`, `Session.cs`, `PrintableWriter.cs` (the output rule: a control or format character from the PC prints as its code) |
+| `crates/zeroframe-app` | Native Rust + Rune desktop app (`Zeroframe.App.exe`): `main.rs` / `lib.rs` (lifecycle, `--demo`, `--smoke`, `--wait-pid`, `--cleanup-old`, single-instance guard, close/quit deferral while busy), `build.rs` + `coff_rsrc.rs` (pure-Rust AMD64 COFF `.rsrc` embedding for icon frames, `VS_VERSION_INFO`, and `manifests/app.manifest` / `app.debug.manifest`, plus MSVC `/DELAYLOAD`), `chrome.rs` (`ShareCordBR`-style frameless titlebar, sidebar, settings/update/license modals, toasts), `theme.rs` + `icons.rs` + `components.rs`, `state.rs` (`AppState`, off-UI-thread `rune::task::spawn` RPC and updater orchestration, headless synchronous path), `screens/` (one module per sidebar route: `overview`, `optimize`, `apps`, `review`, `checklist`, `history`, `game_session`), `platform.rs` (Win32 DWM dark mode, `WM_QUERYENDSESSION` guard, `SingleInstanceGuard`, unelevated Explorer COM URL/folder launching via `IShellWindows` / `IShellDispatch2` with clipboard fallback, atomic `ui-settings.json`, rolling `AppLog`), `smoke.rs` (`run_smoke_check`, `write_smoke_log`) |
+| `crates/zeroframe-rpc` | `client.rs` (`RpcTransport`, `StdioRpcClient`, multiplexed NDJSON framing, 16 MiB line cap, `EventHub`), `spawn.rs` (`spawn_trusted_host`, sibling-only path validation, reparse-point rejection, `GetFinalPathNameByHandleW` check, `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), `contract.rs` (generated from `Contract.cs` by `RustContract.cs`), `mock.rs` (`MockRpcClient` in-memory transport for `--demo` and headless tests) |
+| `crates/zeroframe-update` | Verified GitHub Releases updater: `winhttp.rs` (WinHTTP TLS downloads and strict release/redirect host allowlist), `cache.rs` (30-minute ETag cache and `DO_NOT_TRACK` suppression), `archive.rs` (verified ZIP extraction and required entry checks), `swap.rs` (staged binary swap, relaunch and old-binary cleanup), `semver.rs` |
+| `tests/Zeroframe.Core.Tests` | xUnit, one file per area (`EngineTests`, `CatalogTests`, `GuardrailTests`, `Session*Tests`, `DriftGuardTests`, `PipeTests`, `HostTests`, `HostStdioTests`, `CliChangeTests` …). `Fakes/` holds the fake platform and sources; `TempDatabase`/`TempFolder` give each test its own files |
+| `crates/zeroframe-app/tests` | Headless Rune UI tests (`ui_headless.rs`) driving `AppState` and screens against `MockRpcClient` |
 
 Unreadable completion events refresh History and fail the matching active change, or recover it when no usable batch
-ID is available, without claiming success. Empty IDs use this recovery even when the event passes schema validation;
-an unreadable apply result cannot offer undo. `null` still identifies global undo. Only a matching or unidentified
-apply completion releases an external apply's lock, never an undo completion.
+ID is available, without claiming success. Empty IDs use this recovery even when the event decodes cleanly; an
+unreadable apply result cannot offer undo. `null` still identifies global undo. Only a matching or unidentified apply
+completion releases an external apply's lock, never an undo completion.
 
 ## Tests that matter most
 
@@ -169,7 +177,12 @@ apply completion releases an external apply's lock, never an undo completion.
   the journal reloaded from SQLite, everything reverted, and the fake's dump compared byte for byte. A new tweak or
   handler that doesn't undo cleanly fails here.
 - `CatalogTests` and `GuardrailTests`: the catalog rules and the operations Zeroframe refuses.
-- `HostTests`: `contract.ts` must match `Contract.cs` (rewrite it with `ZEROFRAME_WRITE_CONTRACT=1`, see README).
+- `HostTests` and `HostStdioTests`: `crates/zeroframe-rpc/src/contract.rs` must match `Contract.cs` (regenerate it with
+  `ZEROFRAME_WRITE_CONTRACT=1`, see README), and `HostStdioCommand` must keep stdout strictly NDJSON while enforcing line
+  limits and shutdown grace.
+- `cargo test --workspace`: unit and integration tests across `zeroframe-rpc` (framing, trusted sibling spawner, mock),
+  `zeroframe-update` (host allowlist, SHA-256 verification, ZIP extraction, swap), and `zeroframe-app` (COFF `.rsrc`
+  emitter, smoke report, and headless Rune UI flows in `tests/ui_headless.rs`).
 - Some tests read this PC (devices, displays, NVIDIA profiles, sessions) without changing anything. CI's runners are
   elevated and local runs aren't: a test that depends on file owners or admin rights sets them up itself. A test that
   reads the NVIDIA driver (`[NvidiaGpuFact]`) is skipped on a PC without an NVIDIA GPU, so a run can tell that it did
@@ -182,7 +195,9 @@ apply completion releases an external apply's lock, never an undo completion.
 
 - **A tweak or an operation kind:** the tweak-catalog skill's checklists (record, handler, fake, `HandlerSet`, guardrail,
   drift route, fresh-install seed).
-- **A method the UI calls:** the record in `Contract.cs`, the method in `HostMethods*.cs` (registered in `HostMethods.cs`), rewrite `contract.ts`, the mock in
-  `ui/src/bridge/mock.ts` and `fixtures.ts`, then the screen.
+- **A method the UI calls:** the record in `Contract.cs`, the method in `HostMethods*.cs` (registered in `HostMethods.cs`),
+  regenerate `crates/zeroframe-rpc/src/contract.rs` (`ZEROFRAME_WRITE_CONTRACT=1`), update `MockRpcClient` in
+  `crates/zeroframe-rpc/src/mock.rs`, then wire `crates/zeroframe-app/src/state.rs` and the screen in
+  `crates/zeroframe-app/src/screens/`.
 - **A checklist item:** Add supported settings to `ChecklistBuilder`. Add instructions to `Checklist/*.json`, or a game's to its `<id>.checklist.json`, with `appliesWhen`: the facts the row needs, in the tweaks' language (`[]` for every PC, a game's settings fact for a row that reads them). The builder shows a row only where they hold, so no rule tests a fact in code. Write the steps by hand, since the builder puts Setup's step first, and give the row its tweak only where the engine would make that tweak (`TweakEngine.Makes`: it applies to the PC, and isn't a user tweak while Zeroframe runs as another account). Omit the item when the probe fails, the device does not match, the result is informational, or it depends on an assumed default. Only visible tasks accept new marks.
 - **A game:** a module in `src/Zeroframe.Core/Games/<Game>/` implementing `IGameModule` (a part the game lacks is null), its line in `GameModules.All`, its `<id>.tweaks.json` and `<id>.checklist.json`; nothing else changes. A game Zeroframe supports only with game sessions is a `SessionOnlyGame`. The tweak-catalog skill's Game modules section has the rules; game policy (anti-cheat guards, the Defender exclusion) stays in core.

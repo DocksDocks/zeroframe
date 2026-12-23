@@ -26,10 +26,6 @@
     <ProjectReference Include="..\Zeroframe.ChangeLogProbe\Zeroframe.ChangeLogProbe.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
-    <Compile Include="..\..\src\Zeroframe.App\SmokeReplyTracker.cs" Link="App\SmokeReplyTracker.cs" />
-  </ItemGroup>
-
   <Target Name="CopyLeaseProbe" AfterTargets="Build">
     <ItemGroup>
       <LeaseProbeOutput Include="..\Zeroframe.LeaseProbe\bin\$(Configuration)\$(TargetFramework)\*" />
