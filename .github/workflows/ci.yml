@@ -407,8 +407,21 @@ jobs:
             }
           }
 
-          Write-Host '== Zeroframe.exe setup --yes --no-restore-point'
-          $setup = Invoke-ZeroframeCli $exe 'setup --yes --no-restore-point' 300000
+          # Windows deletes Appx payloads from WindowsApps after Remove-AppxPackage -AllUsers +
+          # Remove-AppxProvisionedPackage; apps.json's undoNote directs users to reinstall from
+          # Microsoft Store, which is unavailable offline on headless Windows Server CI runners.
+          $ops = Invoke-ZeroframeCli $exe 'operations' 60000
+          if ($ops.ExitCode -ne 0) {
+            throw "Zeroframe.exe operations failed (exit code $($ops.ExitCode))."
+          }
+          $opRows = $ops.StdOut | ConvertFrom-Json
+          $appxTweaks = @($opRows | Where-Object { $_.operation.kind -ceq 'appxRemove' } | ForEach-Object { $_.tweak } | Sort-Object -Unique)
+          if ($appxTweaks.Count -eq 0) {
+            throw 'Zeroframe.exe operations returned no appxRemove tweaks; check the operations JSON schema.'
+          }
+          $setupArgs = "setup --yes --no-restore-point --exclude $($appxTweaks -join ',')"
+          Write-Host "== Zeroframe.exe $setupArgs"
+          $setup = Invoke-ZeroframeCli $exe $setupArgs 300000
           if ($setup.StdOut) { Write-Host $setup.StdOut.TrimEnd() }
           if ($setup.StdErr) { Write-Host $setup.StdErr.TrimEnd() }
           if ($setup.ExitCode -ne 0) {

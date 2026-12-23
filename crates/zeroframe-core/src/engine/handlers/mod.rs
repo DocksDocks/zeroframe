@@ -391,6 +391,7 @@ mod tests {
                 RegKind::Binary,
                 serde_json::json!("90120780"),
             )),
+            existing_ancestor: None,
         };
         let back: RegistryFlagsSnapshot =
             serde_json::from_str(&serde_json::to_string(&flags).unwrap()).unwrap();

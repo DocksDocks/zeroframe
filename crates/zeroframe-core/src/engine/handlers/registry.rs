@@ -282,6 +282,8 @@ impl OperationHandler for RegistryHandler {
 pub struct RegistryFlagsSnapshot {
     #[serde(default)]
     pub previous: Option<RegValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_ancestor: Option<String>,
 }
 
 /// Bit edits on a numeric registry value (`REG_DWORD`, numeric `REG_SZ`, or the first 4 LE bytes
@@ -426,13 +428,30 @@ impl OperationHandler for RegistryFlagsHandler {
         _clock: &dyn Clock,
     ) -> Result<String, HandlerError> {
         let Operation::RegistryFlags {
-            hive, path, name, ..
+            hive,
+            path,
+            name,
+            create_when_missing,
+            ..
         } = op
         else {
             return Err(wrong_op(self.kind(), op));
         };
         let previous = ctx.registry.get(*hive, path, name).map_err(err_platform)?;
-        serialize_snapshot(&RegistryFlagsSnapshot { previous })
+        let existing_ancestor = if *create_when_missing
+            && !ctx.registry.key_exists(*hive, path).map_err(err_platform)?
+        {
+            Some(
+                RegistryHandler::deepest_existing_ancestor(ctx.registry.as_ref(), *hive, path)
+                    .map_err(err_platform)?,
+            )
+        } else {
+            None
+        };
+        serialize_snapshot(&RegistryFlagsSnapshot {
+            previous,
+            existing_ancestor,
+        })
     }
 
     fn apply(
@@ -500,6 +519,15 @@ impl OperationHandler for RegistryFlagsHandler {
                 ctx.registry
                     .delete(*hive, path, name)
                     .map_err(err_platform)?;
+                if let Some(ancestor) = snap.existing_ancestor {
+                    RegistryHandler::prune_created_keys(
+                        ctx.registry.as_ref(),
+                        *hive,
+                        path,
+                        &ancestor,
+                    )
+                    .map_err(err_platform)?;
+                }
             }
             return Ok(restore_ok());
         };
@@ -531,6 +559,8 @@ impl OperationHandler for RegistryFlagsHandler {
 pub struct SettingsPageVisibilitySnapshot {
     pub had_token: bool,
     pub value_existed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_ancestor: Option<String>,
 }
 
 /// Adds a page token to `HKLM\...\Policies\Explorer\SettingsPageVisibility` (`hide:...`).
@@ -635,9 +665,26 @@ impl OperationHandler for SettingsPageVisibilityHandler {
         let had_token = Self::parse(raw.as_deref())
             .iter()
             .any(|t| eq_ignore_case(t, token));
+        let existing_ancestor = if !ctx
+            .registry
+            .key_exists(RegHive::Hklm, Self::KEY_PATH)
+            .map_err(err_platform)?
+        {
+            Some(
+                RegistryHandler::deepest_existing_ancestor(
+                    ctx.registry.as_ref(),
+                    RegHive::Hklm,
+                    Self::KEY_PATH,
+                )
+                .map_err(err_platform)?,
+            )
+        } else {
+            None
+        };
         serialize_snapshot(&SettingsPageVisibilitySnapshot {
             had_token,
             value_existed: raw.is_some(),
+            existing_ancestor,
         })
     }
 
@@ -693,6 +740,15 @@ impl OperationHandler for SettingsPageVisibilityHandler {
             ctx.registry
                 .delete(RegHive::Hklm, Self::KEY_PATH, Self::VALUE_NAME)
                 .map_err(err_platform)?;
+            if let Some(ancestor) = snap.existing_ancestor {
+                RegistryHandler::prune_created_keys(
+                    ctx.registry.as_ref(),
+                    RegHive::Hklm,
+                    Self::KEY_PATH,
+                    &ancestor,
+                )
+                .map_err(err_platform)?;
+            }
         } else {
             Self::write(ctx, &tokens).map_err(err_platform)?;
         }
@@ -712,6 +768,8 @@ pub struct DirectXGlobalSettingSnapshot {
     #[serde(default)]
     pub previous: Option<String>,
     pub value_existed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_ancestor: Option<String>,
 }
 
 /// Edits one semicolon-delimited token of `HKCU\Software\Microsoft\DirectX\UserGpuPreferences\DirectXUserGlobalSettings`.
@@ -752,7 +810,7 @@ impl DirectXGlobalSettingHandler {
         name: &str,
         value: Option<&str>,
         delete_when_empty: bool,
-    ) -> PlatformResult<()> {
+    ) -> PlatformResult<bool> {
         let mut tokens = Self::parse(Self::read(ctx)?.as_deref());
         tokens.retain(|(k, _)| !eq_ignore_case(k, name));
         if let Some(v) = value {
@@ -760,7 +818,8 @@ impl DirectXGlobalSettingHandler {
         }
         if tokens.is_empty() && delete_when_empty {
             ctx.registry
-                .delete(RegHive::Hkcu, Self::KEY_PATH, Self::VALUE_NAME)
+                .delete(RegHive::Hkcu, Self::KEY_PATH, Self::VALUE_NAME)?;
+            Ok(true)
         } else {
             let mut out = String::new();
             for (k, v) in &tokens {
@@ -774,7 +833,8 @@ impl DirectXGlobalSettingHandler {
                 Self::KEY_PATH,
                 Self::VALUE_NAME,
                 &RegValue::string(out),
-            )
+            )?;
+            Ok(false)
         }
     }
 }
@@ -827,9 +887,26 @@ impl OperationHandler for DirectXGlobalSettingHandler {
             .into_iter()
             .find(|(k, _)| eq_ignore_case(k, name))
             .map(|(_, v)| v);
+        let existing_ancestor = if !ctx
+            .registry
+            .key_exists(RegHive::Hkcu, Self::KEY_PATH)
+            .map_err(err_platform)?
+        {
+            Some(
+                RegistryHandler::deepest_existing_ancestor(
+                    ctx.registry.as_ref(),
+                    RegHive::Hkcu,
+                    Self::KEY_PATH,
+                )
+                .map_err(err_platform)?,
+            )
+        } else {
+            None
+        };
         serialize_snapshot(&DirectXGlobalSettingSnapshot {
             previous,
             value_existed: raw.is_some(),
+            existing_ancestor,
         })
     }
 
@@ -845,7 +922,7 @@ impl OperationHandler for DirectXGlobalSettingHandler {
         let Operation::DirectXGlobalSetting { name, value } = op else {
             return Err(wrong_op(self.kind(), op));
         };
-        Self::write(ctx, name, Some(value), false).map_err(err_platform)?;
+        let _ = Self::write(ctx, name, Some(value), false).map_err(err_platform)?;
         Ok(applied_none())
     }
 
@@ -865,8 +942,17 @@ impl OperationHandler for DirectXGlobalSettingHandler {
             snapshot,
             &format!("Journal entry for {} has no snapshot.", self.describe(op)),
         )?;
-        Self::write(ctx, name, snap.previous.as_deref(), !snap.value_existed)
+        let deleted = Self::write(ctx, name, snap.previous.as_deref(), !snap.value_existed)
             .map_err(err_platform)?;
+        if deleted && let Some(ancestor) = snap.existing_ancestor {
+            RegistryHandler::prune_created_keys(
+                ctx.registry.as_ref(),
+                RegHive::Hkcu,
+                Self::KEY_PATH,
+                &ancestor,
+            )
+            .map_err(err_platform)?;
+        }
         Ok(restore_ok())
     }
 }
@@ -896,6 +982,7 @@ mod tests {
         let snap = serde_json::to_string(&SettingsPageVisibilitySnapshot {
             had_token: false,
             value_existed: false,
+            existing_ancestor: None,
         })
         .unwrap();
 
@@ -917,5 +1004,152 @@ mod tests {
             after.to_native().unwrap(),
             RegNative::String("showonly:display;sound".to_owned())
         );
+    }
+
+    #[test]
+    fn directx_global_setting_apply_two_tokens_and_restore_prunes_created_key() {
+        let fake = FakePlatform::new();
+        let ctx = fake.context();
+        assert!(
+            !ctx.registry
+                .key_exists(RegHive::Hkcu, DirectXGlobalSettingHandler::KEY_PATH)
+                .unwrap()
+        );
+
+        let swap = Operation::DirectXGlobalSetting {
+            name: "SwapEffectUpgradeEnable".to_owned(),
+            value: "1".to_owned(),
+        };
+        let hdr = Operation::DirectXGlobalSetting {
+            name: "AutoHDREnable".to_owned(),
+            value: "0".to_owned(),
+        };
+
+        let swap_snap = DirectXGlobalSettingHandler
+            .capture(&swap, &ctx, &SystemClock)
+            .unwrap();
+        DirectXGlobalSettingHandler
+            .apply(&swap, &swap_snap, &ctx, &SystemClock, None, None)
+            .unwrap();
+
+        let hdr_snap = DirectXGlobalSettingHandler
+            .capture(&hdr, &ctx, &SystemClock)
+            .unwrap();
+        DirectXGlobalSettingHandler
+            .apply(&hdr, &hdr_snap, &ctx, &SystemClock, None, None)
+            .unwrap();
+
+        DirectXGlobalSettingHandler
+            .restore(&hdr, &hdr_snap, &ctx, &SystemClock, None, None)
+            .unwrap();
+        assert!(
+            ctx.registry
+                .key_exists(RegHive::Hkcu, DirectXGlobalSettingHandler::KEY_PATH)
+                .unwrap()
+        );
+
+        DirectXGlobalSettingHandler
+            .restore(&swap, &swap_snap, &ctx, &SystemClock, None, None)
+            .unwrap();
+        assert!(
+            ctx.registry
+                .get(
+                    RegHive::Hkcu,
+                    DirectXGlobalSettingHandler::KEY_PATH,
+                    DirectXGlobalSettingHandler::VALUE_NAME,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !ctx.registry
+                .key_exists(RegHive::Hkcu, DirectXGlobalSettingHandler::KEY_PATH)
+                .unwrap()
+        );
+
+        // Legacy snapshots without `existingAncestor` continue to deserialize cleanly.
+        let legacy: DirectXGlobalSettingSnapshot =
+            serde_json::from_str(r#"{"previous":null,"valueExisted":false}"#).unwrap();
+        assert_eq!(legacy.existing_ancestor, None);
+    }
+
+    #[test]
+    fn settings_page_visibility_restore_prunes_created_key() {
+        let fake = FakePlatform::new();
+        let ctx = fake.context();
+        assert!(
+            !ctx.registry
+                .key_exists(RegHive::Hklm, SettingsPageVisibilityHandler::KEY_PATH)
+                .unwrap()
+        );
+
+        let op = Operation::SettingsPageVisibility {
+            token: "home".to_owned(),
+        };
+        let snap = SettingsPageVisibilityHandler
+            .capture(&op, &ctx, &SystemClock)
+            .unwrap();
+        SettingsPageVisibilityHandler
+            .apply(&op, &snap, &ctx, &SystemClock, None, None)
+            .unwrap();
+        assert!(
+            ctx.registry
+                .key_exists(RegHive::Hklm, SettingsPageVisibilityHandler::KEY_PATH)
+                .unwrap()
+        );
+
+        SettingsPageVisibilityHandler
+            .restore(&op, &snap, &ctx, &SystemClock, None, None)
+            .unwrap();
+        assert!(
+            ctx.registry
+                .get(
+                    RegHive::Hklm,
+                    SettingsPageVisibilityHandler::KEY_PATH,
+                    SettingsPageVisibilityHandler::VALUE_NAME,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !ctx.registry
+                .key_exists(RegHive::Hklm, SettingsPageVisibilityHandler::KEY_PATH)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn registry_flags_create_when_missing_restore_prunes_created_key() {
+        let fake = FakePlatform::new();
+        let ctx = fake.context();
+        let path = r"SYSTEM\CurrentControlSet\Control\DeviceGuard";
+        assert!(!ctx.registry.key_exists(RegHive::Hklm, path).unwrap());
+
+        let op = Operation::RegistryFlags {
+            hive: RegHive::Hklm,
+            path: path.to_owned(),
+            name: "RequirePlatformSecurityFeatures".to_owned(),
+            clear: 0,
+            set: 1,
+            create_when_missing: true,
+        };
+        let snap = RegistryFlagsHandler
+            .capture(&op, &ctx, &SystemClock)
+            .unwrap();
+        RegistryFlagsHandler
+            .apply(&op, &snap, &ctx, &SystemClock, None, None)
+            .unwrap();
+        assert!(ctx.registry.key_exists(RegHive::Hklm, path).unwrap());
+
+        RegistryFlagsHandler
+            .restore(&op, &snap, &ctx, &SystemClock, None, None)
+            .unwrap();
+        assert!(
+            ctx.registry
+                .get(RegHive::Hklm, path, "RequirePlatformSecurityFeatures")
+                .unwrap()
+                .is_none()
+        );
+        assert!(!ctx.registry.key_exists(RegHive::Hklm, path).unwrap());
     }
 }

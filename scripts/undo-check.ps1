@@ -385,8 +385,8 @@ function Get-Owners($Rows) {
         $op = $row.operation
         $keys = switch ($op.kind) {
             { $_ -in 'registry', 'registryFlags' } { "registry:$($op.hive)\$($op.path)\$(if ($op.name) { $op.name } else { '(default)' })"; "key:$($op.hive)\$($op.path)" }
-            'settingsPageVisibility' { "registry:$($settingsPages -join '\')" }
-            'directxGlobalSetting' { "registry:$($directX -join '\')" }
+            'settingsPageVisibility' { "registry:$($settingsPages -join '\')"; "key:$($settingsPages[0])\$($settingsPages[1])" }
+            'directxGlobalSetting' { "registry:$($directX -join '\')"; "key:$($directX[0])\$($directX[1])" }
             'service' { "service:$($op.name)" }
             'scheduledTask' { "task:$($op.path)" }
             'optionalFeature' { "feature:$($op.name)" }
