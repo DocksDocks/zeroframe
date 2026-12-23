@@ -671,7 +671,7 @@ mod imp {
         let raw_handle = unsafe {
             CreateFileW(
                 PCWSTR(path_w.as_ptr()),
-                (WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES).0,
+                (READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_READ_ATTRIBUTES).0,
                 FILE_SHARE_READ,
                 None,
                 OPEN_EXISTING,
