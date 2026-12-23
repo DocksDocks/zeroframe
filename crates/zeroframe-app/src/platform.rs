@@ -64,9 +64,28 @@ pub enum OpenUrlOutcome {
     CopiedToClipboard,
 }
 
+/// Hardens the process DLL search order to `LOAD_LIBRARY_SEARCH_SYSTEM32` so delay-loaded
+/// and dynamically loaded system DLLs are never resolved from the application directory or CWD.
+pub fn harden_dll_search_order() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::LibraryLoader::{
+            LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+        };
+        let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    }
+}
+
 /// Returns whether the current process token is elevated.
 pub fn is_elevated() -> bool {
-    zeroframe_rpc::spawn::is_elevated()
+    #[cfg(windows)]
+    {
+        zeroframe_win::security::is_elevated()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 /// Alias for [`system_prefers_dark`] returning whether Windows prefers dark app mode.
@@ -197,43 +216,114 @@ pub fn logs_dir(elevated: bool) -> PathBuf {
     }
 }
 
+fn path_eq_or_under(dir: &Path, ancestor: &Path) -> bool {
+    if dir
+        .components()
+        .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let base_s = ancestor
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        let dir_s = dir
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        dir_s == base_s
+            || dir_s
+                .strip_prefix(&base_s)
+                .is_some_and(|rest| rest.starts_with('\\'))
+    }
+    #[cfg(not(windows))]
+    {
+        dir == ancestor || dir.starts_with(ancestor)
+    }
+}
+
+fn paths_same(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let a_s = a
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        let b_s = b
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        a_s == b_s
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
 fn is_elevated_data_dir(dir: &Path) -> bool {
     let Some(base) = zeroframe_update::secure_dir::program_data_dir() else {
         return false;
     };
     let root = base.join("Zeroframe");
-    #[cfg(windows)]
-    {
-        let root_s = root.to_string_lossy().to_ascii_lowercase();
-        let dir_s = dir.to_string_lossy().to_ascii_lowercase();
-        dir_s == root_s
-            || dir_s
-                .strip_prefix(&root_s)
-                .is_some_and(|rest| rest.starts_with('\\') || rest.starts_with('/'))
-    }
-    #[cfg(not(windows))]
-    {
-        dir == root || dir.starts_with(&root)
-    }
+    path_eq_or_under(dir, &root)
 }
 
 /// Ensures `dir` exists, has no reparse points along its path, and (when `secure_elevated` is
-/// `true`) applies the protected Administrator+SYSTEM DACL to both `%ProgramData%\Zeroframe` and
-/// `dir`.
+/// `true`) applies the protected Administrator+SYSTEM DACL to both `%ProgramData%\Zeroframe`
+/// (`SDDL_USERS_READ`) and `%ProgramData%\Zeroframe\logs` (`SDDL_ADMIN_ONLY`, matching
+/// `JsonChangeLog`).
+///
+/// When `secure_elevated` is `true`, the pre-check only inspects ancestors strictly above
+/// `%ProgramData%\Zeroframe` so `ensure_secure_dir` can quarantine a planted junction at
+/// `%ProgramData%\Zeroframe` or `%ProgramData%\Zeroframe\logs` via `move_aside`.
 pub(crate) fn ensure_data_dir_ready(dir: &Path, secure_elevated: bool) -> Result<(), String> {
     if dir.as_os_str().is_empty() {
         return Err("Application data directory is unavailable.".to_owned());
     }
-    reject_reparse_points_along(dir)?;
+    if dir
+        .components()
+        .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+    {
+        return Err(format!(
+            "Refusing non-canonical path `{}` containing `.` or `..`.",
+            dir.display()
+        ));
+    }
     if secure_elevated {
-        if let Some(base) = zeroframe_update::secure_dir::program_data_dir() {
+        if let Some(base) = zeroframe_update::secure_dir::program_data_dir()
+            && path_eq_or_under(dir, &base.join("Zeroframe"))
+        {
             let root = base.join("Zeroframe");
-            if is_elevated_data_dir(dir) && dir != root {
-                zeroframe_update::secure_dir::ensure_secure_data_dir(&root, true)?;
+            reject_reparse_points_along(&base)?;
+            zeroframe_update::secure_dir::ensure_secure_dir(&root, false)?;
+            if !paths_same(dir, &root) {
+                let logs = root.join("logs");
+                if path_eq_or_under(dir, &logs) {
+                    if !paths_same(dir, &logs) {
+                        zeroframe_update::secure_dir::ensure_secure_dir(&logs, true)?;
+                    }
+                    zeroframe_update::secure_dir::ensure_secure_dir(dir, true)?;
+                } else {
+                    zeroframe_update::secure_dir::ensure_secure_dir(dir, false)?;
+                }
             }
+        } else {
+            if let Some(parent) = dir.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                reject_reparse_points_along(parent)?;
+            }
+            zeroframe_update::secure_dir::ensure_secure_dir(dir, false)?;
         }
-        zeroframe_update::secure_dir::ensure_secure_data_dir(dir, true)?;
     } else {
+        reject_reparse_points_along(dir)?;
         zeroframe_update::secure_dir::ensure_secure_data_dir(dir, false)?;
     }
     reject_reparse_points_along(dir)
@@ -1113,11 +1203,12 @@ mod win {
 
     /// Opens an `http://` or `https://` URL in the user's browser.
     ///
-    /// When elevated, launches strictly unelevated via Explorer COM; on failure, copies the URL
-    /// to the clipboard and returns an error — never falling back to elevated `ShellExecuteW`.
+    /// When elevated (or if elevation status cannot be determined — fail closed), launches strictly
+    /// unelevated via Explorer COM; on failure, copies the URL to the clipboard and returns an
+    /// error — never falling back to elevated `ShellExecuteW`.
     pub fn open_external_url(url: &str) -> Result<(), String> {
         let validated = validate_external_url(url)?;
-        if is_elevated() {
+        if zeroframe_win::security::is_elevated_checked().unwrap_or(true) {
             if shell_execute_unelevated_on_sta(&validated, "open").is_ok() {
                 return Ok(());
             }
@@ -1139,7 +1230,8 @@ mod win {
     }
 
     /// Opens an existing local directory in File Explorer using the `"explore"` verb (strictly
-    /// unelevated when Zeroframe is elevated, with clipboard fallback on failure).
+    /// unelevated when Zeroframe is elevated or elevation cannot be verified, with clipboard
+    /// fallback on failure).
     pub fn open_folder(path: &Path) -> Result<(), String> {
         if !path.is_absolute() {
             return Err(format!(
@@ -1161,7 +1253,7 @@ mod win {
             return Err("Folder path contains disallowed control characters.".to_owned());
         }
 
-        if is_elevated() {
+        if zeroframe_win::security::is_elevated_checked().unwrap_or(true) {
             if shell_execute_unelevated_on_sta(&path_str, "explore").is_ok() {
                 return Ok(());
             }

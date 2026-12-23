@@ -6,8 +6,8 @@
     Run it in the main checkout, on main, with nothing uncommitted. The branch must already contain main (merge main into
     it first), and scripts\gates.ps1 must have passed on the branch's exact tree, which gates.ps1 records. Then it merges
     with --no-ff and the message file, checks that main ends on exactly that tree, and pushes main. GitHub Actions is
-    manual and isn't started or watched by this script. Last, it republishes the Release package via scripts\publish.ps1
-    unless Zeroframe.App.exe is running, so the app started next is the merged one.
+    manual and isn't started or watched by this script. Last, it republishes the Release binary via scripts\publish.ps1
+    unless Zeroframe.exe is running, so the app started next is the merged one.
 
 .PARAMETER Branch
     The local branch to merge.
@@ -19,10 +19,10 @@
     Merge locally only; nothing leaves this PC.
 
 .PARAMETER NoRebuild
-    Leave the Release app as it is.
+    Leave the Release binary as it is.
 
 .PARAMETER LowPriority
-    Runs the rebuild at Idle CPU priority; .NET build servers are shut down when the rebuild finishes.
+    Runs the rebuild at Idle CPU priority.
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\land.ps1 -Branch power/timeouts -MessageFile C:\temp\merge.txt
@@ -79,30 +79,21 @@ if (-not $NoPush) {
 }
 
 if (-not $NoRebuild) {
-    $exe = Join-Path $root 'publish\Zeroframe\Zeroframe.App.exe'
-    $cliExe = Join-Path $root 'publish\Zeroframe\zeroframe.exe'
+    $exe = Join-Path $root 'publish\Zeroframe\Zeroframe.exe'
     $running = $false
-    foreach ($candidate in $exe, $cliExe) {
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-            # A running exe can't be opened without sharing; this opens only the file, never the process.
-            try { [IO.File]::Open($candidate, 'Open', 'Read', 'None').Dispose() } catch [IO.IOException] { $running = $true }
-        }
+    if (Test-Path -LiteralPath $exe -PathType Leaf) {
+        # A running exe can't be opened without sharing; this opens only the file, never the process.
+        try { [IO.File]::Open($exe, 'Open', 'Read', 'None').Dispose() } catch [IO.IOException] { $running = $true }
     }
     if ($running) {
         Write-Host 'Zeroframe is running, so publish\Zeroframe wasn''t rebuilt. Once it''s closed, run scripts\publish.ps1 in this checkout.'
     }
     else {
         $env:DO_NOT_TRACK = '1'
-        $dotnetExe = Find-Dotnet
         $publishScript = Join-Path $PSScriptRoot 'publish.ps1'
         $psExe = Join-Path $PSHOME 'powershell.exe'
         if (-not (Test-Path -LiteralPath $psExe -PathType Leaf)) { $psExe = 'powershell.exe' }
-        try {
-            Invoke-Step 'Publish Release' { & $psExe -NoProfile -ExecutionPolicy Bypass -File $publishScript }
-        }
-        finally {
-            & $dotnetExe build-server shutdown *> $null
-        }
+        Invoke-Step 'Publish Release' { & $psExe -NoProfile -ExecutionPolicy Bypass -File $publishScript }
         Write-Host "Rebuilt $exe."
     }
 }

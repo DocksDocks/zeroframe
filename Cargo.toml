@@ -1,12 +1,16 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/zeroframe-rpc",
+    "crates/zeroframe-core",
+    "crates/zeroframe-win",
+    "crates/zeroframe-cli",
     "crates/zeroframe-update",
     "crates/zeroframe-app",
 ]
 default-members = [
-    "crates/zeroframe-rpc",
+    "crates/zeroframe-core",
+    "crates/zeroframe-win",
+    "crates/zeroframe-cli",
     "crates/zeroframe-update",
     "crates/zeroframe-app",
 ]

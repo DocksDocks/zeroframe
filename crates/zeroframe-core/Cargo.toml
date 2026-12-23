@@ -1,0 +1,11 @@
+[package]
+name = "zeroframe-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust domain model, catalog, guardrails, tweak engine, scanner, checklist, and backend API for Zeroframe"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

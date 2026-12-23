@@ -12,7 +12,7 @@ use crate::theme::{
     T_SECTION,
 };
 use rune::{Color, El, ScrollSpec, col, row, text, text_static};
-use zeroframe_rpc::contract::{
+use zeroframe_core::api::dto::{
     ChecklistStatus, HistoryBatch, HistoryStatus, ScanFinding, ScanReport, Severity, SystemInfo,
     TweakState, VanguardReadiness,
 };
@@ -894,18 +894,21 @@ pub fn render(s: &AppState, p: Palette, window_w: f32) -> El {
             .a11y_hidden(),
         );
 
-    let title_block = col()
-        .grow(1.0)
-        .shrink()
-        .gap(4.0)
-        .child(text_static("Overview").font(T_PAGE_TITLE).color(p.text))
-        .child(
-            text_static("System readiness, Vanguard safety checks, and one-click setup.")
-                .font(T_BODY)
-                .color(p.text_secondary)
-                .w_full()
-                .wrap(),
-        );
+    let mut heading_row = row()
+        .gap(8.0)
+        .center_y()
+        .child(text_static("Overview").font(T_PAGE_TITLE).color(p.text));
+    if s.loading_initial {
+        heading_row = heading_row.child(badge_pill("Loading…", p.info, p.info.alpha(0.14), p));
+    }
+
+    let title_block = col().grow(1.0).shrink().gap(4.0).child(heading_row).child(
+        text_static("System readiness, Vanguard safety checks, and one-click setup.")
+            .font(T_BODY)
+            .color(p.text_secondary)
+            .w_full()
+            .wrap(),
+    );
 
     let actions = row()
         .key("overview-header-actions")

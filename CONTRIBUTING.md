@@ -19,8 +19,7 @@ opening a public issue.
 ## Set up a development checkout
 
 Fork the repository on GitHub and start a branch from its latest `main`. Work from the repository
-root in a non-elevated PowerShell terminal. For the full build, use Windows 11 x64, Git, the
-[.NET 10 SDK](https://dotnet.microsoft.com/download) selected by [global.json](global.json), and
+root in a non-elevated PowerShell terminal. For the full build, use Windows 11 x64, Git, and
 [Rust](https://www.rust-lang.org/tools/install) `1.99.1` pinned in
 [rust-toolchain.toml](rust-toolchain.toml) (with `clippy` and `rustfmt`).
 
@@ -28,31 +27,35 @@ root in a non-elevated PowerShell terminal. For the full build, use Windows 11 x
 git clone https://github.com/YOUR-USER/zeroframe.git
 Set-Location zeroframe
 git switch -c describe-your-change
-cargo build --locked -p zeroframe-app
+cargo build --locked -p zeroframe-app --bin Zeroframe
 ```
 
 Use a fresh checkout or isolated worktree for local checks. [Cargo.lock](Cargo.lock) keeps Rust
-dependency versions reproducible; do not change it unless your contribution needs to.
+dependency versions reproducible; do not change it unless your contribution needs to. When a
+change updates runtime crates in `Cargo.lock`, regenerate `assets/licenses/RUST_NOTICES.txt` with
+`scripts/update-rust-notices.ps1`.
 
 ## Find the right place to make a change
 
 Read the [architecture map](docs/architecture.md) and [repository rules](AGENTS.md). The
-engine, tweak catalog and undo journal live in `src/Zeroframe.Core`; `src/Zeroframe.Host`
-owns the UI contract and Rust contract generator, `src/Zeroframe.Cli` owns the command line
-(including `zeroframe host --stdio`), `crates/zeroframe-app` owns the native Rust + Rune
-desktop window, `crates/zeroframe-rpc` owns the stdio JSON-RPC client and mock, and
-`crates/zeroframe-update` owns the verified GitHub Releases updater.
+engine, tweak catalog, undo journal, scanner, checklist and in-process `Backend` trait live in
+`crates/zeroframe-core`; `crates/zeroframe-win` owns the Windows platform adapters and
+`winsqlite3.dll` loader; `crates/zeroframe-cli` owns the command-line parser and verbs;
+`crates/zeroframe-update` owns the verified GitHub Releases single-exe updater; and
+`crates/zeroframe-app` owns the unified `Zeroframe.exe` entry point and native Rust + Rune
+desktop window.
 
-- **UI changes:** use demo mode for layout and interaction. Run `cargo build -p zeroframe-app`
-  and launch `target\debug\zeroframe-app.exe --demo` (renders on `MockRpcClient::demo()`
-  without spawning `zeroframe.exe` or reading this PC). Add a headless UI test in
+- **UI changes:** use demo mode for layout and interaction. Run
+  `cargo build -p zeroframe-app --bin Zeroframe` and launch `target\debug\Zeroframe.exe --demo`
+  (renders on `MockBackend::demo()` in-process without reading this PC). Add a headless UI test in
   `crates/zeroframe-app/tests/ui_headless.rs` for changed behavior and include a screenshot if
   it helps review. Demo mode does not exercise the Windows backend.
 - **Engine or catalog changes:** read the [tweak catalog guide](.agents/skills/tweak-catalog/SKILL.md).
-  Cite the source, document applicability and side effects, and add tests using the platform
-  fakes. Undo must restore the captured original value or absence, not an assumed default.
-- **Host contract or catalog metadata changes:** regenerate `crates/zeroframe-rpc/src/contract.rs`
-  and any affected fixtures using [Build and test](README.md#build-and-test). Use fictional data
+  Cite the source, document applicability and side effects, and add tests using `FakePlatform`
+  (`crates/zeroframe-core/src/platform/fake.rs`). Undo must restore the captured original value or
+  absence, not an assumed default.
+- **Backend API or catalog metadata changes:** update `crates/zeroframe-core/src/api/` (`dto.rs`,
+  `backend.rs`, `live.rs`, `mock.rs`) and any affected UI screens or fixtures. Use fictional data
   in new fixtures.
 
 Do not add overclocking, disable Windows Update, remove Edge, change WebView2, weaken
@@ -66,11 +69,11 @@ to be merged, run the full local gate on the candidate Windows checkout. These a
 commands; opening or updating a pull request does not run CI.
 
 ```powershell
-# For a UI-only iteration
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gates.ps1 -Ui
+# For a focused UI iteration
+cargo test --locked -p zeroframe-app --test ui_headless
 
-# For a focused engine test iteration; change the filter to match your work
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gates.ps1 -Dotnet -Configuration Debug -Filter "FullyQualifiedName~Engine"
+# For a focused engine or catalog iteration
+cargo test --locked -p zeroframe-core -p zeroframe-win -- engine_roundtrip
 
 # Full local gate
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/gates.ps1
@@ -83,7 +86,7 @@ use a disposable Windows 11 VM or test machine: take a snapshot, apply a narrowl
 change, check the History entry, undo it, and compare the original state with the final
 state. Test NVIDIA-specific behavior separately on compatible hardware; a VM without an
 NVIDIA driver does not verify it. Packaging changes also need the
-[Windows ZIP checks](README.md#prepare-a-public-windows-zip).
+[Windows release checks](README.md#prepare-a-public-windows-release).
 
 ## Open a pull request
 

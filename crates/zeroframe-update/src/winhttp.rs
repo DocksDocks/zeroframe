@@ -1,18 +1,24 @@
 use crate::{
-    APP_DOWNLOAD_URL_PREFIX, APP_RELEASES_URL_PREFIX, AppUpdateInfo, MAX_REDIRECT_HOPS,
-    MAX_UPDATE_ZIP_BYTES, MIN_UPDATE_ZIP_BYTES, UpdateApplyError, decode_sha256_hex,
+    APP_DOWNLOAD_URL_PREFIX, APP_RELEASES_URL_PREFIX, MAX_REDIRECT_HOPS, MAX_UPDATE_EXE_BYTES,
+    MIN_UPDATE_EXE_BYTES, UpdateApplyError, decode_sha256_hex, ensure_not_reparse_point,
     reject_reparse_points_along,
 };
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(600);
-const ZIP_LOCAL_FILE_HEADER_MAGIC: [u8; 4] = [0x50, 0x4B, 0x03, 0x04];
-const UPDATE_ZIP_TMP_PREFIX: &str = "Zeroframe-update.";
+const PE_DOS_MAGIC: [u8; 2] = [0x4D, 0x5A];
+const PE_SIGNATURE: [u8; 4] = [0x50, 0x45, 0x00, 0x00];
+const PE_MACHINE_AMD64: u16 = 0x8664;
+const PE_OPTIONAL_MAGIC_PE32PLUS: u16 = 0x020B;
+const PE_DOS_HEADER_LEN: usize = 64;
+const PE_LFANEW_OFFSET: usize = 0x3C;
+const PE_MIN_NT_HEADER_BYTES: u64 = 26;
+const UPDATE_EXE_TMP_PREFIX: &str = "Zeroframe-update.";
 
 static DOWNLOAD_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -199,12 +205,12 @@ impl Drop for TempFileGuard {
     }
 }
 
-fn create_temp_zip_file(dest_dir: &Path) -> Result<(PathBuf, File), UpdateApplyError> {
+fn create_temp_exe_file(dest_dir: &Path) -> Result<(PathBuf, File), UpdateApplyError> {
     reject_reparse_points_along(dest_dir)?;
     let pid = std::process::id();
     for _ in 0..16 {
         let seq = DOWNLOAD_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = dest_dir.join(format!("{UPDATE_ZIP_TMP_PREFIX}{pid}.{seq}.zip.tmp"));
+        let path = dest_dir.join(format!("{UPDATE_EXE_TMP_PREFIX}{pid}.{seq}.exe.tmp"));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -229,6 +235,105 @@ fn create_temp_zip_file(dest_dir: &Path) -> Result<(PathBuf, File), UpdateApplyE
     ))
 }
 
+/// Validates that an already-open `file` handle contains a valid 64-bit AMD64 PE32+ executable
+/// header: `MZ` DOS magic, file length >= 64, `e_lfanew` within bounds (`64..=len - 26`),
+/// `PE\0\0` signature, COFF `Machine == 0x8664`, and Optional Header magic `0x020B`.
+pub(crate) fn verify_pe64_amd64_file(file: &mut File) -> Result<(), UpdateApplyError> {
+    let meta = file.metadata().map_err(|err| {
+        UpdateApplyError::Apply(format!(
+            "Failed to inspect downloaded executable metadata ({err})."
+        ))
+    })?;
+    if !meta.is_file() {
+        return Err(UpdateApplyError::Integrity(
+            "Downloaded executable is not a regular file.".into(),
+        ));
+    }
+    let len = meta.len();
+    if len < PE_DOS_HEADER_LEN as u64 {
+        return Err(UpdateApplyError::Integrity(
+            "Downloaded executable is truncated (shorter than 64-byte DOS header).".into(),
+        ));
+    }
+
+    file.seek(SeekFrom::Start(0)).map_err(|err| {
+        UpdateApplyError::Integrity(format!(
+            "Failed to seek to DOS header in downloaded executable ({err})."
+        ))
+    })?;
+    let mut dos_header = [0u8; PE_DOS_HEADER_LEN];
+    file.read_exact(&mut dos_header).map_err(|err| {
+        UpdateApplyError::Integrity(format!(
+            "Failed to read DOS header from downloaded executable ({err})."
+        ))
+    })?;
+    if dos_header[..2] != PE_DOS_MAGIC {
+        return Err(UpdateApplyError::Integrity(
+            "Downloaded file does not have a valid MZ executable header.".into(),
+        ));
+    }
+
+    let e_lfanew = u32::from_le_bytes([
+        dos_header[PE_LFANEW_OFFSET],
+        dos_header[PE_LFANEW_OFFSET + 1],
+        dos_header[PE_LFANEW_OFFSET + 2],
+        dos_header[PE_LFANEW_OFFSET + 3],
+    ]) as u64;
+    if e_lfanew < PE_DOS_HEADER_LEN as u64 || e_lfanew > len - PE_MIN_NT_HEADER_BYTES {
+        return Err(UpdateApplyError::Integrity(format!(
+            "Downloaded executable has out-of-bounds PE header offset (e_lfanew={e_lfanew}, len={len})."
+        )));
+    }
+
+    file.seek(SeekFrom::Start(e_lfanew)).map_err(|err| {
+        UpdateApplyError::Integrity(format!(
+            "Failed to seek to PE header in downloaded executable ({err})."
+        ))
+    })?;
+    let mut nt_header = [0u8; PE_MIN_NT_HEADER_BYTES as usize];
+    file.read_exact(&mut nt_header).map_err(|err| {
+        UpdateApplyError::Integrity(format!(
+            "Failed to read PE header from downloaded executable ({err})."
+        ))
+    })?;
+
+    if nt_header[..4] != PE_SIGNATURE {
+        return Err(UpdateApplyError::Integrity(
+            "Downloaded executable does not have a valid PE\\0\\0 signature.".into(),
+        ));
+    }
+
+    let machine = u16::from_le_bytes([nt_header[4], nt_header[5]]);
+    if machine != PE_MACHINE_AMD64 {
+        return Err(UpdateApplyError::Integrity(format!(
+            "Downloaded executable targets unsupported architecture (0x{machine:04X}; expected AMD64 0x{PE_MACHINE_AMD64:04X})."
+        )));
+    }
+
+    let opt_magic = u16::from_le_bytes([nt_header[24], nt_header[25]]);
+    if opt_magic != PE_OPTIONAL_MAGIC_PE32PLUS {
+        return Err(UpdateApplyError::Integrity(format!(
+            "Downloaded executable is not a PE32+ (64-bit) image (magic 0x{opt_magic:04X}; expected 0x{PE_OPTIONAL_MAGIC_PE32PLUS:04X})."
+        )));
+    }
+
+    Ok(())
+}
+
+/// Validates that `path` is a regular file containing a valid 64-bit AMD64 PE32+ executable
+/// header: `MZ` DOS magic, file length >= 64, `e_lfanew` within bounds (`64..=len - 26`),
+/// `PE\0\0` signature, COFF `Machine == 0x8664`, and Optional Header magic `0x020B`.
+pub fn verify_pe64_amd64(path: &Path) -> Result<(), UpdateApplyError> {
+    ensure_not_reparse_point(path)?;
+    let mut file = File::open(path).map_err(|err| {
+        UpdateApplyError::Apply(format!(
+            "Failed to open downloaded executable `{}` for PE verification ({err}).",
+            path.display()
+        ))
+    })?;
+    verify_pe64_amd64_file(&mut file)
+}
+
 pub(crate) struct StreamVerifySpec {
     pub expected_sha256: [u8; 32],
     pub expected_size: u64,
@@ -236,8 +341,9 @@ pub(crate) struct StreamVerifySpec {
     pub deadline: Instant,
 }
 
-/// Streams a download reader into a unique temp file in `dest_dir`, verifying ZIP magic,
-/// size bounds, cancellation, deadline, and SHA-256 before returning the verified path.
+/// Streams a download reader into a unique temp file in `dest_dir`, verifying `MZ` prefix,
+/// size bounds, cancellation, deadline, SHA-256, and PE64 AMD64 headers before returning
+/// the verified path.
 ///
 /// On any error or cancellation, the temporary file is deleted automatically.
 pub(crate) fn stream_and_verify_to_temp_file<R, F>(
@@ -257,23 +363,23 @@ where
         min_bytes,
         deadline,
     } = spec;
-    if !(min_bytes..=MAX_UPDATE_ZIP_BYTES).contains(&expected_size) {
+    if !(min_bytes..=MAX_UPDATE_EXE_BYTES).contains(&expected_size) {
         return Err(UpdateApplyError::Integrity(
-            "Reported update archive size is outside allowed bounds.".into(),
+            "Reported update executable size is outside allowed bounds.".into(),
         ));
     }
     if cancel.load(Ordering::Acquire) {
         return Err(UpdateApplyError::Cancelled);
     }
 
-    let (staged_path, file) = create_temp_zip_file(dest_dir)?;
+    let (staged_path, file) = create_temp_exe_file(dest_dir)?;
     let guard = TempFileGuard::new(staged_path);
 
     let mut writer = BufWriter::with_capacity(64 * 1024, file);
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut downloaded: u64 = 0;
-    let mut magic = [0u8; 4];
+    let mut magic = [0u8; 2];
     let mut magic_seen = 0usize;
 
     on_progress(0, Some(expected_size));
@@ -284,7 +390,7 @@ where
         }
         if Instant::now() >= deadline {
             return Err(UpdateApplyError::Network(
-                "Timed out while downloading update archive.".into(),
+                "Timed out while downloading update executable.".into(),
             ));
         }
 
@@ -298,96 +404,87 @@ where
         }
 
         let chunk = &buf[..read_len];
-        if magic_seen < ZIP_LOCAL_FILE_HEADER_MAGIC.len() {
-            let need = (ZIP_LOCAL_FILE_HEADER_MAGIC.len() - magic_seen).min(chunk.len());
+        if magic_seen < PE_DOS_MAGIC.len() {
+            let need = (PE_DOS_MAGIC.len() - magic_seen).min(chunk.len());
             magic[magic_seen..magic_seen + need].copy_from_slice(&chunk[..need]);
             magic_seen += need;
-            if magic_seen == ZIP_LOCAL_FILE_HEADER_MAGIC.len()
-                && magic != ZIP_LOCAL_FILE_HEADER_MAGIC
-            {
+            if magic_seen == PE_DOS_MAGIC.len() && magic != PE_DOS_MAGIC {
                 return Err(UpdateApplyError::Integrity(
-                    "Downloaded file does not have a valid ZIP header.".into(),
+                    "Downloaded file does not have a valid MZ executable header.".into(),
                 ));
             }
         }
 
         downloaded = downloaded.saturating_add(chunk.len() as u64);
-        if downloaded > MAX_UPDATE_ZIP_BYTES || downloaded > expected_size {
+        if downloaded > MAX_UPDATE_EXE_BYTES || downloaded > expected_size {
             return Err(UpdateApplyError::Integrity(
-                "Downloaded archive exceeded expected release size.".into(),
+                "Downloaded executable exceeded expected release size.".into(),
             ));
         }
 
         writer.write_all(chunk).map_err(|err| {
-            UpdateApplyError::Apply(format!("Failed to write update archive ({err})."))
+            UpdateApplyError::Apply(format!("Failed to write update executable ({err})."))
         })?;
         hasher.update(chunk);
         on_progress(downloaded, Some(expected_size));
     }
 
     writer.flush().map_err(|err| {
-        UpdateApplyError::Apply(format!("Failed to flush update archive ({err})."))
+        UpdateApplyError::Apply(format!("Failed to flush update executable ({err})."))
     })?;
     let file = writer.into_inner().map_err(|err| {
         UpdateApplyError::Apply(format!(
-            "Failed to finalize update archive buffer ({}).",
+            "Failed to finalize update executable buffer ({}).",
             err.error()
         ))
     })?;
     file.sync_data().map_err(|err| {
-        UpdateApplyError::Apply(format!("Failed to sync update archive ({err})."))
+        UpdateApplyError::Apply(format!("Failed to sync update executable ({err})."))
     })?;
     drop(file);
 
-    if magic_seen < ZIP_LOCAL_FILE_HEADER_MAGIC.len() || magic != ZIP_LOCAL_FILE_HEADER_MAGIC {
+    if magic_seen < PE_DOS_MAGIC.len() || magic != PE_DOS_MAGIC {
         return Err(UpdateApplyError::Integrity(
-            "Downloaded file is truncated or not a valid ZIP archive.".into(),
+            "Downloaded file is truncated or not a valid Windows executable.".into(),
         ));
     }
     if downloaded < min_bytes || downloaded != expected_size {
         return Err(UpdateApplyError::Integrity(
-            "Downloaded archive size does not match release metadata.".into(),
+            "Downloaded executable size does not match release metadata.".into(),
         ));
     }
 
     let actual_hash: [u8; 32] = hasher.finalize().into();
     if actual_hash != expected_sha256 {
         return Err(UpdateApplyError::Integrity(
-            "SHA-256 verification failed; downloaded archive was discarded.".into(),
+            "SHA-256 verification failed; downloaded executable was discarded.".into(),
         ));
     }
+
+    verify_pe64_amd64(&guard.path)?;
 
     Ok(guard.disarm())
 }
 
-fn validate_download_info(info: &AppUpdateInfo) -> Result<(&str, [u8; 32], u64), UpdateApplyError> {
-    let initial_url = info.download_url.as_deref().ok_or_else(|| {
-        UpdateApplyError::MissingMetadata(
-            "Release metadata is missing a direct download URL.".into(),
-        )
-    })?;
-    if !is_allowed_download_url(initial_url) {
+fn validate_download_params(
+    download_url: &str,
+    expected_sha256: &str,
+    expected_size: u64,
+) -> Result<([u8; 32], u64), UpdateApplyError> {
+    if !is_allowed_download_url(download_url) {
         return Err(UpdateApplyError::Integrity(
             "Release download URL is not an allowed GitHub release asset URL.".into(),
         ));
     }
-    let raw_sha = info.sha256.as_deref().ok_or_else(|| {
-        UpdateApplyError::MissingMetadata(
-            "Release metadata is missing a SHA-256 digest for verification.".into(),
-        )
-    })?;
-    let expected_hash = decode_sha256_hex(raw_sha).ok_or_else(|| {
+    let expected_hash = decode_sha256_hex(expected_sha256).ok_or_else(|| {
         UpdateApplyError::MissingMetadata("Release SHA-256 digest is malformed.".into())
     })?;
-    let expected_size = info.asset_size.ok_or_else(|| {
-        UpdateApplyError::MissingMetadata("Release metadata is missing the asset size.".into())
-    })?;
-    if !(MIN_UPDATE_ZIP_BYTES..=MAX_UPDATE_ZIP_BYTES).contains(&expected_size) {
+    if !(MIN_UPDATE_EXE_BYTES..=MAX_UPDATE_EXE_BYTES).contains(&expected_size) {
         return Err(UpdateApplyError::Integrity(
             "Release asset size is outside the allowed range.".into(),
         ));
     }
-    Ok((initial_url, expected_hash, expected_size))
+    Ok((expected_hash, expected_size))
 }
 
 #[cfg(windows)]
@@ -676,8 +773,10 @@ mod platform {
         }
     }
 
-    pub(crate) fn download_and_verify_zip<F>(
-        info: &AppUpdateInfo,
+    pub(crate) fn download_and_verify_exe<F>(
+        download_url: &str,
+        expected_sha256: &str,
+        expected_size: u64,
         dest_dir: &Path,
         cancel: &AtomicBool,
         on_progress: F,
@@ -685,7 +784,8 @@ mod platform {
     where
         F: FnMut(u64, Option<u64>),
     {
-        let (initial_url, expected_hash, expected_size) = validate_download_info(info)?;
+        let (expected_hash, expected_size) =
+            validate_download_params(download_url, expected_sha256, expected_size)?;
         if cancel.load(Ordering::Acquire) {
             return Err(UpdateApplyError::Cancelled);
         }
@@ -699,7 +799,7 @@ mod platform {
             .encode_utf16()
             .collect();
 
-        let (mut host, mut port, mut path) = parse_https_url(initial_url).ok_or_else(|| {
+        let (mut host, mut port, mut path) = parse_https_url(download_url).ok_or_else(|| {
             UpdateApplyError::Integrity("Invalid HTTPS download URL in release metadata.".into())
         })?;
 
@@ -712,7 +812,7 @@ mod platform {
             }
             if Instant::now() >= deadline {
                 return Err(UpdateApplyError::Network(
-                    "Timed out while downloading update archive.".into(),
+                    "Timed out while downloading update executable.".into(),
                 ));
             }
 
@@ -788,13 +888,15 @@ mod platform {
             UpdateApplyError::Network("Failed to complete download request.".into())
         })?;
 
-        if let Some(cl_raw) = query_standard_header(h_req, WINHTTP_QUERY_CONTENT_LENGTH)
-            && let Ok(cl) = cl_raw.parse::<u64>()
-            && (cl > MAX_UPDATE_ZIP_BYTES || cl != expected_size)
-        {
-            return Err(UpdateApplyError::Integrity(
-                "Server Content-Length does not match release metadata.".into(),
-            ));
+        if let Some(cl_raw) = query_standard_header(h_req, WINHTTP_QUERY_CONTENT_LENGTH) {
+            match cl_raw.parse::<u64>() {
+                Ok(cl) if cl <= MAX_UPDATE_EXE_BYTES && cl == expected_size => {}
+                _ => {
+                    return Err(UpdateApplyError::Integrity(
+                        "Server Content-Length does not match release metadata.".into(),
+                    ));
+                }
+            }
         }
 
         let reader = WinHttpReader { h_req };
@@ -804,7 +906,7 @@ mod platform {
             StreamVerifySpec {
                 expected_sha256: expected_hash,
                 expected_size,
-                min_bytes: MIN_UPDATE_ZIP_BYTES,
+                min_bytes: MIN_UPDATE_EXE_BYTES,
                 deadline,
             },
             cancel,
@@ -824,8 +926,10 @@ mod platform {
         Err("Update checks are only supported on Windows.".into())
     }
 
-    pub(crate) fn download_and_verify_zip<F>(
-        _info: &AppUpdateInfo,
+    pub(crate) fn download_and_verify_exe<F>(
+        _download_url: &str,
+        _expected_sha256: &str,
+        _expected_size: u64,
         _dest_dir: &Path,
         _cancel: &AtomicBool,
         _on_progress: F,
@@ -846,15 +950,25 @@ pub(crate) fn fetch_latest_release_json(
     platform::fetch_latest_release_json(if_none_match, current_version)
 }
 
-/// Downloads the release ZIP over HTTPS (validating redirects, size bounds, ZIP magic, and
-/// SHA-256) into a temporary file inside `dest_dir` and returns the verified temp path.
-pub fn download_and_verify_zip(
-    info: &AppUpdateInfo,
+/// Downloads the portable `Zeroframe.exe` release over HTTPS (validating redirects, size bounds,
+/// `MZ` prefix, SHA-256, and PE32+ AMD64 headers) into a unique temporary file inside `dest_dir`
+/// (`Zeroframe-update.<pid>.<seq>.exe.tmp`) and returns the verified staged path.
+pub fn download_and_verify_exe(
+    download_url: &str,
+    expected_sha256: &str,
+    expected_size: u64,
     dest_dir: &Path,
     cancel: &AtomicBool,
     on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<PathBuf, UpdateApplyError> {
-    platform::download_and_verify_zip(info, dest_dir, cancel, on_progress)
+    platform::download_and_verify_exe(
+        download_url,
+        expected_sha256,
+        expected_size,
+        dest_dir,
+        cancel,
+        on_progress,
+    )
 }
 
 #[cfg(test)]
@@ -983,7 +1097,7 @@ mod tests {
             "https://github.com/DocksDocks/zeroframe/releases/tag/v1.0.0"
         ));
         assert!(is_allowed_download_url(
-            "https://github.com/DocksDocks/zeroframe/releases/download/v1.0.0/Zeroframe-win-x64.zip"
+            "https://github.com/DocksDocks/zeroframe/releases/download/v1.0.0/Zeroframe.exe"
         ));
 
         let bad_release = [
@@ -1002,12 +1116,12 @@ mod tests {
         }
 
         let bad_download = [
-            "https://github.com/DocksDocks/zeroframe/releases/download/../../attacker/evil.zip",
-            "https://github.com/DocksDocks/zeroframe/releases/download/%2e%2e/evil.zip",
-            "https://github.com/DocksDocks/zeroframe/releases/download/%2E%2e/evil.zip",
-            "https://github.com/DocksDocks/zeroframe/releases/download/v1/%2e/evil.zip",
-            "https://github.com/DocksDocks/zeroframe/releases/download/v1/..%2fevil.zip",
-            "https://github.com/DocksDocks/zeroframe/releases/download/v1/..%5cevil.zip",
+            "https://github.com/DocksDocks/zeroframe/releases/download/../../attacker/evil.exe",
+            "https://github.com/DocksDocks/zeroframe/releases/download/%2e%2e/evil.exe",
+            "https://github.com/DocksDocks/zeroframe/releases/download/%2E%2e/evil.exe",
+            "https://github.com/DocksDocks/zeroframe/releases/download/v1/%2e/evil.exe",
+            "https://github.com/DocksDocks/zeroframe/releases/download/v1/..%2fevil.exe",
+            "https://github.com/DocksDocks/zeroframe/releases/download/v1/..%5cevil.exe",
         ];
         for url in bad_download {
             assert!(
@@ -1017,6 +1131,107 @@ mod tests {
         }
     }
 
+    fn build_minimal_pe64_amd64(e_lfanew: u32, machine: u16, opt_magic: u16) -> Vec<u8> {
+        let pe_off = e_lfanew as usize;
+        let total = (pe_off + 26).max(128);
+        let mut buf = vec![0u8; total];
+        buf[0..2].copy_from_slice(&PE_DOS_MAGIC);
+        buf[PE_LFANEW_OFFSET..PE_LFANEW_OFFSET + 4].copy_from_slice(&e_lfanew.to_le_bytes());
+        buf[pe_off..pe_off + 4].copy_from_slice(&PE_SIGNATURE);
+        buf[pe_off + 4..pe_off + 6].copy_from_slice(&machine.to_le_bytes());
+        buf[pe_off + 24..pe_off + 26].copy_from_slice(&opt_magic.to_le_bytes());
+        buf
+    }
+
+    #[test]
+    fn verify_pe64_amd64_accepts_valid_and_rejects_malformed_images() {
+        let dir = std::env::temp_dir().join(format!(
+            "zeroframe-winhttp-pe64-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1) Valid minimal AMD64 PE32+ (exact boundary length 64 + 26 = 90 bytes).
+        let exact_min_path = dir.join("valid_exact.exe");
+        let mut exact_min = vec![0u8; 90];
+        exact_min[0..2].copy_from_slice(b"MZ");
+        exact_min[0x3C..0x40].copy_from_slice(&64u32.to_le_bytes());
+        exact_min[64..68].copy_from_slice(b"PE\0\0");
+        exact_min[68..70].copy_from_slice(&0x8664u16.to_le_bytes());
+        exact_min[88..90].copy_from_slice(&0x020Bu16.to_le_bytes());
+        fs::write(&exact_min_path, &exact_min).unwrap();
+        assert!(verify_pe64_amd64(&exact_min_path).is_ok());
+
+        // 2) Valid AMD64 PE32+ with standard e_lfanew = 0x80.
+        let valid_path = dir.join("valid_std.exe");
+        let valid_bytes = build_minimal_pe64_amd64(0x80, 0x8664, 0x020B);
+        fs::write(&valid_path, &valid_bytes).unwrap();
+        assert!(verify_pe64_amd64(&valid_path).is_ok());
+
+        // 3) Truncated (< 64 bytes).
+        let trunc_path = dir.join("truncated.exe");
+        fs::write(&trunc_path, b"MZshort").unwrap();
+        assert!(matches!(
+            verify_pe64_amd64(&trunc_path),
+            Err(UpdateApplyError::Integrity(_))
+        ));
+
+        // 4) Non-MZ header.
+        let non_mz_path = dir.join("non_mz.exe");
+        let mut non_mz = valid_bytes.clone();
+        non_mz[0..2].copy_from_slice(b"PK");
+        fs::write(&non_mz_path, &non_mz).unwrap();
+        assert!(matches!(
+            verify_pe64_amd64(&non_mz_path),
+            Err(UpdateApplyError::Integrity(_))
+        ));
+
+        // 5) Out-of-bounds e_lfanew (beyond len - 26, u32::MAX, and < 64).
+        for (label, bad_off) in [
+            ("oob_exact", (exact_min.len() as u32) - 25),
+            ("oob_max", u32::MAX),
+            ("too_small", 0x20),
+        ] {
+            let p = dir.join(format!("bad_lfanew_{label}.exe"));
+            let mut bad = exact_min.clone();
+            bad[0x3C..0x40].copy_from_slice(&bad_off.to_le_bytes());
+            fs::write(&p, &bad).unwrap();
+            assert!(
+                matches!(verify_pe64_amd64(&p), Err(UpdateApplyError::Integrity(_))),
+                "expected bad e_lfanew `{label}` ({bad_off}) to fail"
+            );
+        }
+
+        // 6) Bad PE\0\0 signature.
+        let bad_sig_path = dir.join("bad_sig.exe");
+        let mut bad_sig = valid_bytes.clone();
+        bad_sig[0x80..0x84].copy_from_slice(b"NE\0\0");
+        fs::write(&bad_sig_path, &bad_sig).unwrap();
+        assert!(matches!(
+            verify_pe64_amd64(&bad_sig_path),
+            Err(UpdateApplyError::Integrity(_))
+        ));
+
+        // 7) x86-32 COFF Machine (0x014C) rejected.
+        let x86_path = dir.join("x86.exe");
+        fs::write(&x86_path, build_minimal_pe64_amd64(0x80, 0x014C, 0x020B)).unwrap();
+        assert!(matches!(
+            verify_pe64_amd64(&x86_path),
+            Err(UpdateApplyError::Integrity(_))
+        ));
+
+        // 8) PE32 Optional Header magic (0x010B) rejected.
+        let pe32_path = dir.join("pe32.exe");
+        fs::write(&pe32_path, build_minimal_pe64_amd64(0x80, 0x8664, 0x010B)).unwrap();
+        assert!(matches!(
+            verify_pe64_amd64(&pe32_path),
+            Err(UpdateApplyError::Integrity(_))
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn stream_verify_rejects_sha256_mismatch_and_deletes_temp_file() {
         let dir =
@@ -1024,7 +1239,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        let mut payload = Vec::from(ZIP_LOCAL_FILE_HEADER_MAGIC);
+        let mut payload = build_minimal_pe64_amd64(0x80, 0x8664, 0x020B);
         payload.extend_from_slice(&[0xAB; 1020]);
         let wrong_hash = [0xFFu8; 32];
         let cancel = AtomicBool::new(false);
@@ -1036,7 +1251,7 @@ mod tests {
             StreamVerifySpec {
                 expected_sha256: wrong_hash,
                 expected_size: payload.len() as u64,
-                min_bytes: 16,
+                min_bytes: 64,
                 deadline: Instant::now() + Duration::from_secs(30),
             },
             &cancel,
@@ -1055,14 +1270,67 @@ mod tests {
     }
 
     #[test]
+    fn stream_verify_rejects_non_mz_and_invalid_pe64_and_deletes_temp_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "zeroframe-winhttp-badpe-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let active = AtomicBool::new(false);
+
+        // Non-MZ stream fails fast and cleans up temp file.
+        let non_mz = vec![0x50u8; 256];
+        let non_mz_hash: [u8; 32] = Sha256::digest(&non_mz).into();
+        let res_non_mz = stream_and_verify_to_temp_file(
+            Cursor::new(&non_mz),
+            &dir,
+            StreamVerifySpec {
+                expected_sha256: non_mz_hash,
+                expected_size: non_mz.len() as u64,
+                min_bytes: 64,
+                deadline: Instant::now() + Duration::from_secs(30),
+            },
+            &active,
+            |_, _| {},
+        );
+        assert!(matches!(res_non_mz, Err(UpdateApplyError::Integrity(_))));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+
+        // Valid MZ + matching SHA-256, but x86-32 PE32 -> fails verify_pe64_amd64 and cleans up temp file.
+        let bad_pe = build_minimal_pe64_amd64(0x80, 0x014C, 0x010B);
+        let bad_pe_hash: [u8; 32] = Sha256::digest(&bad_pe).into();
+        let res_bad_pe = stream_and_verify_to_temp_file(
+            Cursor::new(&bad_pe),
+            &dir,
+            StreamVerifySpec {
+                expected_sha256: bad_pe_hash,
+                expected_size: bad_pe.len() as u64,
+                min_bytes: 64,
+                deadline: Instant::now() + Duration::from_secs(30),
+            },
+            &active,
+            |_, _| {},
+        );
+        assert!(matches!(res_bad_pe, Err(UpdateApplyError::Integrity(_))));
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            0,
+            "temp file must be deleted when PE64 verification fails"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn stream_verify_succeeds_with_matching_sha256_and_handles_cancel() {
         let dir =
             std::env::temp_dir().join(format!("zeroframe-winhttp-ok-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        let mut payload = Vec::from(ZIP_LOCAL_FILE_HEADER_MAGIC);
-        payload.extend_from_slice(b"verified zip payload content");
+        let payload = build_minimal_pe64_amd64(0x80, 0x8664, 0x020B);
         let good_hash: [u8; 32] = Sha256::digest(&payload).into();
 
         // Cancelled before start -> Cancelled error and no temp files left behind.
@@ -1073,7 +1341,7 @@ mod tests {
             StreamVerifySpec {
                 expected_sha256: good_hash,
                 expected_size: payload.len() as u64,
-                min_bytes: 8,
+                min_bytes: 64,
                 deadline: Instant::now() + Duration::from_secs(30),
             },
             &cancelled,
@@ -1082,7 +1350,7 @@ mod tests {
         assert_eq!(cancel_res, Err(UpdateApplyError::Cancelled));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
 
-        // Matching SHA-256 -> returns existing temp path with exact bytes.
+        // Matching SHA-256 + valid PE64 -> returns existing .exe.tmp path with exact bytes.
         let active = AtomicBool::new(false);
         let ok_path = stream_and_verify_to_temp_file(
             Cursor::new(&payload),
@@ -1090,13 +1358,19 @@ mod tests {
             StreamVerifySpec {
                 expected_sha256: good_hash,
                 expected_size: payload.len() as u64,
-                min_bytes: 8,
+                min_bytes: 64,
                 deadline: Instant::now() + Duration::from_secs(30),
             },
             &active,
             |_, _| {},
         )
-        .expect("matching payload should verify");
+        .expect("matching PE64 payload should verify");
+        assert!(
+            ok_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(UPDATE_EXE_TMP_PREFIX) && n.ends_with(".exe.tmp"))
+        );
         assert_eq!(fs::read(&ok_path).unwrap(), payload);
 
         let _ = fs::remove_dir_all(&dir);

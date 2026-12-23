@@ -20,6 +20,8 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      exe_hash: ${{ steps.publish.outputs.exe_hash }}
     steps:
       # Git for Windows checks text out with CRLF (core.autocrlf true); keep repository LF line endings.
       - name: Keep LF line endings
@@ -43,10 +45,6 @@ jobs:
           git --version
           bash --version
           bash scripts/agent-first-check.sh
-
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: "10.0.x"
 
       - name: Install Rust toolchain (1.99.1)
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -73,53 +71,59 @@ jobs:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # The checks are scripts/gates.ps1, which developers run before landing, so CI and a local run can't drift apart.
-      - name: Check hosted trace cleanup with a locked file
-        shell: pwsh
-        run: ./scripts/test-cleanup-host-trace.ps1
-
       - name: Check undo snapshot comparison
         shell: powershell
         run: ./scripts/test-undo-check-comparison.ps1
 
-      # UI (Rust + Rune): formatting check, clippy -D warnings, workspace tests, Debug & Release builds.
-      - name: UI checks
-        shell: pwsh
-        run: ./scripts/gates.ps1 -Ui
-
-      # Debug and Release .NET builds with warnings as errors, then the tests.
-      # The runner is a throwaway VM, so the tests that change Windows itself (MachineFact) run here, and only here.
-      - name: .NET checks
-        shell: pwsh
-        env:
-          ZEROFRAME_MACHINE_TESTS: "1"
-        run: ./scripts/gates.ps1 -Dotnet
+      - name: Check publish output safety
+        shell: powershell
+        run: ./scripts/test-publish-output.ps1
 
       - name: Check undo baseline preflight
         shell: powershell
         run: ./scripts/test-undo-check.ps1
 
-      # Publish still runs its own output safety checks and runtime verification.
-      # CI already built target\release\zeroframe-app.exe in UI checks above, so publish reuses it via -SkipUiBuild.
-      - name: Self-contained publish
+      # The checks are scripts/gates.ps1, which developers run before landing, so CI and a local run can't drift apart.
+      # The runner is a throwaway VM, so the real-Windows MachineFact tests run here, and only here.
+      - name: Rust checks and builds
+        shell: pwsh
+        env:
+          ZEROFRAME_MACHINE_TESTS: "1"
+        run: ./scripts/gates.ps1
+
+      # CI already built target\release\Zeroframe.exe in gates.ps1 above, so publish reuses it via -SkipBuild.
+      - name: Publish portable Zeroframe.exe
+        id: publish
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $timer = [Diagnostics.Stopwatch]::StartNew()
           try {
-            powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-publish-output.ps1
+            $publishOut = Join-Path $env:RUNNER_TEMP 'Zeroframe'
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -Output $publishOut -SkipBuild
             if ($LASTEXITCODE -ne 0) {
-              throw "Publish safety tests failed (exit code $LASTEXITCODE)."
+              throw "Portable publish failed (exit code $LASTEXITCODE)."
             }
-            powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -Output (Join-Path $env:RUNNER_TEMP 'Zeroframe') -VerifyBundledRuntime -SkipUiBuild
-            if ($LASTEXITCODE -ne 0) {
-              throw "Self-contained publish failed (exit code $LASTEXITCODE)."
-            }
+            $exePath = Join-Path $publishOut 'Zeroframe.exe'
+            $exeHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
+            "exe_hash=$exeHash" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+            Write-Host "Published Zeroframe.exe SHA-256: $exeHash"
           }
           finally {
-            $duration = 'Self-contained publish duration: {0:N1} s.' -f $timer.Elapsed.TotalSeconds
+            $duration = 'Portable publish duration: {0:N1} s.' -f $timer.Elapsed.TotalSeconds
             Write-Host $duration
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $duration
           }
+
+      - name: Upload release-exe artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-exe
+          path: ${{ runner.temp }}/Zeroframe/Zeroframe.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
 
       # Smoke needs an interactive desktop session. Report missing prerequisites rather than
       # claiming smoke coverage; an attempted smoke failure still fails the job.
@@ -138,23 +142,11 @@ jobs:
             exit 0
           }
 
-          $debugApp = Join-Path $env:GITHUB_WORKSPACE 'target\debug\zeroframe-app.exe'
+          $debugApp = Join-Path $env:GITHUB_WORKSPACE 'target\debug\Zeroframe.exe'
           $dataRoot = if ($elevated) { $env:ProgramData } else { $env:LOCALAPPDATA }
           $logFolder = Join-Path $dataRoot 'Zeroframe\logs'
-          $smokeStage = $null
-          $appToRun = $debugApp
           try {
-            # Elevated processes strictly require sibling zeroframe.exe (debug fallback is disabled when elevated).
-            if ($elevated) {
-              $smokeStage = Join-Path $env:RUNNER_TEMP ('zeroframe-debug-smoke-' + [Guid]::NewGuid().ToString('N'))
-              [void][IO.Directory]::CreateDirectory($smokeStage)
-              $debugCliDir = Join-Path $env:GITHUB_WORKSPACE 'src\Zeroframe.Cli\bin\Debug\net10.0-windows'
-              Copy-Item -Path (Join-Path $debugCliDir '*') -Destination $smokeStage -Recurse -Force
-              Copy-Item -LiteralPath $debugApp -Destination (Join-Path $smokeStage 'zeroframe-app.exe') -Force
-              $appToRun = Join-Path $smokeStage 'zeroframe-app.exe'
-            }
-
-            $process = Start-Process -FilePath $appToRun -ArgumentList '--smoke' -PassThru
+            $process = Start-Process -FilePath $debugApp -ArgumentList '--smoke' -PassThru
             try {
               if (-not $process.WaitForExit(180000)) {
                 $process.Kill($true)
@@ -185,12 +177,9 @@ jobs:
                 Get-Content -LiteralPath $log
               }
             }
-            if ($smokeStage -and (Test-Path -LiteralPath $smokeStage -PathType Container)) {
-              Remove-Item -LiteralPath $smokeStage -Recurse -Force -ErrorAction SilentlyContinue
-            }
           }
 
-      # Start the actual Release package normally, without changing its manifest or the runner's security.
+      # Start the actual packaged Release binary normally, without changing its manifest or the runner's security.
       - name: Packaged Release UI startup (when supported)
         shell: pwsh
         timeout-minutes: 4
@@ -211,26 +200,14 @@ jobs:
             exit 0
           }
 
-          . (Join-Path $env:GITHUB_WORKSPACE 'scripts/cleanup-host-trace.ps1')
           $folder = Join-Path $env:RUNNER_TEMP 'Zeroframe'
           $log = Join-Path $env:ProgramData 'Zeroframe\logs\app.log'
           $process = [Diagnostics.Process]::new()
-          $process.StartInfo.FileName = Join-Path $folder 'Zeroframe.App.exe'
+          $process.StartInfo.FileName = Join-Path $folder 'Zeroframe.exe'
           $process.StartInfo.WorkingDirectory = $folder
           $process.StartInfo.UseShellExecute = $false
-          # Isolate only this child tree (including sibling zeroframe.exe) from the installed .NET SDK.
-          # Keep the host trace out of the packaged artifact.
-          $scratch = Join-Path $env:RUNNER_TEMP ('zeroframe-gui-host-' + [Guid]::NewGuid().ToString('N'))
-          $emptyRuntime = Join-Path $scratch 'empty-dotnet'
-          $trace = Join-Path $scratch 'host-trace.txt'
           $launched = $false
           try {
-            [void][IO.Directory]::CreateDirectory($emptyRuntime)
-            $process.StartInfo.EnvironmentVariables['DOTNET_ROOT'] = $emptyRuntime
-            $process.StartInfo.EnvironmentVariables['DOTNET_ROOT_X64'] = $emptyRuntime
-            $process.StartInfo.EnvironmentVariables['DOTNET_HOST_TRACE'] = '1'
-            $process.StartInfo.EnvironmentVariables['DOTNET_HOST_TRACEFILE'] = $trace
-            $process.StartInfo.EnvironmentVariables['DOTNET_HOST_TRACE_VERBOSITY'] = '4'
             $started = [DateTimeOffset]::UtcNow
             $launched = $process.Start()
             if (-not $launched) { throw 'The packaged Release GUI did not launch.' }
@@ -258,16 +235,7 @@ jobs:
             if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) {
               throw 'The packaged Release GUI did not close normally.'
             }
-            # Same hostpolicy proof as Test-PublishedCli in scripts/publish.ps1: only the static
-            # resolver uses empty CoreCLR paths. Proves sibling zeroframe.exe used its bundled CoreCLR.
-            if (-not (Test-Path -LiteralPath $trace -PathType Leaf)) {
-              throw 'Sibling zeroframe.exe did not produce a .NET host trace during packaged Release GUI startup.'
-            }
-            $choices = @(Get-Content -LiteralPath $trace -Encoding UTF8 | Where-Object { $_ -like 'CoreCLR path = *' })
-            if ($choices.Count -ne 1 -or $choices[0] -cne "CoreCLR path = '', CoreCLR dir = ''") {
-              throw "Sibling zeroframe.exe did not prove use of its statically linked CoreCLR: $($choices -join '; ')."
-            }
-            $message = 'Packaged Release GUI rendered and closed normally with sibling zeroframe.exe using its bundled CoreCLR and child-only .NET roots empty (hosted Windows).'
+            $message = 'Packaged Release GUI rendered and closed normally (hosted Windows).'
             Write-Host $message
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $message
           }
@@ -280,7 +248,6 @@ jobs:
             }
             finally {
               $process.Dispose()
-              Remove-HostedGuiTrace -Scratch $scratch
             }
           }
 
@@ -294,3 +261,323 @@ jobs:
               if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }
             }
           }
+
+  vm-apply-undo:
+    name: Throwaway VM Apply + Undo
+    needs: [build]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release-exe artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-exe
+          path: ${{ runner.temp }}/Zeroframe
+
+      - name: Verify SHA-256, elevation, status, and plan
+        shell: pwsh
+        env:
+          EXPECTED_HASH: ${{ needs.build.outputs.exe_hash }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EXPECTED_HASH -notmatch '^[0-9A-F]{64}$') {
+            throw "Invalid expected exe_hash from build job: '$env:EXPECTED_HASH'."
+          }
+          $exe = Join-Path $env:RUNNER_TEMP 'Zeroframe\Zeroframe.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Downloaded Zeroframe.exe missing at $exe."
+          }
+          $actualHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          if ($actualHash -cne $env:EXPECTED_HASH) {
+            throw "Zeroframe.exe SHA-256 mismatch: expected $env:EXPECTED_HASH, got $actualHash."
+          }
+          Write-Host "Verified Zeroframe.exe SHA-256: $actualHash"
+
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            throw 'vm-apply-undo requires an elevated Administrator runner session.'
+          }
+
+          function Invoke-ZeroframeCli([string]$ExePath, [string]$Arguments, [int]$TimeoutMs = 120000) {
+            $proc = [Diagnostics.Process]::new()
+            try {
+              $proc.StartInfo.FileName = $ExePath
+              $proc.StartInfo.Arguments = $Arguments
+              $proc.StartInfo.WorkingDirectory = [IO.Path]::GetDirectoryName($ExePath)
+              $proc.StartInfo.UseShellExecute = $false
+              $proc.StartInfo.RedirectStandardOutput = $true
+              $proc.StartInfo.RedirectStandardError = $true
+              $proc.StartInfo.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+              $proc.StartInfo.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+              [void]$proc.Start()
+              $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+              $stderrTask = $proc.StandardError.ReadToEndAsync()
+              if (-not $proc.WaitForExit($TimeoutMs)) {
+                $proc.Kill($true)
+                [void]$proc.WaitForExit(5000)
+                throw "'Zeroframe.exe $Arguments' exceeded $TimeoutMs ms."
+              }
+              return [ordered]@{
+                ExitCode = $proc.ExitCode
+                StdOut   = $stdoutTask.GetAwaiter().GetResult()
+                StdErr   = $stderrTask.GetAwaiter().GetResult()
+              }
+            }
+            finally {
+              $proc.Dispose()
+            }
+          }
+
+          Write-Host '== Zeroframe.exe status'
+          $status = Invoke-ZeroframeCli $exe 'status'
+          if ($status.StdOut) { Write-Host $status.StdOut.TrimEnd() }
+          if ($status.StdErr) { Write-Host $status.StdErr.TrimEnd() }
+          if ($status.ExitCode -ne 0 -or $status.StdOut -notmatch '(?m)^[ \t]*Catalog:[ \t]+[1-9][0-9]* tweaks[ \t]*\r?$') {
+            throw "Zeroframe.exe status failed (exit code $($status.ExitCode))."
+          }
+
+          Write-Host '== Zeroframe.exe plan'
+          $plan = Invoke-ZeroframeCli $exe 'plan'
+          if ($plan.StdOut) { Write-Host $plan.StdOut.TrimEnd() }
+          if ($plan.StdErr) { Write-Host $plan.StdErr.TrimEnd() }
+          if ($plan.ExitCode -ne 0) {
+            throw "Zeroframe.exe plan failed (exit code $($plan.ExitCode))."
+          }
+          if ($plan.StdOut -notmatch '(?m)^[1-9][0-9]* changes in [1-9][0-9]* tweaks:\r?$') {
+            throw 'Zeroframe.exe plan did not report any planned tweaks to apply.'
+          }
+
+      - name: Take baseline snapshot
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:RUNNER_TEMP 'Zeroframe\Zeroframe.exe'
+          $baselineDir = Join-Path $env:RUNNER_TEMP 'undo-baseline'
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\undo-check.ps1 -Zeroframe $exe -SnapshotOnly -OutDir $baselineDir
+          if ($LASTEXITCODE -ne 0) {
+            throw "Baseline snapshot failed (exit code $LASTEXITCODE)."
+          }
+          $snapshotFile = Join-Path $baselineDir 'snapshot.json'
+          if (-not (Test-Path -LiteralPath $snapshotFile -PathType Leaf)) {
+            throw "Baseline snapshot was not written to $snapshotFile."
+          }
+
+      - name: Apply selection on throwaway VM
+        id: apply
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:RUNNER_TEMP 'Zeroframe\Zeroframe.exe'
+
+          function Invoke-ZeroframeCli([string]$ExePath, [string]$Arguments, [int]$TimeoutMs = 300000) {
+            $proc = [Diagnostics.Process]::new()
+            try {
+              $proc.StartInfo.FileName = $ExePath
+              $proc.StartInfo.Arguments = $Arguments
+              $proc.StartInfo.WorkingDirectory = [IO.Path]::GetDirectoryName($ExePath)
+              $proc.StartInfo.UseShellExecute = $false
+              $proc.StartInfo.RedirectStandardOutput = $true
+              $proc.StartInfo.RedirectStandardError = $true
+              $proc.StartInfo.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+              $proc.StartInfo.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+              [void]$proc.Start()
+              $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+              $stderrTask = $proc.StandardError.ReadToEndAsync()
+              if (-not $proc.WaitForExit($TimeoutMs)) {
+                $proc.Kill($true)
+                [void]$proc.WaitForExit(5000)
+                throw "'Zeroframe.exe $Arguments' exceeded $TimeoutMs ms."
+              }
+              return [ordered]@{
+                ExitCode = $proc.ExitCode
+                StdOut   = $stdoutTask.GetAwaiter().GetResult()
+                StdErr   = $stderrTask.GetAwaiter().GetResult()
+              }
+            }
+            finally {
+              $proc.Dispose()
+            }
+          }
+
+          # Windows deletes Appx payloads from WindowsApps after Remove-AppxPackage -AllUsers +
+          # Remove-AppxProvisionedPackage; apps.json's undoNote directs users to reinstall from
+          # Microsoft Store, which is unavailable offline on headless Windows Server CI runners.
+          $ops = Invoke-ZeroframeCli $exe 'operations' 60000
+          if ($ops.ExitCode -ne 0) {
+            throw "Zeroframe.exe operations failed (exit code $($ops.ExitCode))."
+          }
+          $opRows = $ops.StdOut | ConvertFrom-Json
+          $appxTweaks = @($opRows | Where-Object { $_.operation.kind -ceq 'appxRemove' } | ForEach-Object { $_.tweak } | Sort-Object -Unique)
+          if ($appxTweaks.Count -eq 0) {
+            throw 'Zeroframe.exe operations returned no appxRemove tweaks; check the operations JSON schema.'
+          }
+          $setupArgs = "setup --yes --no-restore-point --exclude $($appxTweaks -join ',')"
+          Write-Host "== Zeroframe.exe $setupArgs"
+          $setup = Invoke-ZeroframeCli $exe $setupArgs 300000
+          if ($setup.StdOut) { Write-Host $setup.StdOut.TrimEnd() }
+          if ($setup.StdErr) { Write-Host $setup.StdErr.TrimEnd() }
+          if ($setup.ExitCode -ne 0) {
+            throw "Zeroframe.exe setup failed (exit code $($setup.ExitCode))."
+          }
+
+          Write-Host '== Zeroframe.exe history (post-apply)'
+          $history = Invoke-ZeroframeCli $exe 'history' 60000
+          if ($history.StdOut) { Write-Host $history.StdOut.TrimEnd() }
+          if ($history.StdErr) { Write-Host $history.StdErr.TrimEnd() }
+          if ($history.ExitCode -ne 0) {
+            throw "Zeroframe.exe history failed (exit code $($history.ExitCode))."
+          }
+
+          $batchMatches = [regex]::Matches($history.StdOut, '(?m)^\s+([0-9A-Za-z_-]+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s+\d+\s+changes,\s+([1-9][0-9]*)\s+in effect')
+          if ($batchMatches.Count -eq 0) {
+            throw 'Zeroframe.exe history did not report an active applied batch.'
+          }
+          $batchId = $batchMatches[0].Groups[1].Value
+          $activeCount = $batchMatches[0].Groups[2].Value
+          Write-Host "Verified active batch $batchId with $activeCount changes in effect."
+          "batch_id=$batchId" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+
+          $dataDir = Join-Path $env:ProgramData 'Zeroframe'
+          $dbPath = Join-Path $dataDir 'zeroframe.db'
+          $backupPath = Join-Path $dataDir ("backups\$batchId\registry-before.reg")
+          $changesLog = Join-Path $dataDir 'logs\changes.jsonl'
+          foreach ($requiredPath in @($dbPath, $backupPath, $changesLog)) {
+            if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
+              throw "Expected post-apply file missing: $requiredPath."
+            }
+          }
+          Write-Host "Verified post-apply files: $dbPath, $backupPath, $changesLog"
+
+      - name: Undo all changes and verify clean restoration
+        shell: pwsh
+        env:
+          APPLIED_BATCH_ID: ${{ steps.apply.outputs.batch_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:RUNNER_TEMP 'Zeroframe\Zeroframe.exe'
+          $baselinePath = Join-Path $env:RUNNER_TEMP 'undo-baseline\snapshot.json'
+          $resultDir = Join-Path $env:RUNNER_TEMP 'undo-result'
+
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\undo-check.ps1 -Zeroframe $exe -Baseline $baselinePath -OutDir $resultDir -Yes -FailOnDiff
+          if ($LASTEXITCODE -ne 0) {
+            throw "undo-check.ps1 failed (exit code $LASTEXITCODE)."
+          }
+
+          $reportPath = Join-Path $resultDir 'report.txt'
+          if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+            throw "Undo report missing at $reportPath."
+          }
+          $reportText = Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8
+          $changedMatch = [regex]::Match($reportText, '(?m)^Changed by the undo \(([1-9][0-9]*)\):')
+          if (-not $changedMatch.Success) {
+            throw 'Undo report did not confirm Changed by the undo (<count>) with count > 0.'
+          }
+          $undoneCount = $changedMatch.Groups[1].Value
+          Write-Host "Verified undo report: $undoneCount observed value(s) restored by undo with zero baseline diff."
+
+          $proc = [Diagnostics.Process]::new()
+          try {
+            $proc.StartInfo.FileName = $exe
+            $proc.StartInfo.Arguments = 'history'
+            $proc.StartInfo.WorkingDirectory = [IO.Path]::GetDirectoryName($exe)
+            $proc.StartInfo.UseShellExecute = $false
+            $proc.StartInfo.RedirectStandardOutput = $true
+            $proc.StartInfo.RedirectStandardError = $true
+            $proc.StartInfo.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $proc.StartInfo.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+            [void]$proc.Start()
+            $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+            $stderrTask = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(60000)) {
+              $proc.Kill($true)
+              [void]$proc.WaitForExit(5000)
+              throw "'Zeroframe.exe history' timed out after undo."
+            }
+            $histOut = $stdoutTask.GetAwaiter().GetResult()
+            $histErr = $stderrTask.GetAwaiter().GetResult()
+            if ($histOut) { Write-Host $histOut.TrimEnd() }
+            if ($histErr) { Write-Host $histErr.TrimEnd() }
+            if ($proc.ExitCode -ne 0) {
+              throw "Zeroframe.exe history failed after undo (exit code $($proc.ExitCode))."
+            }
+            if ($histOut -match '(?m)[1-9][0-9]*\s+in effect') {
+              throw "Zeroframe.exe history still reports active changes after revert --all."
+            }
+          }
+          finally {
+            $proc.Dispose()
+          }
+
+          $backupPath = Join-Path $env:ProgramData ("Zeroframe\backups\$env:APPLIED_BATCH_ID\registry-before.reg")
+          $backupStatus = 'backup removed'
+          if (Test-Path -LiteralPath $backupPath) {
+            $rawBytes = [IO.File]::ReadAllBytes($backupPath)
+            if ($rawBytes.Length -lt 2 -or $rawBytes[0] -ne 0xFF -or $rawBytes[1] -ne 0xFE -or (($rawBytes.Length - 2) % 2) -ne 0) {
+              throw "Surviving registry backup at $backupPath is not valid UTF-16 LE .reg data."
+            }
+            $regText = [Text.Encoding]::Unicode.GetString($rawBytes, 2, $rawBytes.Length - 2)
+            $parts = @($regText -split "`r`n`r`n")
+            if ($parts.Count -lt 3 -or $parts[0] -cne 'Windows Registry Editor Version 5.00') {
+              throw "Surviving registry backup at $backupPath has an unexpected .reg structure."
+            }
+            $unresolvedMark = "; Undo can't put this back exactly; this file keeps it."
+            $blocks = @($parts[2..($parts.Count - 1)] | Where-Object { $_ -ne '' })
+            if ($blocks.Count -eq 0) {
+              throw "Registry backup still exists at $backupPath with no retained blocks."
+            }
+            $markedCount = 0
+            $unmarkedCount = 0
+            foreach ($block in $blocks) {
+              $blockLines = @($block -split "`r`n")
+              if ($blockLines -ccontains $unresolvedMark) {
+                $markedCount++
+              }
+              else {
+                $unmarkedCount++
+              }
+            }
+            if ($unmarkedCount -gt 0 -or $markedCount -eq 0) {
+              throw "Registry backup at $backupPath still contains $unmarkedCount unmarked block(s) after full undo (marked: $markedCount)."
+            }
+            $backupStatus = "backup trimmed to $markedCount UNRESOLVED block(s), 0 unmarked"
+          }
+          $summary = "Throwaway VM Apply + Undo passed: batch $env:APPLIED_BATCH_ID applied and cleanly reverted ($undoneCount observed value(s) restored, 0 baseline diffs, $backupStatus)."
+          Write-Host $summary
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
+
+      - name: Stage vm-apply-undo report files
+        if: always()
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'vm-apply-undo-report'
+          [void][IO.Directory]::CreateDirectory($stage)
+          $baselineSnap = Join-Path $env:RUNNER_TEMP 'undo-baseline\snapshot.json'
+          if (Test-Path -LiteralPath $baselineSnap -PathType Leaf) {
+            Copy-Item -LiteralPath $baselineSnap -Destination (Join-Path $stage 'baseline-snapshot.json') -Force
+          }
+          $resultDir = Join-Path $env:RUNNER_TEMP 'undo-result'
+          if (Test-Path -LiteralPath $resultDir -PathType Container) {
+            Copy-Item -Path (Join-Path $resultDir '*') -Destination $stage -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          $changesLog = Join-Path $env:ProgramData 'Zeroframe\logs\changes.jsonl'
+          if (Test-Path -LiteralPath $changesLog -PathType Leaf) {
+            Copy-Item -LiteralPath $changesLog -Destination (Join-Path $stage 'changes.jsonl') -Force
+          }
+
+      - name: Upload vm-apply-undo-report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: vm-apply-undo-report
+          path: ${{ runner.temp }}/vm-apply-undo-report
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true

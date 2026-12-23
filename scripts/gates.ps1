@@ -3,40 +3,35 @@
     Runs the checks CI runs, in the same order, and stops at the first one that fails.
 
 .DESCRIPTION
-    UI (Rust + Rune): formatting check, clippy with warnings as errors, workspace tests, and zeroframe-app builds
-    (Debug and/or Release). .NET: Debug and Release builds with warnings as errors, then the tests. CI's check steps
-    run this script, so a pass here is a pass there, except for what only CI's elevated, clean runner shows.
+    Pure-Rust gates: formatting check, clippy with warnings as errors, embedded Rust notices check, workspace tests,
+    and Zeroframe.exe builds (Debug and/or Release). CI's check steps run this script, so a pass here is a pass there,
+    except for what only CI's elevated, clean runner shows.
 
-    A full run (no -Ui, -Dotnet, -Configuration or -Filter) on a checkout with nothing uncommitted records the commit's
-    tree in the repository's git folder; scripts\land.ps1 merges only a tree recorded that way. The .NET build servers
-    are stopped at the end, so nothing stays in memory.
-
-.PARAMETER Ui
-    Only the Rust + Rune UI checks and builds.
-
-.PARAMETER Dotnet
-    Only the .NET builds and tests.
+    A full run (Configuration=Both, no -Package or -Filter) on a checkout with nothing uncommitted records the commit's
+    tree in the repository's git folder; scripts\land.ps1 merges only a tree recorded that way.
 
 .PARAMETER Configuration
-    Debug, Release or Both (the default). The .NET tests run on the Debug build, or on Release when only Release is built.
+    Debug, Release or Both (the default). Controls which Zeroframe.exe binary configurations are built.
+
+.PARAMETER Package
+    Optional Cargo workspace package name to test instead of the whole workspace, e.g. "zeroframe-core".
 
 .PARAMETER Filter
-    A dotnet test --filter expression, for a quick loop, e.g. "FullyQualifiedName~Engine".
+    Optional cargo test name filter, for a quick loop, e.g. "engine".
 
 .PARAMETER LowPriority
-    Runs everything at Idle CPU priority and without .NET build servers, for when someone is playing on this PC.
+    Runs everything at Idle CPU priority, for when someone is playing on this PC.
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gates.ps1
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gates.ps1 -Dotnet -Configuration Debug -Filter "FullyQualifiedName~Engine"
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gates.ps1 -Configuration Debug -Package zeroframe-core -Filter engine
 #>
 [CmdletBinding()]
 param(
-    [switch]$Ui,
-    [switch]$Dotnet,
     [ValidateSet('Debug', 'Release', 'Both')]
     [string]$Configuration = 'Both',
+    [string]$Package,
     [string]$Filter,
     [switch]$LowPriority
 )
@@ -44,61 +39,53 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'tools.ps1')
 $root = Split-Path -Parent $PSScriptRoot
-$runUi = $Ui -or -not $Dotnet
-$runDotnet = $Dotnet -or -not $Ui
-$full = $runUi -and $runDotnet -and $Configuration -eq 'Both' -and -not $Filter
+$full = ($Configuration -eq 'Both') -and -not $Package -and -not $Filter
 $onCi = $env:GITHUB_ACTIONS -eq 'true'
 $StepTimes = @()
 $total = [Diagnostics.Stopwatch]::StartNew()
 
 # Suppress telemetry and automatic update network checks during local/CI test runs.
 $env:DO_NOT_TRACK = '1'
-$servers = @()
 if ($LowPriority) {
     Set-LowPriority
-    $servers = @('--disable-build-servers')
 }
 
-try {
-    if ($runUi) {
-        $cargoExe = Find-Cargo
-        Initialize-RustEnv
-        Push-Location $root
-        try {
-            Invoke-Step 'Check Rust formatting' { & $cargoExe fmt --all -- --check } `
-                'Run "cargo fmt --all" from the repository root to format Rust sources.'
-            Invoke-Step 'Lint Rust (clippy)' { & $cargoExe clippy --locked --workspace --all-targets -- -D warnings }
-            Invoke-Step 'Test Rust workspace' { & $cargoExe test --locked --workspace }
-            if ($Configuration -eq 'Debug' -or $Configuration -eq 'Both') {
-                Invoke-Step 'Build Rust UI (Debug)' { & $cargoExe build --locked -p zeroframe-app --bin zeroframe-app }
-            }
-            if ($Configuration -eq 'Release' -or $Configuration -eq 'Both') {
-                Invoke-Step 'Build Rust UI (Release)' { & $cargoExe build --locked --release -p zeroframe-app --bin zeroframe-app }
-            }
-        }
-        finally {
-            Pop-Location
-        }
-    }
+$cargoExe = Find-Cargo
+Initialize-RustEnv
+$noticesScript = Join-Path $PSScriptRoot 'update-rust-notices.ps1'
+$psExe = Join-Path $PSHOME 'powershell.exe'
+if (-not (Test-Path -LiteralPath $psExe -PathType Leaf)) { $psExe = 'powershell.exe' }
 
-    if ($runDotnet) {
-        # Not $dotnet: PowerShell names ignore case, so that would be the -Dotnet switch.
-        $dotnetExe = Find-Dotnet
-        $solution = Join-Path $root 'Zeroframe.slnx'
-        # @() around the if: PowerShell unrolls a one-item array an if returns, and [0] of the string is its first letter.
-        $configurations = @(if ($Configuration -eq 'Both') { 'Debug', 'Release' } else { $Configuration })
-        foreach ($c in $configurations) {
-            Invoke-Step "Build ($c)" { & $dotnetExe build $solution -c $c -warnaserror -nologo @servers }
-        }
-        $test = @('test', $solution, '-c', $configurations[0], '--no-build', '-nologo')
-        if ($Filter) { $test += @('--filter', $Filter) }
-        Invoke-Step "Test ($($configurations[0]))" { & $dotnetExe @test }
+Push-Location $root
+try {
+    Invoke-Step 'Check Rust formatting' { & $cargoExe fmt --all -- --check } `
+        'Run "cargo fmt --all" from the repository root to format Rust sources.'
+    Invoke-Step 'Lint Rust (clippy)' { & $cargoExe clippy --locked --workspace --all-targets -- -D warnings }
+    Invoke-Step 'Check Rust notices' { & $psExe -NoProfile -ExecutionPolicy Bypass -File $noticesScript -Check } `
+        'Run "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-rust-notices.ps1" to update assets\licenses\RUST_NOTICES.txt.'
+
+    $testArgs = @('test', '--locked')
+    if ($Package) {
+        $testArgs += @('-p', $Package)
+    }
+    else {
+        $testArgs += '--workspace'
+    }
+    if ($Filter) {
+        $testArgs += $Filter
+    }
+    $testTitle = if ($Package) { "Test Rust ($Package)" } else { 'Test Rust workspace' }
+    Invoke-Step $testTitle { & $cargoExe @testArgs }
+
+    if ($Configuration -eq 'Debug' -or $Configuration -eq 'Both') {
+        Invoke-Step 'Build Zeroframe (Debug)' { & $cargoExe build --locked -p zeroframe-app --bin Zeroframe }
+    }
+    if ($Configuration -eq 'Release' -or $Configuration -eq 'Both') {
+        Invoke-Step 'Build Zeroframe (Release)' { & $cargoExe build --locked --release -p zeroframe-app --bin Zeroframe }
     }
 }
 finally {
-    if ($runDotnet -and -not $onCi) {
-        & (Find-Dotnet) build-server shutdown *> $null
-    }
+    Pop-Location
 }
 
 Write-Host ''

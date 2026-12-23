@@ -525,53 +525,9 @@ function Write-LogTail([string]$Path, [int]$Tail = 0, [int]$MaxBytes = 65536) {
     $lines | ForEach-Object { Write-Host $_ }
 }
 
-# The id (a GUID without dashes) in the file at $Path, waiting up to $WindowMs for one -Accept takes: a file that is
-# not there yet, goes away, holds no id, or names an id -Accept refuses (a stale file) is read again every 50 ms.
-# Returns the id, or nothing when the window ends; errors other than a missing file or folder stay errors.
-function Find-InstanceId([string]$Path, [int]$WindowMs, [scriptblock]$Accept = { $true }) {
-    $window = [Diagnostics.Stopwatch]::StartNew()
-    while ($true) {
-        $parsed = [guid]::Empty
-        if ([guid]::TryParseExact((Read-LogText $Path -MaxBytes 64 -Head).Trim(), 'N', [ref]$parsed)) {
-            $id = $parsed.ToString('N')
-            if (& $Accept $id) { return $id }
-        }
-        if ($window.ElapsedMilliseconds -ge $WindowMs) { return }
-        Start-Sleep -Milliseconds 50
-    }
-}
-
-# The stop of ui-preview.ps1 -Stop, sent by $Send, and the wait for the supervisor's acknowledgement. The supervisor
-# makes its acknowledgement event, named & $AckName <id>, before it writes its id to $InstanceFile, so an id whose event
-# exists is the current supervisor's; a stale file from one that died names an event that no longer exists.
-# Find-InstanceId looks for such an id for up to $FindMs. The handle that proved the id current is the one kept for the
-# wait: once the event is set it stays set while that handle holds it, so a supervisor that finishes and lets go of its
-# own handle after the lookup still counts. $Send runs only when an id was found; then the wait lasts up to $AckMs.
-# 'acknowledged', 'no-acknowledgement' when the time passed first, or 'no-instance' when no id named an existing event.
-function Wait-StopAcknowledgement([string]$InstanceFile, [scriptblock]$AckName, [scriptblock]$Send, [int]$FindMs,
-        [int]$AckMs) {
-    $found = @{ Closed = $null }
-    [void](Find-InstanceId $InstanceFile $FindMs {
-        param($Candidate)
-        $ack = $null
-        if (-not [Threading.EventWaitHandle]::TryOpenExisting((& $AckName $Candidate), [ref]$ack)) { return $false }
-        $found.Closed = $ack
-        $true
-    })
-    $closed = $found.Closed
-    if (-not $closed) { return 'no-instance' }
-    try {
-        [void](& $Send)
-        if ($closed.WaitOne($AckMs)) { 'acknowledged' } else { 'no-acknowledgement' }
-    }
-    finally {
-        $closed.Dispose()
-    }
-}
-
 # The last step of a page probe, after its reads: true only when all of the declared length arrived, the budget is not
 # spent, no stop came, the server's program still runs, and the page holds the marker. A stop or an ended server during
-# the last read wins over the page.
+# the last read wins over the page. (Retained for crates/zeroframe-win/tests/repo_invariants.rs::verify_scripts_ps51.)
 function Confirm-PageReady([byte[]]$Bytes, [int]$Count, [long]$Length, [string]$Marker, [Diagnostics.Stopwatch]$Clock,
         [int]$LimitMs, [Threading.WaitHandle]$StopOn, $Job) {
     if ($Count -ne $Length) { return $false }
@@ -579,57 +535,10 @@ function Confirm-PageReady([byte[]]$Bytes, [int]$Count, [long]$Length, [string]$
     [Text.Encoding]::UTF8.GetString($Bytes, 0, $Count).Contains($Marker)
 }
 
-# Reads a page body of $Length bytes from $Stream and ends with Confirm-PageReady. Before each read it gives up as soon
-# as $Clock passes $LimitMs, $StopOn is set or $Job's program ended; a body that ends before $Length is cut off.
-function Read-PageBody([IO.Stream]$Stream, [long]$Length, [string]$Marker, [Diagnostics.Stopwatch]$Clock, [int]$LimitMs,
-        [Threading.WaitHandle]$StopOn, $Job) {
-    $buffer = New-Object byte[] $Length
-    $read = 0
-    while ($read -lt $Length) {
-        if ($Clock.ElapsedMilliseconds -ge $LimitMs -or $StopOn.WaitOne(0) -or $Job.Wait(0)) { return $false }
-        $n = $Stream.Read($buffer, $read, $Length - $read)
-        if ($n -le 0) { return $false }
-        $read += $n
-    }
-    Confirm-PageReady $buffer $read $Length $Marker $Clock $LimitMs $StopOn $Job
-}
-
-# True when the URL answers 200 with a complete page of at most 64 KB that holds the marker. The whole probe, response
-# included, ends when $Clock passes $LimitMs, and Read-PageBody gives up as soon as $StopOn is set or $Job's program
-# ended. Each wait is at most 1 s for the answer and 500 ms per read, so a server that sends a byte now and then can't
-# hold it. Only a declared Content-Length tells a whole page from one cut off: the response stream reports a reset or
-# an early close as a plain end. So a page without one, over 64 KB, or that stalls or ends before its length is not
-# ready. The Vite dev server declares the length of its HTML. $Send sends the request and returns the response; tests
-# pass one that returns a scripted response instead.
-function Test-PageServes([string]$Url, [string]$Marker, [Diagnostics.Stopwatch]$Clock, [int]$LimitMs,
-        [Threading.WaitHandle]$StopOn, $Job, [scriptblock]$Send = { param($Request) $Request.GetResponse() }) {
-    $left = $LimitMs - $Clock.ElapsedMilliseconds
-    if ($left -le 0) { return $false }
-    $request = [Net.WebRequest]::Create($Url)
-    $request.Timeout = [int][Math]::Min(1000, $left)
-    $request.ReadWriteTimeout = 500
-    $request.KeepAlive = $false
-    $request.Proxy = $null
-    try {
-        $response = & $Send $request
-        if ([int]$response.StatusCode -ne 200) { return $false }
-        $length = $response.ContentLength
-        if ($length -lt 0 -or $length -gt 65536) { return $false }
-        Read-PageBody $response.GetResponseStream() $length $Marker $Clock $LimitMs $StopOn $Job
-    }
-    catch [Net.WebException], [IO.IOException] {
-        $false
-    }
-    finally {
-        # Abort ends the connection at once, whatever the server still sends.
-        $request.Abort()
-    }
-}
-
 # Text, such as a path, error message or profile name, as part of one line: each control character, line or paragraph
 # separator, format character and unpaired surrogate becomes \uXXXX (BMP) or \UXXXXXXXX (supplementary), as
-# NvidiaAudit.Printable writes the names in the CLI's output. So the text cannot end the line, add a line, or send the
-# terminal a command.
+# nvidia_audit::printable writes the names in the CLI's output. So the text cannot end the line, add a line, or send
+# the terminal a command.
 function ConvertTo-PrintableText([string]$Text) {
     if ($null -eq $Text) { return '' }
     $escaped = @([Globalization.UnicodeCategory]::Control, [Globalization.UnicodeCategory]::Format,

@@ -1,9 +1,9 @@
-//! Application state and non-blocking RPC / updater orchestration for the Zeroframe desktop UI.
+//! Application state and non-blocking backend / updater orchestration for the Zeroframe desktop UI.
 //!
-//! All live RPC and updater I/O runs off the UI thread via `rune::task::spawn` and posts results
-//! back through `AppHandle::update`. In headless mode (`AppState::new_headless`), RPC calls run
-//! synchronously against the injected `RpcTransport` and never touch Win32 registry, network,
-//! `AppData`, or the real `zeroframe.exe`.
+//! All live backend and updater I/O runs off the UI thread via `rune::task::spawn` and posts results
+//! back through `AppHandle::update`. In headless mode (`AppState::new_headless`), backend calls run
+//! synchronously against the injected `Backend` and never touch Win32 registry, network,
+//! `AppData`, or real system state.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -14,20 +14,14 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use rune::{AppHandle, ColorScheme, TextEdit};
-use serde_json::{Value, json};
-use zeroframe_rpc::client::{
-    EventHandler, RpcError, RpcEvent, RpcTransport, call, call_no_params, call_void,
-    call_void_no_params,
-};
-use zeroframe_rpc::contract::{
-    AppEntry, ApplyFinished, ApplyProgress, ApplyRestorePoint, ApplyStarted, BridgeEvent,
-    ChangeStatus, ChecklistCounts, ChecklistGame, ChecklistItem, ChecklistReport, ChecklistStatus,
-    GameProfile, HistoryBatch, IdParams, PlanApplyParams, PlanItem, PlanPreview, PortHistory,
-    ProfileId, RevertAllParams, RevertBatchExtent, RevertParams, RevertSummary, RunStatus,
-    ScanFixParams, ScanReport, SelectionChange, SessionAction, SetActionParams, SetDoneParams,
-    SetSelectedParams, SetupAnswerParams, SetupApplyParams, SetupChoice, SetupPreview, SystemInfo,
-    Tier, TweakDetails, TweakIdsParams, TweakState, TweakStepStatus, TweakSummary,
-    TweaksListParams, UndoStatus, methods,
+use zeroframe_core::api::{
+    AppEntry, ApplyFinished, ApplyProgress, ApplyRestorePoint, ApplyStarted, Backend, BackendError,
+    BridgeEvent, ChangeStatus, ChecklistCounts, ChecklistGame, ChecklistItem, ChecklistReport,
+    ChecklistStatus, GameProfile, HistoryBatch, NoopBackend, PlanApplyParams, PlanItem,
+    PlanPreview, PortHistory, ProfileId, RevertAllParams, RevertBatchExtent, RevertParams,
+    RevertSummary, RunStatus, ScanFixParams, ScanReport, SelectionChange, SessionAction,
+    SetupAnswerParams, SetupApplyParams, SetupChoice, SetupPreview, SystemInfo, Tier, TweakDetails,
+    TweakState, TweakStepStatus, TweakSummary, UndoStatus,
 };
 use zeroframe_update::{AppUpdateInfo, UpdateApplyError};
 
@@ -200,29 +194,9 @@ enum ApplyRequestKind {
     },
 }
 
-/// Fallback transport used by `AppState::new_fatal` when the host failed to start.
-struct NoopTransport;
-
-impl RpcTransport for NoopTransport {
-    fn call_raw(&self, _method: &str, _params: Value) -> Result<Value, RpcError> {
-        Err(RpcError::internal("Zeroframe host is not running."))
-    }
-
-    fn set_event_handler(&self, _handler: Option<EventHandler>) {}
-
-    fn subscribe_events(&self) -> mpsc::Receiver<RpcEvent> {
-        let (_tx, rx) = mpsc::channel();
-        rx
-    }
-
-    fn shutdown(&self, _timeout: Duration) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 /// Complete reactive state for the Zeroframe desktop application.
 pub struct AppState {
-    pub transport: Arc<dyn RpcTransport>,
+    pub backend: Arc<dyn Backend>,
     pub app_handle: Option<AppHandle<AppState>>,
     pub log: Option<AppLog>,
     pub single_instance: Arc<Mutex<Option<SingleInstanceGuard>>>,
@@ -271,6 +245,8 @@ pub struct AppState {
     pub ui_ready_logged: bool,
     pub loading_initial: bool,
     pub hydrate_remaining: usize,
+    pub hydrate_pending: Arc<Mutex<BTreeSet<&'static str>>>,
+    pub hydrate_done: Arc<AtomicBool>,
     pub fatal_error: Option<String>,
     pub optimize_search: TextEdit,
     pub optimize_search_text: String,
@@ -301,12 +277,12 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Creates a live desktop `AppState` backed by `transport` (either `StdioRpcClient` or
-    /// `MockRpcClient` in `--demo` mode). Call [`set_app_handle`] and [`hydrate_async`] once the
+    /// Creates a live desktop `AppState` backed by `backend` (either `LiveBackend` or
+    /// `MockBackend` in `--demo` mode). Call [`set_app_handle`] and [`hydrate_async`] once the
     /// Rune `App` handle is available.
     #[allow(clippy::too_many_arguments)]
     pub fn new_live(
-        transport: Arc<dyn RpcTransport>,
+        backend: Arc<dyn Backend>,
         elevated: bool,
         demo: bool,
         smoke: bool,
@@ -317,7 +293,7 @@ impl AppState {
         single_instance: Arc<Mutex<Option<SingleInstanceGuard>>>,
     ) -> Self {
         Self {
-            transport,
+            backend,
             app_handle: None,
             log,
             single_instance,
@@ -366,6 +342,8 @@ impl AppState {
             ui_ready_logged: false,
             loading_initial: true,
             hydrate_remaining: 0,
+            hydrate_pending: Arc::new(Mutex::new(BTreeSet::new())),
+            hydrate_done: Arc::new(AtomicBool::new(false)),
             fatal_error: None,
             optimize_search: TextEdit::default(),
             optimize_search_text: String::new(),
@@ -390,11 +368,11 @@ impl AppState {
         }
     }
 
-    /// Creates a deterministic headless `AppState` and hydrates it synchronously from `transport`.
-    /// Never touches Win32 registry, network, `AppData`, or the real `zeroframe.exe`.
-    pub fn new_headless(transport: Arc<dyn RpcTransport>) -> Self {
+    /// Creates a deterministic headless `AppState` and hydrates it synchronously from `backend`.
+    /// Never touches Win32 registry, network, `AppData`, or real system state.
+    pub fn new_headless(backend: Arc<dyn Backend>) -> Self {
         let mut state = Self::new_live(
-            transport,
+            backend,
             true,
             true,
             false,
@@ -409,7 +387,7 @@ impl AppState {
         state
     }
 
-    /// Creates a fatal-error `AppState` displayed when host spawn or startup verification fails.
+    /// Creates a fatal-error `AppState` displayed when backend initialization or startup fails.
     pub fn new_fatal(
         error: String,
         dark_mode: bool,
@@ -417,7 +395,7 @@ impl AppState {
         log: Option<AppLog>,
     ) -> Self {
         let mut state = Self::new_live(
-            Arc::new(NoopTransport),
+            Arc::new(NoopBackend::new()),
             false,
             false,
             false,
@@ -428,17 +406,18 @@ impl AppState {
             Arc::new(Mutex::new(None)),
         );
         state.loading_initial = false;
+        state.hydrate_done.store(true, Ordering::Release);
         state.fatal_error = Some(error);
         state
     }
 
-    /// Binds the Rune `AppHandle` and wires transport push events into [`handle_bridge_event`].
+    /// Binds the Rune `AppHandle` and wires backend push events into [`handle_bridge_event`].
     pub fn set_app_handle(&mut self, handle: AppHandle<AppState>) {
         self.app_handle = Some(handle.clone());
         handle.set_color_scheme(theme_mode_to_color_scheme(self.theme_mode));
 
         let event_handle = handle;
-        self.transport.set_event_handler(Some(Arc::new(move |ev| {
+        self.backend.set_event_handler(Some(Arc::new(move |ev| {
             event_handle.update(move |state, _tx| {
                 state.handle_bridge_event(ev);
             });
@@ -452,200 +431,187 @@ impl AppState {
             self.hydrate_sync();
             return;
         }
-        let Some(handle) = self.app_handle.clone() else {
+        if self.app_handle.is_none() {
             self.hydrate_sync();
             return;
-        };
+        }
 
+        const STEPS: [&str; 8] = [
+            "system",
+            "tweaks",
+            "apps",
+            "games",
+            "checklist",
+            "history",
+            "changes",
+            "scan",
+        ];
         self.loading_initial = true;
-        self.hydrate_remaining = 8;
-
-        // 1. system.getInfo
+        self.hydrate_done.store(false, Ordering::Release);
+        self.hydrate_remaining = STEPS.len();
         {
-            let transport = Arc::clone(&self.transport);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-system", move || {
-                let res = call_no_params::<SystemInfo>(
-                    transport.as_ref(),
-                    <methods::SystemGetInfo as zeroframe_rpc::contract::RpcMethod>::NAME,
-                );
-                h.update(move |state, _tx| {
-                    if let Ok(info) = res {
-                        state.apply_system_info(info);
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
+            let mut pending = self
+                .hydrate_pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.clear();
+            for step in STEPS {
+                pending.insert(step);
+            }
         }
 
-        // 2. tweaks.list (all 3 profiles merged)
-        {
-            let transport = Arc::clone(&self.transport);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-tweaks", move || {
-                let res = fetch_all_tweaks(transport.as_ref());
-                h.update(move |state, _tx| {
-                    if let Ok(tweaks) = res {
-                        state.tweaks = tweaks;
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
-        }
+        self.spawn_hydrate_step(
+            "system",
+            |b| b.system_get_info(),
+            |s, info| {
+                s.apply_system_info(info);
+            },
+        );
+        self.spawn_hydrate_step("tweaks", fetch_all_tweaks, |s, tweaks| {
+            s.tweaks = tweaks;
+        });
+        self.spawn_hydrate_step(
+            "apps",
+            |b| b.apps_list(),
+            |s, apps| {
+                s.apps = apps;
+            },
+        );
+        self.spawn_hydrate_step(
+            "games",
+            |b| b.games_list(),
+            |s, games| {
+                s.games = games;
+            },
+        );
+        self.spawn_hydrate_step(
+            "checklist",
+            |b| b.checklist_list(),
+            |s, report| {
+                s.apply_checklist_report(report);
+            },
+        );
+        self.spawn_hydrate_step(
+            "history",
+            |b| b.history_list(),
+            |s, batches| {
+                s.history = batches;
+            },
+        );
+        self.spawn_hydrate_step(
+            "changes",
+            |b| b.changes_status(),
+            |s, status| {
+                s.adopt_change_status(status);
+            },
+        );
+        self.spawn_hydrate_step(
+            "scan",
+            |b| b.scan_run(),
+            |s, report| {
+                s.scan_report = Some(report);
+            },
+        );
+    }
 
-        // 3. apps.list
-        {
-            let transport = Arc::clone(&self.transport);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-apps", move || {
-                let res = call_no_params::<Vec<AppEntry>>(
-                    transport.as_ref(),
-                    <methods::AppsList as zeroframe_rpc::contract::RpcMethod>::NAME,
-                );
-                h.update(move |state, _tx| {
-                    if let Ok(apps) = res {
-                        state.apps = apps;
-                    }
-                    state.finish_hydrate_step();
-                });
+    fn spawn_hydrate_step<T, F, Apply>(&mut self, step: &'static str, work: F, apply: Apply)
+    where
+        T: Send + 'static,
+        F: FnOnce(&dyn Backend) -> Result<T, BackendError> + Send + 'static,
+        Apply: FnOnce(&mut AppState, T) + Send + 'static,
+    {
+        let Some(handle) = self.app_handle.clone() else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        let smoke = self.smoke;
+        let log = self.log.clone();
+        let spawn_res = rune::task::spawn(format!("zf-hydrate-{step}"), move || {
+            let started = Instant::now();
+            let outcome =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(backend.as_ref())));
+            if smoke && let Some(ref l) = log {
+                let elapsed_ms = started.elapsed().as_millis();
+                match &outcome {
+                    Ok(Ok(_)) => l.info(&format!(
+                        "Smoke hydrate '{step}' finished (ok, {elapsed_ms} ms)."
+                    )),
+                    Ok(Err(err)) => l.info(&format!(
+                        "Smoke hydrate '{step}' finished (err {:?}, {elapsed_ms} ms).",
+                        err.code
+                    )),
+                    Err(_) => l.info(&format!(
+                        "Smoke hydrate '{step}' finished (panic, {elapsed_ms} ms)."
+                    )),
+                }
+            }
+            handle.update(move |state, _tx| {
+                if let Ok(Ok(val)) = outcome {
+                    apply(state, val);
+                }
+                state.finish_hydrate_step(step);
             });
-        }
-
-        // 4. games.list
-        {
-            let transport = Arc::clone(&self.transport);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-games", move || {
-                let res = call_no_params::<Vec<GameProfile>>(
-                    transport.as_ref(),
-                    <methods::GamesList as zeroframe_rpc::contract::RpcMethod>::NAME,
-                );
-                h.update(move |state, _tx| {
-                    if let Ok(games) = res {
-                        state.games = games;
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
-        }
-
-        // 5. checklist.list
-        {
-            let transport = Arc::clone(&self.transport);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-checklist", move || {
-                let res = call_no_params::<ChecklistReport>(
-                    transport.as_ref(),
-                    <methods::ChecklistList as zeroframe_rpc::contract::RpcMethod>::NAME,
-                );
-                h.update(move |state, _tx| {
-                    if let Ok(report) = res {
-                        state.apply_checklist_report(report);
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
-        }
-
-        // 6. history.list
-        {
-            let transport = Arc::clone(&self.transport);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-history", move || {
-                let res = call_no_params::<Vec<HistoryBatch>>(
-                    transport.as_ref(),
-                    <methods::HistoryList as zeroframe_rpc::contract::RpcMethod>::NAME,
-                );
-                h.update(move |state, _tx| {
-                    if let Ok(batches) = res {
-                        state.history = batches;
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
-        }
-
-        // 7. changes.status
-        {
-            let transport = Arc::clone(&self.transport);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-changes", move || {
-                let res = call_no_params::<ChangeStatus>(
-                    transport.as_ref(),
-                    <methods::ChangesStatus as zeroframe_rpc::contract::RpcMethod>::NAME,
-                );
-                h.update(move |state, _tx| {
-                    if let Ok(status) = res {
-                        state.adopt_change_status(status);
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
-        }
-
-        // 8. scan.run
-        {
-            let transport = Arc::clone(&self.transport);
-            let h = handle.clone();
-            let _ = rune::task::spawn("zf-hydrate-scan", move || {
-                let res = call_no_params::<ScanReport>(
-                    transport.as_ref(),
-                    <methods::ScanRun as zeroframe_rpc::contract::RpcMethod>::NAME,
-                );
-                h.update(move |state, _tx| {
-                    if let Ok(report) = res {
-                        state.scan_report = Some(report);
-                    }
-                    state.finish_hydrate_step();
-                });
-            });
+        });
+        if let Err(err) = spawn_res {
+            if let Some(ref l) = self.log {
+                l.error(&format!("Failed to spawn hydrate step '{step}': {err}"));
+            }
+            self.finish_hydrate_step(step);
         }
     }
 
-    /// Deterministically hydrates every initial view synchronously against `self.transport`.
+    /// Deterministically hydrates every initial view synchronously against `self.backend`.
     pub fn hydrate_sync(&mut self) {
-        if let Ok(info) = call_no_params::<SystemInfo>(self.transport.as_ref(), "system.getInfo") {
+        if let Ok(info) = self.backend.system_get_info() {
             self.apply_system_info(info);
         }
-        if let Ok(tweaks) = fetch_all_tweaks(self.transport.as_ref()) {
+        if let Ok(tweaks) = fetch_all_tweaks(self.backend.as_ref()) {
             self.tweaks = tweaks;
         }
-        if let Ok(apps) = call_no_params::<Vec<AppEntry>>(self.transport.as_ref(), "apps.list") {
+        if let Ok(apps) = self.backend.apps_list() {
             self.apps = apps;
         }
-        if let Ok(games) = call_no_params::<Vec<GameProfile>>(self.transport.as_ref(), "games.list")
-        {
+        if let Ok(games) = self.backend.games_list() {
             self.games = games;
         }
-        if let Ok(report) =
-            call_no_params::<ChecklistReport>(self.transport.as_ref(), "checklist.list")
-        {
+        if let Ok(report) = self.backend.checklist_list() {
             self.apply_checklist_report(report);
         }
-        if let Ok(batches) =
-            call_no_params::<Vec<HistoryBatch>>(self.transport.as_ref(), "history.list")
-        {
+        if let Ok(batches) = self.backend.history_list() {
             self.history = batches;
         }
-        if let Ok(status) =
-            call_no_params::<ChangeStatus>(self.transport.as_ref(), "changes.status")
-        {
+        if let Ok(status) = self.backend.changes_status() {
             self.adopt_change_status(status);
         }
-        if let Ok(report) = call_no_params::<ScanReport>(self.transport.as_ref(), "scan.run") {
+        if let Ok(report) = self.backend.scan_run() {
             self.scan_report = Some(report);
         }
 
         self.hydrate_remaining = 0;
+        self.hydrate_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.loading_initial = false;
+        self.hydrate_done.store(true, Ordering::Release);
         self.mark_ui_ready_logged();
         self.sync_busy_flag();
     }
 
-    fn finish_hydrate_step(&mut self) {
+    fn finish_hydrate_step(&mut self, step: &'static str) {
+        self.hydrate_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(step);
         self.hydrate_remaining = self.hydrate_remaining.saturating_sub(1);
         if self.hydrate_remaining == 0 {
             self.loading_initial = false;
+            self.hydrate_done.store(true, Ordering::Release);
+            if self.smoke
+                && let Some(ref l) = self.log
+            {
+                l.info("Smoke hydrate complete (loading_initial=false).");
+            }
             self.mark_ui_ready_logged();
             self.sync_busy_flag();
         }
@@ -1031,21 +997,20 @@ impl AppState {
             self.show_notice("This needs Zeroframe running as administrator.", true);
             return;
         }
-        if self.is_change_busy() {
+        if self.is_change_busy() || self.is_applying_update() {
             self.show_notice(
-                "Changes are running. Edit the selection when they finish.",
+                if self.is_applying_update() {
+                    "Zeroframe is applying an update. Please wait until it finishes."
+                } else {
+                    "Changes are running. Edit the selection when they finish."
+                },
                 true,
             );
             return;
         }
 
-        let params = IdParams { id: id.to_owned() };
         if self.should_run_sync() {
-            match call::<IdParams, SelectionChange>(
-                self.transport.as_ref(),
-                "tweaks.select",
-                &params,
-            ) {
+            match self.backend.tweaks_select(id) {
                 Ok(sel) => self.on_tweak_selected(id, sel),
                 Err(err) => self.show_notice(err.message, true),
             }
@@ -1054,11 +1019,10 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let id_owned = id.to_owned();
         let _ = rune::task::spawn("zf-tweaks-select", move || {
-            let res =
-                call::<IdParams, SelectionChange>(transport.as_ref(), "tweaks.select", &params);
+            let res = backend.tweaks_select(&id_owned);
             handle.update(move |state, _tx| match res {
                 Ok(sel) => state.on_tweak_selected(&id_owned, sel),
                 Err(err) => state.show_notice(err.message, true),
@@ -1099,10 +1063,9 @@ impl AppState {
     pub fn open_tweak_details(&mut self, id: &str) {
         self.tweak_details = None;
         self.tweak_details_loading = true;
-        let params = IdParams { id: id.to_owned() };
 
         if self.should_run_sync() {
-            match call::<IdParams, TweakDetails>(self.transport.as_ref(), "tweaks.get", &params) {
+            match self.backend.tweaks_get(id) {
                 Ok(details) => {
                     self.tweak_details = Some(details);
                     self.tweak_details_loading = false;
@@ -1119,9 +1082,10 @@ impl AppState {
             self.tweak_details_loading = false;
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
+        let id_owned = id.to_owned();
         let _ = rune::task::spawn("zf-tweaks-get", move || {
-            let res = call::<IdParams, TweakDetails>(transport.as_ref(), "tweaks.get", &params);
+            let res = backend.tweaks_get(&id_owned);
             handle.update(move |state, _tx| {
                 state.tweak_details_loading = false;
                 match res {
@@ -1158,9 +1122,13 @@ impl AppState {
             self.show_notice(reason, true);
             return;
         }
-        if self.is_change_busy() {
+        if self.is_change_busy() || self.is_applying_update() {
             self.show_notice(
-                "Changes are running. Edit the selection when they finish.",
+                if self.is_applying_update() {
+                    "Zeroframe is applying an update. Please wait until it finishes."
+                } else {
+                    "Changes are running. Edit the selection when they finish."
+                },
                 true,
             );
             return;
@@ -1173,17 +1141,8 @@ impl AppState {
             self.plan_preview = None;
         }
 
-        let params = SetSelectedParams {
-            tweak_id: id.to_owned(),
-            selected: next_selected,
-        };
-
         if self.should_run_sync() {
-            match call::<SetSelectedParams, SelectionChange>(
-                self.transport.as_ref(),
-                "apps.setSelected",
-                &params,
-            ) {
+            match self.backend.apps_set_selected(id, next_selected) {
                 Ok(sel) => {
                     self.on_app_selected(&app_title, sel);
                     self.refresh_apps();
@@ -1206,14 +1165,10 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let id_owned = id.to_owned();
         let _ = rune::task::spawn("zf-apps-select", move || {
-            let res = call::<SetSelectedParams, SelectionChange>(
-                transport.as_ref(),
-                "apps.setSelected",
-                &params,
-            );
+            let res = backend.apps_set_selected(&id_owned, next_selected);
             handle.update(move |state, _tx| match res {
                 Ok(sel) => {
                     state.on_app_selected(&app_title, sel);
@@ -1256,6 +1211,17 @@ impl AppState {
     /// Updates a game session action via `games.setAction`.
     /// `game_id` is the game executable name (`GameProfile.exe`).
     pub fn set_game_action(&mut self, game_id: &str, action: SessionAction) {
+        if self.is_change_busy() || self.is_applying_update() {
+            self.show_notice(
+                if self.is_applying_update() {
+                    "Zeroframe is applying an update. Please wait until it finishes."
+                } else {
+                    "Zeroframe is still making other changes. Try again when they finish."
+                },
+                true,
+            );
+            return;
+        }
         let prev_enabled = self
             .games
             .iter()
@@ -1272,15 +1238,10 @@ impl AppState {
             a.enabled = action.enabled;
         }
 
-        let params = SetActionParams {
-            exe: game_id.to_owned(),
-            action_id: action.id.clone(),
-            enabled: action.enabled,
-        };
-
         if self.should_run_sync() {
-            if let Err(err) =
-                call_void::<SetActionParams>(self.transport.as_ref(), "games.setAction", &params)
+            if let Err(err) = self
+                .backend
+                .games_set_action(game_id, &action.id, action.enabled)
             {
                 if let Some(old) = prev_enabled
                     && let Some(g) = self
@@ -1299,11 +1260,12 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let exe_owned = game_id.to_owned();
         let action_id = action.id;
+        let enabled = action.enabled;
         let _ = rune::task::spawn("zf-games-action", move || {
-            let res = call_void::<SetActionParams>(transport.as_ref(), "games.setAction", &params);
+            let res = backend.games_set_action(&exe_owned, &action_id, enabled);
             handle.update(move |state, _tx| {
                 if let Err(err) = res {
                     if let Some(old) = prev_enabled
@@ -1323,6 +1285,17 @@ impl AppState {
 
     /// Marks or unmarks a checklist item via `checklist.setDone` with immediate optimistic counts.
     pub fn set_checklist_done(&mut self, id: &str, done: bool) {
+        if self.is_change_busy() || self.is_applying_update() {
+            self.show_notice(
+                if self.is_applying_update() {
+                    "Zeroframe is applying an update. Please wait until it finishes."
+                } else {
+                    "Zeroframe is still making other changes. Try again when they finish."
+                },
+                true,
+            );
+            return;
+        }
         let prev_done = self
             .checklist
             .iter()
@@ -1339,15 +1312,8 @@ impl AppState {
         }
         self.checklist_counts = Some(compute_checklist_counts(&self.checklist));
 
-        let params = SetDoneParams {
-            id: id.to_owned(),
-            done,
-        };
-
         if self.should_run_sync() {
-            if let Err(err) =
-                call_void::<SetDoneParams>(self.transport.as_ref(), "checklist.setDone", &params)
-            {
+            if let Err(err) = self.backend.checklist_set_done(id, done) {
                 if let Some(old) = prev_done {
                     if let Some(item) = self.checklist.iter_mut().find(|item| item.id == id) {
                         item.done = old;
@@ -1367,10 +1333,10 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let id_owned = id.to_owned();
         let _ = rune::task::spawn("zf-checklist-done", move || {
-            let res = call_void::<SetDoneParams>(transport.as_ref(), "checklist.setDone", &params);
+            let res = backend.checklist_set_done(&id_owned, done);
             handle.update(move |state, _tx| {
                 if let Err(err) = res {
                     if let Some(old) = prev_done {
@@ -1401,7 +1367,7 @@ impl AppState {
 
     pub fn refresh_checklist(&mut self) {
         if self.should_run_sync() {
-            match call_no_params::<ChecklistReport>(self.transport.as_ref(), "checklist.list") {
+            match self.backend.checklist_list() {
                 Ok(report) => self.apply_checklist_report(report),
                 Err(err) => self.show_notice(err.message, true),
             }
@@ -1410,9 +1376,9 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let _ = rune::task::spawn("zf-refresh-checklist", move || {
-            let res = call_no_params::<ChecklistReport>(transport.as_ref(), "checklist.list");
+            let res = backend.checklist_list();
             handle.update(move |state, _tx| match res {
                 Ok(report) => state.apply_checklist_report(report),
                 Err(err) => state.show_notice(err.message, true),
@@ -1422,7 +1388,7 @@ impl AppState {
 
     pub fn refresh_apps(&mut self) {
         if self.should_run_sync() {
-            match call_no_params::<Vec<AppEntry>>(self.transport.as_ref(), "apps.list") {
+            match self.backend.apps_list() {
                 Ok(apps) => self.apps = apps,
                 Err(err) => self.show_notice(err.message, true),
             }
@@ -1431,9 +1397,9 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let _ = rune::task::spawn("zf-refresh-apps", move || {
-            let res = call_no_params::<Vec<AppEntry>>(transport.as_ref(), "apps.list");
+            let res = backend.apps_list();
             handle.update(move |state, _tx| match res {
                 Ok(apps) => state.apps = apps,
                 Err(err) => state.show_notice(err.message, true),
@@ -1443,7 +1409,7 @@ impl AppState {
 
     pub fn refresh_history(&mut self) {
         if self.should_run_sync() {
-            match call_no_params::<Vec<HistoryBatch>>(self.transport.as_ref(), "history.list") {
+            match self.backend.history_list() {
                 Ok(batches) => self.history = batches,
                 Err(err) => self.show_notice(err.message, true),
             }
@@ -1452,9 +1418,9 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let _ = rune::task::spawn("zf-refresh-history", move || {
-            let res = call_no_params::<Vec<HistoryBatch>>(transport.as_ref(), "history.list");
+            let res = backend.history_list();
             handle.update(move |state, _tx| match res {
                 Ok(batches) => state.history = batches,
                 Err(err) => state.show_notice(err.message, true),
@@ -1464,7 +1430,7 @@ impl AppState {
 
     pub fn refresh_tweaks(&mut self) {
         if self.should_run_sync() {
-            match fetch_all_tweaks(self.transport.as_ref()) {
+            match fetch_all_tweaks(self.backend.as_ref()) {
                 Ok(tweaks) => self.tweaks = tweaks,
                 Err(err) => self.show_notice(err.message, true),
             }
@@ -1473,9 +1439,9 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let _ = rune::task::spawn("zf-refresh-tweaks", move || {
-            let res = fetch_all_tweaks(transport.as_ref());
+            let res = fetch_all_tweaks(backend.as_ref());
             handle.update(move |state, _tx| match res {
                 Ok(tweaks) => state.tweaks = tweaks,
                 Err(err) => state.show_notice(err.message, true),
@@ -1495,7 +1461,7 @@ impl AppState {
     pub fn run_scan(&mut self) {
         self.scan_busy = true;
         if self.should_run_sync() {
-            match call_no_params::<ScanReport>(self.transport.as_ref(), "scan.run") {
+            match self.backend.scan_run() {
                 Ok(report) => self.scan_report = Some(report),
                 Err(err) => self.show_notice(err.message, true),
             }
@@ -1506,9 +1472,9 @@ impl AppState {
             self.scan_busy = false;
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let _ = rune::task::spawn("zf-scan-run", move || {
-            let res = call_no_params::<ScanReport>(transport.as_ref(), "scan.run");
+            let res = backend.scan_run();
             handle.update(move |state, _tx| {
                 state.scan_busy = false;
                 match res {
@@ -1521,9 +1487,13 @@ impl AppState {
 
     /// Applies the fix for a scanner finding via `scan.fix` and navigates to `Route::Review`.
     pub fn fix_finding(&mut self, finding_id: &str) {
-        if self.is_change_busy() {
+        if self.is_change_busy() || self.is_applying_update() {
             self.show_notice(
-                "Zeroframe is still making other changes. Try again when they finish.",
+                if self.is_applying_update() {
+                    "Zeroframe is applying an update. Please wait until it finishes."
+                } else {
+                    "Zeroframe is still making other changes. Try again when they finish."
+                },
                 true,
             );
             return;
@@ -1579,23 +1549,23 @@ impl AppState {
             wiz.error = None;
         }
         if self.should_run_sync() {
-            let res = call_no_params::<SetupPreview>(self.transport.as_ref(), "setup.preview");
+            let res = self.backend.setup_preview();
             self.apply_setup_preview_result(res);
             return;
         }
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let _ = rune::task::spawn("zf-setup-preview", move || {
-            let res = call_no_params::<SetupPreview>(transport.as_ref(), "setup.preview");
+            let res = backend.setup_preview();
             handle.update(move |state, _tx| {
                 state.apply_setup_preview_result(res);
             });
         });
     }
 
-    fn apply_setup_preview_result(&mut self, res: Result<SetupPreview, RpcError>) {
+    fn apply_setup_preview_result(&mut self, res: Result<SetupPreview, BackendError>) {
         let Some(ref mut wiz) = self.setup_wizard else {
             return;
         };
@@ -1682,11 +1652,7 @@ impl AppState {
         }
 
         if self.should_run_sync() {
-            match call::<SetupAnswerParams, SelectionChange>(
-                self.transport.as_ref(),
-                "setup.answer",
-                &params,
-            ) {
+            match self.backend.setup_answer(params) {
                 Ok(sel) => {
                     if let Some(msg) = format_selection_change_notice(&sel) {
                         self.show_notice(msg, false);
@@ -1712,13 +1678,9 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let _ = rune::task::spawn("zf-setup-answer", move || {
-            let res = call::<SetupAnswerParams, SelectionChange>(
-                transport.as_ref(),
-                "setup.answer",
-                &params,
-            );
+            let res = backend.setup_answer(params);
             handle.update(move |state, _tx| match res {
                 Ok(sel) => {
                     if let Some(msg) = format_selection_change_notice(&sel) {
@@ -1755,9 +1717,13 @@ impl AppState {
     /// Launches `setup.apply` using the wizard's `new_users` setting and `skip_restore_point = false`,
     /// submitting `setup.answer` first if still on Step 0 or if choices are dirty.
     pub fn setup_apply(&mut self) {
-        if self.is_change_busy() {
+        if self.is_change_busy() || self.is_applying_update() {
             self.show_notice(
-                "Zeroframe is still making other changes. Try again when they finish.",
+                if self.is_applying_update() {
+                    "Zeroframe is applying an update. Please wait until it finishes."
+                } else {
+                    "Zeroframe is still making other changes. Try again when they finish."
+                },
                 true,
             );
             return;
@@ -1787,20 +1753,17 @@ impl AppState {
         }
 
         if self.should_run_sync() {
-            match call::<SetupAnswerParams, SelectionChange>(
-                self.transport.as_ref(),
-                "setup.answer",
-                &params,
-            ) {
+            match self.backend.setup_answer(params) {
                 Ok(sel) => {
                     if let Some(msg) = format_selection_change_notice(&sel) {
                         self.show_notice(msg, false);
                     }
-                    let items =
-                        call_no_params::<SetupPreview>(self.transport.as_ref(), "setup.preview")
-                            .ok()
-                            .map(|p| p.items)
-                            .or(fallback_items);
+                    let items = self
+                        .backend
+                        .setup_preview()
+                        .ok()
+                        .map(|p| p.items)
+                        .or(fallback_items);
                     self.setup_wizard = None;
                     self.refresh_apps();
                     self.refresh_tweaks();
@@ -1820,16 +1783,11 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let _ = rune::task::spawn("zf-setup-answer-apply", move || {
-            let answer_res = call::<SetupAnswerParams, SelectionChange>(
-                transport.as_ref(),
-                "setup.answer",
-                &params,
-            );
+            let answer_res = backend.setup_answer(params);
             let res = answer_res.map(|sel| {
-                let preview =
-                    call_no_params::<SetupPreview>(transport.as_ref(), "setup.preview").ok();
+                let preview = backend.setup_preview().ok();
                 (sel, preview)
             });
             handle.update(move |state, _tx| match res {
@@ -1837,13 +1795,17 @@ impl AppState {
                     if let Some(msg) = format_selection_change_notice(&sel) {
                         state.show_notice(msg, false);
                     }
-                    if state.is_change_busy() {
+                    if state.is_change_busy() || state.is_applying_update() {
+                        let msg = if state.is_applying_update() {
+                            "Zeroframe is applying an update. Please wait until it finishes."
+                        } else {
+                            "Zeroframe is still making other changes. Try again when they finish."
+                        };
                         if let Some(ref mut cur) = state.setup_wizard {
                             cur.loading = false;
-                            cur.error = Some(
-                                "Zeroframe is still making other changes. Try again when they finish."
-                                    .to_owned(),
-                            );
+                            cur.error = Some(msg.to_owned());
+                        } else {
+                            state.show_notice(msg, true);
                         }
                         return;
                     }
@@ -1878,14 +1840,9 @@ impl AppState {
         }
 
         self.preview_busy = true;
-        let params = TweakIdsParams { tweak_ids };
 
         if self.should_run_sync() {
-            match call::<TweakIdsParams, PlanPreview>(
-                self.transport.as_ref(),
-                "plan.preview",
-                &params,
-            ) {
+            match self.backend.plan_preview(&tweak_ids) {
                 Ok(preview) => self.plan_preview = Some(preview),
                 Err(err) => {
                     self.plan_preview = None;
@@ -1900,10 +1857,9 @@ impl AppState {
             self.preview_busy = false;
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let _ = rune::task::spawn("zf-plan-preview", move || {
-            let res =
-                call::<TweakIdsParams, PlanPreview>(transport.as_ref(), "plan.preview", &params);
+            let res = backend.plan_preview(&tweak_ids);
             handle.update(move |state, _tx| {
                 state.preview_busy = false;
                 match res {
@@ -1919,9 +1875,13 @@ impl AppState {
 
     /// Starts applying the currently pending tweaks via `plan.apply`.
     pub fn start_apply(&mut self, skip_restore_point: bool) {
-        if self.is_change_busy() {
+        if self.is_change_busy() || self.is_applying_update() {
             self.show_notice(
-                "Zeroframe is still making other changes. Try again when they finish.",
+                if self.is_applying_update() {
+                    "Zeroframe is applying an update. Please wait until it finishes."
+                } else {
+                    "Zeroframe is still making other changes. Try again when they finish."
+                },
                 true,
             );
             return;
@@ -1939,9 +1899,13 @@ impl AppState {
     /// Re-runs the last apply request (`plan.apply`, `setup.apply`, or `scan.fix`) with the
     /// requested `skip_restore_point` flag, falling back to [`start_apply`] when unset.
     pub fn retry_apply(&mut self, skip_restore_point: bool) {
-        if self.is_change_busy() {
+        if self.is_change_busy() || self.is_applying_update() {
             self.show_notice(
-                "Zeroframe is still making other changes. Try again when they finish.",
+                if self.is_applying_update() {
+                    "Zeroframe is applying an update. Please wait until it finishes."
+                } else {
+                    "Zeroframe is still making other changes. Try again when they finish."
+                },
                 true,
             );
             return;
@@ -1959,6 +1923,17 @@ impl AppState {
     }
 
     fn launch_apply_request(&mut self, request: ApplyRequestKind, skip_restore_point: bool) {
+        if self.is_change_busy() || self.is_applying_update() {
+            self.show_notice(
+                if self.is_applying_update() {
+                    "Zeroframe is applying an update. Please wait until it finishes."
+                } else {
+                    "Zeroframe is still making other changes. Try again when they finish."
+                },
+                true,
+            );
+            return;
+        }
         let total = match &request {
             ApplyRequestKind::Plan { tweak_ids, items } => {
                 items.as_ref().map_or(tweak_ids.len(), Vec::len)
@@ -1995,7 +1970,7 @@ impl AppState {
         self.sync_busy_flag();
 
         if self.should_run_sync() {
-            let res = invoke_apply_request(self.transport.as_ref(), &request, skip_restore_point);
+            let res = invoke_apply_request(self.backend.as_ref(), &request, skip_restore_point);
             self.on_apply_started(res, skip_restore_point);
             return;
         }
@@ -2003,16 +1978,20 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let _ = rune::task::spawn("zf-apply-start", move || {
-            let res = invoke_apply_request(transport.as_ref(), &request, skip_restore_point);
+            let res = invoke_apply_request(backend.as_ref(), &request, skip_restore_point);
             handle.update(move |state, _tx| {
                 state.on_apply_started(res, skip_restore_point);
             });
         });
     }
 
-    fn on_apply_started(&mut self, res: Result<ApplyStarted, RpcError>, skip_restore_point: bool) {
+    fn on_apply_started(
+        &mut self,
+        res: Result<ApplyStarted, BackendError>,
+        skip_restore_point: bool,
+    ) {
         match res {
             Ok(started) => {
                 self.apply_run.batch_id = Some(started.batch_id);
@@ -2057,7 +2036,7 @@ impl AppState {
             return;
         }
         if self.should_run_sync() {
-            match call_void_no_params(self.transport.as_ref(), "system.restart") {
+            match self.backend.system_restart() {
                 Ok(()) => {
                     self.apply_run.show_reboot_prompt = false;
                     self.show_notice("Restarting Windows...", false);
@@ -2069,9 +2048,9 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let _ = rune::task::spawn("zf-system-restart", move || {
-            let res = call_void_no_params(transport.as_ref(), "system.restart");
+            let res = backend.system_restart();
             handle.update(move |state, _tx| match res {
                 Ok(()) => {
                     state.apply_run.show_reboot_prompt = false;
@@ -2245,12 +2224,14 @@ impl AppState {
         if snapshot.busy {
             return;
         }
-        if self.is_change_busy() {
+        if self.is_change_busy() || self.is_applying_update() {
+            let msg = if self.is_applying_update() {
+                "Zeroframe is applying an update. Please wait until it finishes."
+            } else {
+                "Zeroframe is still making other changes. Try again when they finish."
+            };
             if let Some(ref mut uc) = self.undo_confirm {
-                uc.error = Some(
-                    "Zeroframe is still making other changes. Try again when they finish."
-                        .to_owned(),
-                );
+                uc.error = Some(msg.to_owned());
             }
             return;
         }
@@ -2316,17 +2297,9 @@ impl AppState {
         let outcome_tweak_ids = (!snapshot.tweak_ids.is_empty()).then_some(snapshot.tweak_ids);
 
         if self.should_run_sync() {
-            let res = match &rpc {
-                UndoRpc::All(p) => call::<RevertAllParams, RevertSummary>(
-                    self.transport.as_ref(),
-                    "history.revertAll",
-                    p,
-                ),
-                UndoRpc::Single(p) => call::<RevertParams, RevertSummary>(
-                    self.transport.as_ref(),
-                    "history.revert",
-                    p,
-                ),
+            let res = match rpc {
+                UndoRpc::All(p) => self.backend.history_revert_all(p),
+                UndoRpc::Single(p) => self.backend.history_revert(p),
             };
             self.on_undo_finished(res, outcome_batch_id, outcome_tweak_ids);
             return;
@@ -2335,17 +2308,11 @@ impl AppState {
         let Some(handle) = self.app_handle.clone() else {
             return;
         };
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let _ = rune::task::spawn("zf-history-revert", move || {
-            let res = match &rpc {
-                UndoRpc::All(p) => call::<RevertAllParams, RevertSummary>(
-                    transport.as_ref(),
-                    "history.revertAll",
-                    p,
-                ),
-                UndoRpc::Single(p) => {
-                    call::<RevertParams, RevertSummary>(transport.as_ref(), "history.revert", p)
-                }
+            let res = match rpc {
+                UndoRpc::All(p) => backend.history_revert_all(p),
+                UndoRpc::Single(p) => backend.history_revert(p),
             };
             handle.update(move |state, _tx| {
                 state.on_undo_finished(res, outcome_batch_id, outcome_tweak_ids);
@@ -2355,7 +2322,7 @@ impl AppState {
 
     fn on_undo_finished(
         &mut self,
-        res: Result<RevertSummary, RpcError>,
+        res: Result<RevertSummary, BackendError>,
         batch_id: Option<String>,
         tweak_ids: Option<Vec<String>>,
     ) {
@@ -2577,9 +2544,8 @@ impl AppState {
         };
 
         let cancel = Arc::clone(&self.cancel_update);
-        let transport = Arc::clone(&self.transport);
+        let backend = Arc::clone(&self.backend);
         let single_instance = Arc::clone(&self.single_instance);
-        let busy_flag = Arc::clone(&self.busy_flag);
 
         let _ = rune::task::spawn("zf-self-update", move || {
             let outcome = run_self_update_worker(
@@ -2588,24 +2554,21 @@ impl AppState {
                 elevated,
                 generation,
                 &cancel,
-                &transport,
+                &backend,
                 &single_instance,
                 &handle,
             );
 
             match outcome {
                 Ok(()) => {
-                    // Relaunch succeeded; transition out of Applying on the UI thread BEFORE
-                    // requesting quit so `on_quit_request` sees `can_close() == true`.
-                    let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+                    // Relaunch succeeded; transition out of Applying and request quit from inside
+                    // the UI-thread update closure so `on_quit_request` always sees `can_close() == true`.
+                    let quit_handle = handle.clone();
                     handle.update(move |state, _tx| {
                         state.update_phase = UpdatePhase::Idle;
                         state.sync_busy_flag();
-                        let _ = done_tx.send(());
+                        quit_handle.quit();
                     });
-                    let _ = done_rx.recv_timeout(Duration::from_secs(5));
-                    busy_flag.store(false, Ordering::Release);
-                    handle.quit();
                 }
                 Err(SelfUpdateError::BeforeShutdown(UpdateApplyError::Cancelled)) => {
                     handle.update(move |state, _tx| {
@@ -2644,7 +2607,7 @@ impl AppState {
                     let not_writable = matches!(err, UpdateApplyError::NotWritable(_));
                     let message = err.to_string();
                     let fatal_msg = format!(
-                        "The update could not finish after stopping the Zeroframe host: {message}\n\nPlease close and restart Zeroframe."
+                        "The update could not finish after stopping the Zeroframe backend: {message}\n\nPlease close and restart Zeroframe."
                     );
                     handle.update(move |state, _tx| {
                         if state.update_gen == generation {
@@ -2706,67 +2669,13 @@ impl AppState {
     }
 
     // -------------------------------------------------------------------------
-    // Host push event pump
+    // Backend push event pump
     // -------------------------------------------------------------------------
 
-    /// Parses a raw `RpcEvent` into [`BridgeEvent`] and applies it to `apply_run`,
-    /// `last_undo_outcome`, `change_status`, and `busy_flag`.
-    pub fn handle_bridge_event(&mut self, event: RpcEvent) {
-        let envelope = json!({
-            "event": event.event,
-            "payload": event.payload,
-        });
-        let parsed: BridgeEvent = match serde_json::from_value(envelope) {
-            Ok(ev) => ev,
-            Err(_) => {
-                // Unknown or unreadable completion event: fail safe by clearing all active run/undo
-                // locks and refreshing reads so the UI never stays wedged.
-                if event.event == "apply.finished" {
-                    if let Some(ref batch_id) = self.apply_run.batch_id {
-                        self.finished_batch_ids.insert(batch_id.clone());
-                    }
-                    if let Some(ref batch_id) = self.elsewhere_batch_id {
-                        self.finished_batch_ids.insert(batch_id.clone());
-                    }
-                    if self.apply_run.starting
-                        || matches!(
-                            self.apply_run.stage,
-                            ApplyStage::RestorePoint | ApplyStage::Running
-                        )
-                    {
-                        self.apply_run.starting = false;
-                        self.apply_run.stage = ApplyStage::Finished;
-                        self.apply_run.error = Some(
-                            "Zeroframe finished, but this window couldn't read how it went. History shows what changed."
-                                .to_owned(),
-                        );
-                    }
-                    self.elsewhere_batch_id = None;
-                    if let Some(ref mut cs) = self.change_status {
-                        cs.run = None;
-                    }
-                    self.refresh_after_change();
-                    self.sync_busy_flag();
-                } else if event.event == "undo.finished" {
-                    if let Some(ref mut uc) = self.undo_confirm {
-                        uc.busy = false;
-                    }
-                    if let Some(ref mut outcome) = self.last_undo_outcome {
-                        outcome.running = false;
-                    }
-                    if let Some(ref mut cs) = self.change_status
-                        && let Some(ref mut undo) = cs.undo
-                    {
-                        undo.running = false;
-                    }
-                    self.refresh_after_change();
-                    self.sync_busy_flag();
-                }
-                return;
-            }
-        };
-
-        self.process_bridge_event(parsed);
+    /// Applies a typed [`BridgeEvent`] to `apply_run`, `last_undo_outcome`, `change_status`,
+    /// and `busy_flag`.
+    pub fn handle_bridge_event(&mut self, event: BridgeEvent) {
+        self.process_bridge_event(event);
     }
 
     fn process_bridge_event(&mut self, ev: BridgeEvent) {
@@ -2977,9 +2886,9 @@ fn format_selection_change_notice(sel: &SelectionChange) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
-/// Fetches tweaks across all three host profiles (`Debloat`, `Competitive`, `Expert`) and merges
+/// Fetches tweaks across all three backend profiles (`Debloat`, `Competitive`, `Expert`) and merges
 /// them in stable order deduplicated by tweak ID. Propagates any profile fetch error.
-fn fetch_all_tweaks(transport: &dyn RpcTransport) -> Result<Vec<TweakSummary>, RpcError> {
+fn fetch_all_tweaks(backend: &dyn Backend) -> Result<Vec<TweakSummary>, BackendError> {
     let mut merged = Vec::new();
     let mut seen = BTreeSet::new();
 
@@ -2988,8 +2897,7 @@ fn fetch_all_tweaks(transport: &dyn RpcTransport) -> Result<Vec<TweakSummary>, R
         ProfileId::Competitive,
         ProfileId::Expert,
     ] {
-        let params = TweaksListParams { profile };
-        let list = call::<TweaksListParams, Vec<TweakSummary>>(transport, "tweaks.list", &params)?;
+        let list = backend.tweaks_list(profile)?;
         for tweak in list {
             if seen.insert(tweak.id.clone()) {
                 merged.push(tweak);
@@ -3001,35 +2909,26 @@ fn fetch_all_tweaks(transport: &dyn RpcTransport) -> Result<Vec<TweakSummary>, R
 }
 
 fn invoke_apply_request(
-    transport: &dyn RpcTransport,
+    backend: &dyn Backend,
     request: &ApplyRequestKind,
     skip_restore_point: bool,
-) -> Result<ApplyStarted, RpcError> {
+) -> Result<ApplyStarted, BackendError> {
     match request {
-        ApplyRequestKind::Plan { tweak_ids, items } => {
-            let params = PlanApplyParams {
-                tweak_ids: tweak_ids.clone(),
-                skip_restore_point: Some(skip_restore_point),
-                items: items.clone(),
-            };
-            call::<PlanApplyParams, ApplyStarted>(transport, "plan.apply", &params)
-        }
-        ApplyRequestKind::Setup { new_users, items } => {
-            let params = SetupApplyParams {
-                skip_restore_point: Some(skip_restore_point),
-                new_users: Some(*new_users),
-                items: items.clone(),
-            };
-            call::<SetupApplyParams, ApplyStarted>(transport, "setup.apply", &params)
-        }
-        ApplyRequestKind::ScanFix { finding_ids, items } => {
-            let params = ScanFixParams {
-                finding_ids: finding_ids.clone(),
-                skip_restore_point: Some(skip_restore_point),
-                items: items.clone(),
-            };
-            call::<ScanFixParams, ApplyStarted>(transport, "scan.fix", &params)
-        }
+        ApplyRequestKind::Plan { tweak_ids, items } => backend.plan_apply(PlanApplyParams {
+            tweak_ids: tweak_ids.clone(),
+            skip_restore_point: Some(skip_restore_point),
+            items: items.clone(),
+        }),
+        ApplyRequestKind::Setup { new_users, items } => backend.setup_apply(SetupApplyParams {
+            skip_restore_point: Some(skip_restore_point),
+            new_users: Some(*new_users),
+            items: items.clone(),
+        }),
+        ApplyRequestKind::ScanFix { finding_ids, items } => backend.scan_fix(ScanFixParams {
+            finding_ids: finding_ids.clone(),
+            skip_restore_point: Some(skip_restore_point),
+            items: items.clone(),
+        }),
     }
 }
 
@@ -3167,7 +3066,17 @@ fn probe_install_dir_writable(dir: &Path) -> Result<(), UpdateApplyError> {
     )))
 }
 
-/// Runs the full verified self-update pipeline on a background thread.
+struct StagingDirGuard(PathBuf);
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// Runs the full verified single-executable self-update pipeline on a background thread.
 #[allow(clippy::too_many_arguments)]
 fn run_self_update_worker(
     info: &AppUpdateInfo,
@@ -3175,10 +3084,26 @@ fn run_self_update_worker(
     elevated: bool,
     generation: u64,
     cancel: &Arc<AtomicBool>,
-    transport: &Arc<dyn RpcTransport>,
+    backend: &Arc<dyn Backend>,
     single_instance: &Arc<Mutex<Option<SingleInstanceGuard>>>,
     handle: &AppHandle<AppState>,
 ) -> Result<(), SelfUpdateError> {
+    let download_url = info.download_url.as_deref().ok_or_else(|| {
+        SelfUpdateError::BeforeShutdown(UpdateApplyError::MissingMetadata(
+            "Release metadata is missing a download URL.".to_owned(),
+        ))
+    })?;
+    let expected_sha256 = info.sha256.as_deref().ok_or_else(|| {
+        SelfUpdateError::BeforeShutdown(UpdateApplyError::MissingMetadata(
+            "Release metadata is missing a SHA-256 digest.".to_owned(),
+        ))
+    })?;
+    let expected_size = info.asset_size.ok_or_else(|| {
+        SelfUpdateError::BeforeShutdown(UpdateApplyError::MissingMetadata(
+            "Release metadata is missing the expected asset size.".to_owned(),
+        ))
+    })?;
+
     let current_exe = std::env::current_exe().map_err(|err| {
         SelfUpdateError::BeforeShutdown(UpdateApplyError::Apply(format!(
             "Failed to locate Zeroframe executable ({err})."
@@ -3191,19 +3116,26 @@ fn run_self_update_worker(
     })?;
     let current_pid = std::process::id();
 
-    // 0. Verify install directory writability BEFORE downloading or shutting down the host.
+    // 0. Verify install directory writability BEFORE downloading or shutting down the backend.
     probe_install_dir_writable(install_dir).map_err(SelfUpdateError::BeforeShutdown)?;
 
     zeroframe_update::secure_dir::ensure_secure_data_dir(cache_dir, elevated)
         .map_err(|err| SelfUpdateError::BeforeShutdown(UpdateApplyError::Apply(err)))?;
 
-    // 1. Download and SHA-256 verify the release ZIP.
+    // 1. Create a securely ACL'd, unpredictable staging directory (auto-removed on all exits).
+    let staging_dir = zeroframe_update::create_secure_staging_dir(cache_dir, elevated)
+        .map_err(|err| SelfUpdateError::BeforeShutdown(UpdateApplyError::Apply(err)))?;
+    let staging_guard = StagingDirGuard(staging_dir.clone());
+
+    // 2. Download and SHA-256 verify the single portable `Zeroframe.exe` into `staging_dir`.
     let mut last_report = Instant::now() - Duration::from_secs(1);
     let mut last_bytes: u64 = 0;
     let progress_handle = handle.clone();
-    let zip_path: PathBuf = zeroframe_update::download_and_verify_zip(
-        info,
-        cache_dir,
+    let staged_exe: PathBuf = zeroframe_update::download_and_verify_exe(
+        download_url,
+        expected_sha256,
+        expected_size,
+        &staging_dir,
         cancel.as_ref(),
         |downloaded, total| {
             let now = Instant::now();
@@ -3225,42 +3157,27 @@ fn run_self_update_worker(
     .map_err(SelfUpdateError::BeforeShutdown)?;
 
     if cancel.load(Ordering::Acquire) {
-        let _ = fs::remove_file(&zip_path);
         return Err(SelfUpdateError::BeforeShutdown(UpdateApplyError::Cancelled));
     }
 
-    // 2. Verify and extract archive into a securely ACL'd, unpredictable staging directory.
+    // 3. Verify 64-bit AMD64 PE32+ executable integrity on disk.
     handle.update(move |state, _tx| {
         if state.update_gen == generation {
             state.update_phase = UpdatePhase::Verifying;
         }
     });
 
-    let staging_dir = zeroframe_update::secure_dir::create_secure_staging_dir(cache_dir, elevated)
-        .map_err(|err| {
-            let _ = fs::remove_file(&zip_path);
-            SelfUpdateError::BeforeShutdown(UpdateApplyError::Apply(err))
-        })?;
-    let extract_result = zeroframe_update::extract_verified_zip(&zip_path, &staging_dir);
-    let _ = fs::remove_file(&zip_path);
-    if let Err(err) = extract_result {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return Err(SelfUpdateError::BeforeShutdown(err));
-    }
+    zeroframe_update::verify_pe64_amd64(&staged_exe).map_err(SelfUpdateError::BeforeShutdown)?;
 
     if cancel.load(Ordering::Acquire) {
-        let _ = fs::remove_dir_all(&staging_dir);
         return Err(SelfUpdateError::BeforeShutdown(UpdateApplyError::Cancelled));
     }
 
     // Re-check install directory writability right before taking the Applying lock.
-    if let Err(err) = probe_install_dir_writable(install_dir) {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return Err(SelfUpdateError::BeforeShutdown(err));
-    }
+    probe_install_dir_writable(install_dir).map_err(SelfUpdateError::BeforeShutdown)?;
 
-    // 3. Atomically verify state on the UI thread, enter Applying, force the modal visible,
-    //    and raise the shutdown/close guard BEFORE stopping the host.
+    // 4. Atomically verify state on the UI thread, enter Applying, force the modal visible,
+    //    and raise the shutdown/close guard BEFORE stopping the backend.
     enum ApplyGate {
         Proceed,
         Cancelled,
@@ -3287,45 +3204,34 @@ fn run_self_update_worker(
     match gate_rx.recv_timeout(Duration::from_secs(10)) {
         Ok(ApplyGate::Proceed) => {}
         Ok(ApplyGate::Cancelled) | Err(_) => {
-            let _ = fs::remove_dir_all(&staging_dir);
             return Err(SelfUpdateError::BeforeShutdown(UpdateApplyError::Cancelled));
         }
         Ok(ApplyGate::Busy) => {
-            let _ = fs::remove_dir_all(&staging_dir);
             return Err(SelfUpdateError::BeforeShutdown(UpdateApplyError::Apply(
                 "Wait for active changes to finish before installing the update.".to_owned(),
             )));
         }
     }
 
-    // 4. Shut down the sibling host cleanly so `zeroframe.exe` releases its file lock.
-    if let Err(err) = transport.shutdown(Duration::from_secs(10)) {
-        let _ = fs::remove_dir_all(&staging_dir);
+    // 5. Shut down the in-process backend cleanly so database/lease handles are released.
+    if let Err(err) = backend.shutdown(Duration::from_secs(10)) {
         return Err(SelfUpdateError::AfterShutdown(UpdateApplyError::Apply(
-            format!("Failed to stop Zeroframe host before update: {err}"),
+            format!("Failed to stop Zeroframe backend before update: {err}"),
         )));
     }
 
-    // 5. Atomically swap staged files into the installation folder.
-    let swap_result = zeroframe_update::apply_staged_update(install_dir, &staging_dir, current_pid);
-    let _ = fs::remove_dir_all(&staging_dir);
-    swap_result.map_err(SelfUpdateError::AfterShutdown)?;
+    // 6. Atomically swap the staged `Zeroframe.exe` into `current_exe`.
+    zeroframe_update::apply_staged_exe(&current_exe, &staged_exe, current_pid)
+        .map_err(SelfUpdateError::AfterShutdown)?;
+    drop(staging_guard);
 
-    // 6. Release the single-instance mutex so the relaunched process can take ownership.
+    // 7. Release the single-instance mutex so the relaunched process can take ownership.
     if let Ok(mut guard) = single_instance.lock() {
         *guard = None;
     }
 
-    // 7. Spawn the canonical updated executable (falling back to current_exe if absent).
-    let relaunch_exe = {
-        let canonical = install_dir.join("Zeroframe.App.exe");
-        if canonical.is_file() {
-            canonical
-        } else {
-            current_exe
-        }
-    };
-    zeroframe_update::spawn_relaunch_after_update(&relaunch_exe, current_pid)
+    // 8. Spawn the updated executable with `--wait-pid <pid>`.
+    zeroframe_update::spawn_relaunch_after_update(&current_exe, current_pid, expected_sha256)
         .map_err(SelfUpdateError::AfterShutdown)?;
     Ok(())
 }
@@ -3333,10 +3239,10 @@ fn run_self_update_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeroframe_rpc::mock::{MockConfig, MockRpcClient};
+    use zeroframe_core::api::{EventHandler, MockBackend, MockConfig};
 
     fn headless_mock() -> AppState {
-        let mock = Arc::new(MockRpcClient::new(MockConfig {
+        let mock = Arc::new(MockBackend::new(MockConfig {
             simulate_apply_delay: Duration::ZERO,
             ..MockConfig::default()
         }));
@@ -3356,6 +3262,29 @@ mod tests {
         assert!(!state.history.is_empty());
         assert!(state.scan_report.is_some());
         assert!(state.can_close());
+    }
+
+    #[test]
+    fn finish_hydrate_step_clears_pending_and_loading_initial() {
+        let mut state = headless_mock();
+        state.loading_initial = true;
+        state.hydrate_remaining = 2;
+        {
+            let mut pending = state.hydrate_pending.lock().unwrap();
+            pending.insert("system");
+            pending.insert("scan");
+        }
+
+        state.finish_hydrate_step("system");
+        assert!(state.loading_initial);
+        assert_eq!(state.hydrate_remaining, 1);
+        assert!(!state.hydrate_pending.lock().unwrap().contains("system"));
+        assert!(state.hydrate_pending.lock().unwrap().contains("scan"));
+
+        state.finish_hydrate_step("scan");
+        assert!(!state.loading_initial);
+        assert_eq!(state.hydrate_remaining, 0);
+        assert!(state.hydrate_pending.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -3388,38 +3317,31 @@ mod tests {
         assert!(!state.can_close());
         assert!(state.busy_flag.load(Ordering::Acquire));
 
-        state.handle_bridge_event(RpcEvent {
-            event: "apply.restorePoint".to_owned(),
-            payload: json!({ "batchId": batch_id }),
-        });
+        state.handle_bridge_event(BridgeEvent::ApplyRestorePoint(ApplyRestorePoint {
+            batch_id: batch_id.clone(),
+        }));
         assert_eq!(state.apply_run.stage, ApplyStage::RestorePoint);
 
-        state.handle_bridge_event(RpcEvent {
-            event: "apply.progress".to_owned(),
-            payload: json!({
-                "batchId": batch_id,
-                "index": 0,
-                "total": 1,
-                "tweakId": "display.mpo-on",
-                "status": "done",
-                "message": "Takes effect after a restart."
-            }),
-        });
+        state.handle_bridge_event(BridgeEvent::ApplyProgress(ApplyProgress {
+            batch_id: batch_id.clone(),
+            index: 0,
+            total: 1,
+            tweak_id: "display.mpo-on".to_owned(),
+            status: TweakStepStatus::Done,
+            message: Some("Takes effect after a restart.".to_owned()),
+        }));
         assert_eq!(state.apply_run.stage, ApplyStage::Running);
         assert_eq!(state.apply_run.completed, 1);
 
-        state.handle_bridge_event(RpcEvent {
-            event: "apply.finished".to_owned(),
-            payload: json!({
-                "batchId": batch_id,
-                "journaled": true,
-                "restorePointError": null,
-                "rebootRequired": true,
-                "error": null,
-                "explorer": null,
-                "recheck": []
-            }),
-        });
+        state.handle_bridge_event(BridgeEvent::ApplyFinished(ApplyFinished {
+            batch_id,
+            journaled: true,
+            restore_point_error: None,
+            reboot_required: true,
+            error: None,
+            explorer: None,
+            recheck: Vec::new(),
+        }));
         assert_eq!(state.apply_run.stage, ApplyStage::Finished);
         assert!(state.apply_run.show_reboot_prompt);
         assert_eq!(state.pending_tweak_count(), 0);
@@ -3476,36 +3398,109 @@ mod tests {
 
     #[test]
     fn fetch_all_tweaks_propagates_profile_error() {
-        struct PartialFailTransport {
-            inner: MockRpcClient,
+        struct PartialFailBackend {
+            inner: MockBackend,
         }
-        impl RpcTransport for PartialFailTransport {
-            fn call_raw(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-                if method == "tweaks.list"
-                    && params.get("profile").and_then(Value::as_str) == Some("competitive")
-                {
-                    return Err(RpcError::internal("competitive profile failed"));
-                }
-                self.inner.call_raw(method, params)
+        impl Backend for PartialFailBackend {
+            fn system_get_info(&self) -> Result<SystemInfo, BackendError> {
+                self.inner.system_get_info()
             }
-
+            fn system_restart(&self) -> Result<(), BackendError> {
+                self.inner.system_restart()
+            }
+            fn tweaks_list(&self, profile: ProfileId) -> Result<Vec<TweakSummary>, BackendError> {
+                if profile == ProfileId::Competitive {
+                    return Err(BackendError::internal("competitive profile failed"));
+                }
+                self.inner.tweaks_list(profile)
+            }
+            fn tweaks_get(&self, id: &str) -> Result<TweakDetails, BackendError> {
+                self.inner.tweaks_get(id)
+            }
+            fn tweaks_select(&self, id: &str) -> Result<SelectionChange, BackendError> {
+                self.inner.tweaks_select(id)
+            }
+            fn plan_preview(&self, tweak_ids: &[String]) -> Result<PlanPreview, BackendError> {
+                self.inner.plan_preview(tweak_ids)
+            }
+            fn plan_apply(&self, params: PlanApplyParams) -> Result<ApplyStarted, BackendError> {
+                self.inner.plan_apply(params)
+            }
+            fn setup_preview(&self) -> Result<SetupPreview, BackendError> {
+                self.inner.setup_preview()
+            }
+            fn setup_answer(
+                &self,
+                params: SetupAnswerParams,
+            ) -> Result<SelectionChange, BackendError> {
+                self.inner.setup_answer(params)
+            }
+            fn setup_apply(&self, params: SetupApplyParams) -> Result<ApplyStarted, BackendError> {
+                self.inner.setup_apply(params)
+            }
+            fn history_list(&self) -> Result<Vec<HistoryBatch>, BackendError> {
+                self.inner.history_list()
+            }
+            fn history_revert(&self, params: RevertParams) -> Result<RevertSummary, BackendError> {
+                self.inner.history_revert(params)
+            }
+            fn history_revert_all(
+                &self,
+                params: RevertAllParams,
+            ) -> Result<RevertSummary, BackendError> {
+                self.inner.history_revert_all(params)
+            }
+            fn scan_run(&self) -> Result<ScanReport, BackendError> {
+                self.inner.scan_run()
+            }
+            fn scan_fix(&self, params: ScanFixParams) -> Result<ApplyStarted, BackendError> {
+                self.inner.scan_fix(params)
+            }
+            fn changes_status(&self) -> Result<ChangeStatus, BackendError> {
+                self.inner.changes_status()
+            }
+            fn apps_list(&self) -> Result<Vec<AppEntry>, BackendError> {
+                self.inner.apps_list()
+            }
+            fn apps_set_selected(
+                &self,
+                tweak_id: &str,
+                selected: bool,
+            ) -> Result<SelectionChange, BackendError> {
+                self.inner.apps_set_selected(tweak_id, selected)
+            }
+            fn games_list(&self) -> Result<Vec<GameProfile>, BackendError> {
+                self.inner.games_list()
+            }
+            fn games_set_action(
+                &self,
+                exe: &str,
+                action_id: &str,
+                enabled: bool,
+            ) -> Result<(), BackendError> {
+                self.inner.games_set_action(exe, action_id, enabled)
+            }
+            fn checklist_list(&self) -> Result<ChecklistReport, BackendError> {
+                self.inner.checklist_list()
+            }
+            fn checklist_set_done(&self, id: &str, done: bool) -> Result<(), BackendError> {
+                self.inner.checklist_set_done(id, done)
+            }
             fn set_event_handler(&self, handler: Option<EventHandler>) {
                 self.inner.set_event_handler(handler);
             }
-
-            fn subscribe_events(&self) -> mpsc::Receiver<RpcEvent> {
+            fn subscribe_events(&self) -> mpsc::Receiver<BridgeEvent> {
                 self.inner.subscribe_events()
             }
-
             fn shutdown(&self, timeout: Duration) -> Result<(), String> {
                 self.inner.shutdown(timeout)
             }
         }
 
-        let transport = PartialFailTransport {
-            inner: MockRpcClient::demo(),
+        let backend = PartialFailBackend {
+            inner: MockBackend::demo(),
         };
-        let err = fetch_all_tweaks(&transport).expect_err("must propagate profile error");
+        let err = fetch_all_tweaks(&backend).expect_err("must propagate profile error");
         assert!(err.message.contains("competitive profile failed"));
     }
 
@@ -3665,7 +3660,7 @@ mod tests {
     }
 
     #[test]
-    fn is_change_busy_recovers_from_unreadable_events_and_stale_status() {
+    fn is_change_busy_recovers_from_finished_events_and_stale_status() {
         let mut state = headless_mock();
         state.toggle_tweak("display.mpo-on");
         state.start_apply(false);
@@ -3688,11 +3683,16 @@ mod tests {
         });
         assert!(state.is_change_busy());
 
-        // Unreadable apply.finished must clear change_status.run and release busy state.
-        state.handle_bridge_event(RpcEvent {
-            event: "apply.finished".to_owned(),
-            payload: json!("malformed"),
-        });
+        // ApplyFinished must clear busy state and mark change_status.run finished.
+        state.handle_bridge_event(BridgeEvent::ApplyFinished(ApplyFinished {
+            batch_id: batch_id.clone(),
+            journaled: false,
+            restore_point_error: None,
+            reboot_required: false,
+            error: Some("Interrupted".to_owned()),
+            explorer: None,
+            recheck: Vec::new(),
+        }));
         assert!(!state.is_change_busy());
         assert!(state.can_close());
 
@@ -3715,12 +3715,10 @@ mod tests {
         assert!(!state.is_change_busy());
         assert!(state.can_close());
 
-        // Unreadable undo.finished must clear undo_confirm.busy, last_undo_outcome.running, and change_status.undo.running.
+        // UndoFinished must clear last_undo_outcome.running and change_status.undo.running.
         let hist_id = state.history[0].id.clone();
-        state.open_undo_batch(&hist_id);
-        state.undo_confirm.as_mut().expect("uc").busy = true;
         let running_undo = UndoStatus {
-            batch_id: Some(hist_id),
+            batch_id: Some(hist_id.clone()),
             tweak_ids: None,
             running: true,
             summary: None,
@@ -3733,10 +3731,13 @@ mod tests {
         });
         assert!(state.is_change_busy());
 
-        state.handle_bridge_event(RpcEvent {
-            event: "undo.finished".to_owned(),
-            payload: json!("malformed"),
-        });
+        state.handle_bridge_event(BridgeEvent::UndoFinished(UndoStatus {
+            batch_id: Some(hist_id),
+            tweak_ids: None,
+            running: false,
+            summary: None,
+            error: None,
+        }));
         assert!(!state.is_change_busy());
         assert!(state.can_close());
     }
@@ -3744,47 +3745,38 @@ mod tests {
     #[test]
     fn retry_apply_replays_request_and_keeps_failed_steps_staged() {
         let mut state = headless_mock();
-        let rx = state.transport.subscribe_events();
+        let rx = state.backend.subscribe_events();
         state.toggle_tweak("display.mpo-on");
         state.toggle_tweak("ads.start-recommended");
         state.start_apply(false);
         let batch_id = state.apply_run.batch_id.clone().expect("batch id");
         wait_for_mock_apply_finished(&rx);
 
-        state.handle_bridge_event(RpcEvent {
-            event: "apply.progress".to_owned(),
-            payload: json!({
-                "batchId": batch_id,
-                "index": 0,
-                "total": 2,
-                "tweakId": "display.mpo-on",
-                "status": "done",
-                "message": null
-            }),
-        });
-        state.handle_bridge_event(RpcEvent {
-            event: "apply.progress".to_owned(),
-            payload: json!({
-                "batchId": batch_id,
-                "index": 1,
-                "total": 2,
-                "tweakId": "ads.start-recommended",
-                "status": "failed",
-                "message": "Access denied"
-            }),
-        });
-        state.handle_bridge_event(RpcEvent {
-            event: "apply.finished".to_owned(),
-            payload: json!({
-                "batchId": batch_id,
-                "journaled": true,
-                "restorePointError": null,
-                "rebootRequired": false,
-                "error": "One tweak failed.",
-                "explorer": null,
-                "recheck": []
-            }),
-        });
+        state.handle_bridge_event(BridgeEvent::ApplyProgress(ApplyProgress {
+            batch_id: batch_id.clone(),
+            index: 0,
+            total: 2,
+            tweak_id: "display.mpo-on".to_owned(),
+            status: TweakStepStatus::Done,
+            message: None,
+        }));
+        state.handle_bridge_event(BridgeEvent::ApplyProgress(ApplyProgress {
+            batch_id: batch_id.clone(),
+            index: 1,
+            total: 2,
+            tweak_id: "ads.start-recommended".to_owned(),
+            status: TweakStepStatus::Failed,
+            message: Some("Access denied".to_owned()),
+        }));
+        state.handle_bridge_event(BridgeEvent::ApplyFinished(ApplyFinished {
+            batch_id,
+            journaled: true,
+            restore_point_error: None,
+            reboot_required: false,
+            error: Some("One tweak failed.".to_owned()),
+            explorer: None,
+            recheck: Vec::new(),
+        }));
 
         assert!(!state.is_tweak_pending("display.mpo-on"));
         assert!(state.is_tweak_pending("ads.start-recommended"));
@@ -3794,18 +3786,15 @@ mod tests {
         let retry_batch = state.apply_run.batch_id.clone().expect("retry batch id");
         assert!(!state.apply_run.skip_restore_point);
         wait_for_mock_apply_finished(&rx);
-        state.handle_bridge_event(RpcEvent {
-            event: "apply.finished".to_owned(),
-            payload: json!({
-                "batchId": retry_batch,
-                "journaled": false,
-                "restorePointError": null,
-                "rebootRequired": false,
-                "error": null,
-                "explorer": null,
-                "recheck": []
-            }),
-        });
+        state.handle_bridge_event(BridgeEvent::ApplyFinished(ApplyFinished {
+            batch_id: retry_batch,
+            journaled: false,
+            restore_point_error: None,
+            reboot_required: false,
+            error: None,
+            explorer: None,
+            recheck: Vec::new(),
+        }));
 
         state.retry_apply_with_skip_restore_point();
         assert!(state.apply_run.skip_restore_point);
@@ -3813,12 +3802,12 @@ mod tests {
         wait_for_mock_apply_finished(&rx);
     }
 
-    fn wait_for_mock_apply_finished(rx: &mpsc::Receiver<RpcEvent>) {
+    fn wait_for_mock_apply_finished(rx: &mpsc::Receiver<BridgeEvent>) {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let rem = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(rem) {
-                Ok(ev) if ev.event == "apply.finished" => return,
+                Ok(BridgeEvent::ApplyFinished(_)) => return,
                 Ok(_) => continue,
                 Err(err) => panic!("timed out waiting for mock apply.finished: {err}"),
             }
@@ -3842,9 +3831,7 @@ mod tests {
         state.set_checklist_done(&item.id, false);
         assert!(!state.checklist_details.as_ref().expect("details open").done);
 
-        let mut report =
-            call_no_params::<ChecklistReport>(state.transport.as_ref(), "checklist.list")
-                .expect("checklist report");
+        let mut report = state.backend.checklist_list().expect("checklist report");
         if let Some(i) = report.items.iter_mut().find(|i| i.id == item.id) {
             i.done = true;
         }
@@ -3858,5 +3845,127 @@ mod tests {
             state.update_check_feedback,
             Some(("Zeroframe is up to date.".to_owned(), false))
         );
+    }
+
+    #[test]
+    fn mutating_entry_points_refuse_while_update_is_applying() {
+        let mut state = headless_mock();
+        state.toggle_tweak("display.mpo-on");
+        state.open_setup_wizard();
+        let batch_id = state.history[0].id.clone();
+        state.open_undo_batch(&batch_id);
+
+        let app_id = "apps.clipchamp";
+        let initial_app_selected = state
+            .apps
+            .iter()
+            .find(|a| a.tweak_id.as_deref() == Some(app_id))
+            .expect("app present")
+            .selected;
+        let game_exe = state.games[0].exe.clone();
+        let game_action = state.games[0].session_actions[0].clone();
+        let checklist_item = state
+            .checklist
+            .iter()
+            .find(|i| i.status == ChecklistStatus::Action && !i.done)
+            .expect("checklist item")
+            .clone();
+        let left_out_id = "input.mouse-acceleration-off";
+        assert!(
+            state
+                .tweaks
+                .iter()
+                .any(|t| t.id == left_out_id && t.left_out)
+        );
+
+        state.update_phase = UpdatePhase::Applying;
+        state.sync_busy_flag();
+
+        // All mutating entry points must refuse while an update is applying.
+        state.start_apply(false);
+        assert!(state.apply_run.batch_id.is_none());
+        assert_eq!(state.apply_run.stage, ApplyStage::Idle);
+
+        state.retry_apply(false);
+        assert!(state.apply_run.batch_id.is_none());
+
+        state.fix_finding("test.finding");
+        assert!(state.apply_run.batch_id.is_none());
+
+        state.setup_apply();
+        assert!(state.setup_wizard.is_some());
+        assert!(state.apply_run.batch_id.is_none());
+
+        state.confirm_undo();
+        assert!(state.undo_confirm.is_some());
+        assert!(!state.undo_confirm.as_ref().unwrap().busy);
+        assert!(state.undo_confirm.as_ref().unwrap().error.is_some());
+
+        state.toggle_app(app_id);
+        assert_eq!(
+            state
+                .apps
+                .iter()
+                .find(|a| a.tweak_id.as_deref() == Some(app_id))
+                .unwrap()
+                .selected,
+            initial_app_selected
+        );
+
+        state.set_game_action(
+            &game_exe,
+            SessionAction {
+                enabled: !game_action.enabled,
+                ..game_action.clone()
+            },
+        );
+        assert_eq!(
+            state.games[0].session_actions[0].enabled,
+            game_action.enabled
+        );
+
+        state.set_checklist_done(&checklist_item.id, true);
+        assert!(
+            !state
+                .checklist
+                .iter()
+                .find(|i| i.id == checklist_item.id)
+                .unwrap()
+                .done
+        );
+
+        state.add_left_out_tweak_to_setup(left_out_id);
+        assert!(
+            state
+                .tweaks
+                .iter()
+                .find(|t| t.id == left_out_id)
+                .unwrap()
+                .left_out
+        );
+    }
+
+    #[test]
+    fn hydrate_done_tracks_new_live_sync_and_fatal() {
+        let mut live = AppState::new_live(
+            Arc::new(MockBackend::demo()),
+            true,
+            true,
+            false,
+            true,
+            ThemeMode::Dark,
+            false,
+            None,
+            Arc::new(Mutex::new(None)),
+        );
+        assert!(!live.hydrate_done.load(Ordering::Acquire));
+
+        live.hydrate_sync();
+        assert!(!live.loading_initial);
+        assert!(live.hydrate_done.load(Ordering::Acquire));
+
+        let fatal = AppState::new_fatal("boom".into(), true, ThemeMode::Dark, None);
+        assert!(!fatal.loading_initial);
+        assert!(fatal.hydrate_done.load(Ordering::Acquire));
     }
 }

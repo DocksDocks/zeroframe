@@ -600,8 +600,8 @@ mod tests {
             file_description: "Zeroframe",
             product_name: "Zeroframe",
             company_name: "Zeroframe",
-            original_filename: "Zeroframe.App.exe",
-            internal_name: "Zeroframe.App",
+            original_filename: "Zeroframe.exe",
+            internal_name: "Zeroframe",
         };
 
         let obj = build_coff_rsrc(&ico, manifest, &meta).expect("build coff");
@@ -692,8 +692,8 @@ mod tests {
             file_description: "Zeroframe",
             product_name: "Zeroframe",
             company_name: "Zeroframe",
-            original_filename: "Zeroframe.App.exe",
-            internal_name: "Zeroframe.App",
+            original_filename: "Zeroframe.exe",
+            internal_name: "Zeroframe",
         };
         let obj = build_coff_rsrc(&ico, &manifest, &meta).expect("build coff from real assets");
         let raw_size = u32_le(&obj, 36).unwrap() as usize;
@@ -716,8 +716,8 @@ mod tests {
             file_description: "Zeroframe",
             product_name: "Zeroframe",
             company_name: "Zeroframe",
-            original_filename: "Zeroframe.App.exe",
-            internal_name: "Zeroframe.App",
+            original_filename: "Zeroframe.exe",
+            internal_name: "Zeroframe",
         };
         assert!(build_coff_rsrc(&[0, 0], b"<a/>", &meta).is_err());
         assert!(build_coff_rsrc(&[0, 0, 1, 0, 0, 0], b"<a/>", &meta).is_err());

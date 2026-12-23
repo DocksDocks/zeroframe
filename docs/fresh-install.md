@@ -1,18 +1,18 @@
 # Fresh install
 
-Zeroframe has no installer. Publish it once, carry the folder to the new Windows and run it there. This page covers
-the first run by hand and, if you install Windows from a USB drive with an answer file, a command that applies a saved
-profile the first time you sign in.
+Zeroframe has no installer. Download or publish the single portable `Zeroframe.exe`, carry it to the new Windows and
+run it there. This page covers the first run by hand and, if you install Windows from a USB drive with an answer file,
+a command that applies a saved profile the first time you sign in.
 
 ## What to bring
 
-- The `publish\Zeroframe` folder that `scripts\publish.ps1` makes (see [Publish](../README.md#publish)). Both
-  `Zeroframe.App.exe` (native Rust + Rune) and `zeroframe.exe` (self-contained .NET 10) run without .NET or the
-  WebView2 Runtime installed.
+- `Zeroframe.exe` from [Releases](https://github.com/DocksDocks/zeroframe/releases) or `publish\Zeroframe\Zeroframe.exe`
+  that `scripts\publish.ps1` builds (see [Publish](../README.md#publish)). It is a single portable native Rust + Rune
+  executable with no sibling binaries and no .NET or WebView2 Runtime dependency.
 - A profile, if you want the choices you made on another PC. In an admin terminal on that PC:
 
   ```powershell
-  zeroframe export-profile D:\Zeroframe\profile.json
+  Zeroframe.exe export-profile D:\Zeroframe\profile.json
   ```
 
   A profile holds your choices (catalog profiles, tweaks included and excluded), not the changes, so it works on other
@@ -21,36 +21,36 @@ profile the first time you sign in.
 ## First run by hand
 
 1. Sign in with an administrator account.
-2. Copy the folder to `C:\Program Files\Zeroframe`; File Explorer asks for admin. Zeroframe runs as administrator,
-   so keep it where only administrators can change its files. Any program you run can change a folder in your user
-   folder, or one you make in `C:\`.
-3. Look at Smart App Control in Windows Security > App & browser control. Zeroframe's exes aren't signed. When Smart
-   App Control is On, Windows blocks unsigned apps that Microsoft's app intelligence doesn't know, and there is no
-   exception for a single app. Zeroframe never changes this setting; turning it off is your call.
+2. Copy `Zeroframe.exe` into `C:\Program Files\Zeroframe`; File Explorer asks for admin. Zeroframe runs as
+   administrator, so keep it where only administrators can change its files. Any program you run can change a folder in
+   your user folder, or one you make in `C:\`.
+3. Look at Smart App Control in Windows Security > App & browser control. `Zeroframe.exe` isn't signed. When Smart App
+   Control is On, Windows blocks unsigned apps that Microsoft's app intelligence doesn't know, and there is no exception
+   for a single app. Zeroframe never changes this setting; turning it off is your call.
 4. Open Terminal as administrator, and look before you change anything:
 
    ```powershell
    cd "C:\Program Files\Zeroframe"
-   .\zeroframe status    # admin rights, detected hardware, history
-   .\zeroframe plan      # what setup would change; changes nothing
-   .\zeroframe setup     # makes a restore point, then asks before changing anything
+   .\Zeroframe.exe status    # admin rights, detected hardware, history
+   .\Zeroframe.exe plan      # what setup would change; changes nothing
+   .\Zeroframe.exe setup     # makes a restore point, then asks before changing anything
    ```
 
-   To use a profile instead of the default selection, run `.\zeroframe plan --profile D:\Zeroframe\profile.json`,
-   then `.\zeroframe apply --profile D:\Zeroframe\profile.json`. Apply saves the profile as this PC's selection, so
+   To use a profile instead of the default selection, run `.\Zeroframe.exe plan --profile D:\Zeroframe\profile.json`,
+   then `.\Zeroframe.exe apply --profile D:\Zeroframe\profile.json`. Apply saves the profile as this PC's selection, so
    later runs of `setup` keep it.
 
-   The window does the same: start `Zeroframe.App.exe`, which asks for admin.
+   The desktop window does the same: double-click `Zeroframe.exe`, which asks for admin.
 5. If setup stops because it couldn't make a restore point, nothing changed. Turn on System Protection for drive C:
    (search "Create a restore point", then Configure), or run it again with `--no-restore-point`. Either way every
-   change goes into the undo history: `zeroframe history` lists the batches, and `zeroframe revert <batch>` or
-   `zeroframe revert --all` undoes them.
-6. Restart when Zeroframe says a change needs it (`zeroframe setup --restart` does it for you), then run
-   `zeroframe checklist` to see supported settings detected on this PC and, when available, its local port exhaustion
-   history. Port exhaustion history is read-only and does not count toward checklist progress.
+   change goes into the undo history: `Zeroframe.exe history` lists the batches, and `Zeroframe.exe revert <batch>` or
+   `Zeroframe.exe revert --all` undoes them.
+6. Restart when Zeroframe says a change needs it (`Zeroframe.exe setup --restart` does it for you), then run
+   `Zeroframe.exe checklist` to see supported settings detected on this PC and, when available, its local port
+   exhaustion history. Port exhaustion history is read-only and does not count toward checklist progress.
 7. Tweaks for software that isn't installed yet don't apply. After you install the GPU driver and your games, and start
-   each supported game once so its settings files exist (VALORANT: sign in to it once), run `zeroframe plan` again, and
-   `zeroframe setup` if it lists changes.
+   each supported game once so its settings files exist (VALORANT: sign in to it once), run `Zeroframe.exe plan` again,
+   and `Zeroframe.exe setup` if it lists changes.
 
 ## Optional: apply a profile at first sign-in
 
@@ -66,7 +66,7 @@ it):
 ```xml
 <FirstLogonCommands>
    <SynchronousCommand wcm:action="add">
-      <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$from = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'Zeroframe' } | Where-Object { Test-Path (Join-Path $_ 'zeroframe.exe') } | Select-Object -First 1; if ($from) { $to = Join-Path $env:ProgramFiles 'Zeroframe'; Copy-Item -LiteralPath $from -Destination $to -Recurse; &amp; (Join-Path $to 'zeroframe.exe') apply --profile (Join-Path $to 'profile.json') --yes --no-restore-point *&gt; (Join-Path $to 'first-logon.log') }"</CommandLine>
+      <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$from = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Join-Path $_.Root 'Zeroframe' } | Where-Object { Test-Path (Join-Path $_ 'Zeroframe.exe') } | Select-Object -First 1; if ($from) { $to = Join-Path $env:ProgramFiles 'Zeroframe'; Copy-Item -LiteralPath $from -Destination $to -Recurse; &amp; (Join-Path $to 'Zeroframe.exe') apply --profile (Join-Path $to 'profile.json') --yes --no-restore-point *&gt; (Join-Path $to 'first-logon.log') }"</CommandLine>
       <Description>Zeroframe: apply the saved profile</Description>
       <Order>1</Order>
    </SynchronousCommand>
@@ -77,8 +77,8 @@ The USB drive then holds:
 
 ```
 Autounattend.xml
-Zeroframe\              the publish\Zeroframe folder
-Zeroframe\profile.json  from zeroframe export-profile
+Zeroframe\Zeroframe.exe the single portable Zeroframe.exe
+Zeroframe\profile.json  from Zeroframe.exe export-profile
 ```
 
 What the command does:
@@ -87,7 +87,7 @@ What the command does:
 - `--no-restore-point`: a fresh Windows has nothing to go back to, and when System Protection is off a restore point
   would stop the run before it changes anything. The undo history still records every change.
 - Everything Zeroframe prints goes to `C:\Program Files\Zeroframe\first-logon.log`. A finished run ends with
-  `Done: <n> changes in batch <id>.`, and `zeroframe history` lists the batch.
+  `Done: <n> changes in batch <id>.`, and `Zeroframe.exe history` lists the batch.
 - `-ExecutionPolicy Bypass` applies to this one PowerShell process only. Microsoft notes that PowerShell can fail its
   execution policy check during sign-in, before the desktop is ready, and that Bypass skips the check.
 - The command is 501 characters; Windows takes up to 1024.
@@ -102,10 +102,10 @@ From Microsoft's pages on these settings:
   another command depend on this one.
 - Windows Setup keeps a copy of the answer file in `%WINDIR%\Panther`. Keep passwords and product keys out of it, or
   delete that copy after setup.
-- If Smart App Control is On, it can block `zeroframe.exe` here too.
+- If Smart App Control is On, it can block `Zeroframe.exe` here too.
 
-After the first sign-in, carry on from step 6 above: restart, run `zeroframe checklist`, and run `zeroframe plan` again
-once the GPU driver and your games are in.
+After the first sign-in, carry on from step 6 above: restart, run `Zeroframe.exe checklist`, and run
+`Zeroframe.exe plan` again once the GPU driver and your games are in.
 
 ## Sources
 

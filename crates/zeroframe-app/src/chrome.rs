@@ -21,6 +21,18 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GITHUB_REPO_URL: &str = "https://github.com/DocksDocks/zeroframe";
 const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
 const THIRD_PARTY_NOTICES_TEXT: &str = include_str!("../../../THIRD_PARTY_NOTICES.md");
+const RUST_NOTICES_TEXT: &str = include_str!("../../../assets/licenses/RUST_NOTICES.txt");
+
+/// Returns the combined license and third-party notices text embedded in `Zeroframe.exe`
+/// (Zeroframe MIT license, `THIRD_PARTY_NOTICES.md`, and `assets/licenses/RUST_NOTICES.txt`).
+pub fn embedded_licenses_text() -> String {
+    format!(
+        "Zeroframe License\n=================\n\n{}\n\nThird-Party Notices\n===================\n\n{}\n\nRust Crate Notices\n==================\n\n{}\n",
+        LICENSE_TEXT.trim_end(),
+        THIRD_PARTY_NOTICES_TEXT.trim_end(),
+        RUST_NOTICES_TEXT.trim_end(),
+    )
+}
 
 fn format_mb(bytes: u64) -> String {
     let tenths = ((bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() as u64;
@@ -964,7 +976,7 @@ pub fn render_update_modal(s: &AppState, p: Palette) -> El {
                         .w_full()
                         .gap(6.0)
                         .child(
-                            text_static("Verifying SHA-256 checksum and archive integrity…")
+                            text_static("Verifying SHA-256 checksum and executable integrity…")
                                 .font(T_CAPTION)
                                 .color(p.text_secondary),
                         )
@@ -1351,7 +1363,8 @@ pub fn render_settings_modal(s: &AppState, p: Palette) -> El {
     })
 }
 
-/// Scrollable license and third-party notices dialog embedding `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+/// Scrollable license and third-party notices dialog embedding `LICENSE`,
+/// `THIRD_PARTY_NOTICES.md`, and `assets/licenses/RUST_NOTICES.txt`.
 pub fn render_license_modal(_s: &AppState, p: Palette) -> El {
     let close_btn = compact_button(
         "btn-close-license",
@@ -1416,6 +1429,15 @@ pub fn render_license_modal(_s: &AppState, p: Palette) -> El {
                 )
                 .child(
                     text_static(THIRD_PARTY_NOTICES_TEXT)
+                        .font(T_MONO)
+                        .color(p.text_secondary)
+                        .w_full()
+                        .wrap(),
+                )
+                .child(hairline("license-div-3", p))
+                .child(text_static("Rust Crate Notices").font(T_BODY).color(p.text))
+                .child(
+                    text_static(RUST_NOTICES_TEXT)
                         .font(T_MONO)
                         .color(p.text_secondary)
                         .w_full()
