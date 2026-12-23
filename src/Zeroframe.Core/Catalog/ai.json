@@ -128,7 +128,8 @@
     "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
     "sources": [
       { "label": "Win11Debloat Disable_Edge_AI_Features.reg", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Regfiles/Disable_Edge_AI_Features.reg#L3-L12" },
-      { "label": "Microsoft Edge policies", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies" }
+      { "label": "Microsoft Edge policies", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies" },
+      { "label": "Microsoft Edge policies (BuiltInAIAPIsEnabled)", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#builtinaiapisenabled" }
     ],
     "operations": [
       { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "CopilotCDPPageContext", "value": 0 },
@@ -139,7 +140,18 @@
       { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "EdgeHistoryAISearchEnabled", "value": 0 },
       { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "ComposeInlineEnabled", "value": 0 },
       { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "GenAILocalFoundationalModelSettings", "value": 1 },
-      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "NewTabPageBingChatEnabled", "value": 0 }
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "NewTabPageBingChatEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "BuiltInAIAPIsEnabled", "value": 0 }
+    ]
+  },
+  {
+    "id": "ai.settings-agent", "category": "ai", "title": "Settings AI agent off", "description": "Enterprise and Education only",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"], "appliesWhen": ["edition.enterprise"],
+    "evidenceNote": "Blocks the AI agent in Settings for every account on this PC. Microsoft documents this policy only for Enterprise, Education and IoT Enterprise; Home and Pro ignore it.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [{ "label": "Microsoft: WindowsAI Policy CSP (DisableSettingsAgent)", "url": "https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-windowsai#disablesettingsagent" }],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsAI", "name": "DisableSettingsAgent", "value": 1 }
     ]
   },
   {

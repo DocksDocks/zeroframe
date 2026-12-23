@@ -167,6 +167,18 @@
     ]
   },
   {
+    "id": "ads.search-highlights-setting", "category": "ads", "title": "Search highlights toggle off", "description": "No daily art in search",
+    "evidence": "recommended", "tier": "safe", "scope": "user", "profiles": ["debloat"],
+    "evidenceNote": "Turns off the per-user \"Show search highlights\" toggle in Search Settings, next to the machine policy in ads.search-web.",
+    "undoNote": "Restores the value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Sophia Script SearchHighlights (IsDynamicSearchBoxEnabled)", "url": "https://github.com/farag2/Sophia-Script-for-Windows/blob/3038a6086edcff2a50da0ee395578a5751e1ea28/src/Sophia_Script_for_Windows_11/Module/Sophia.psm1#L2185-L2195" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKCU", "path": "Software\\Microsoft\\Windows\\CurrentVersion\\SearchSettings", "name": "IsDynamicSearchBoxEnabled", "value": 0 }
+    ]
+  },
+  {
     "id": "ads.widgets-policy", "category": "ads", "title": "Widgets policy off", "description": "Widgets can't return",
     "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
     "evidenceNote": "The documented \"Allow widgets\" and \"Disable Widgets On Lock Screen\" policies (Microsoft lists the second for Insider builds); taskbar toggles are blocked by UCPD, so these are the reliable switch.",
@@ -202,6 +214,24 @@
       { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "DefaultBrowserSettingsCampaignEnabled", "value": 0 },
       { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "SpotlightExperiencesAndRecommendationsEnabled", "value": 0 },
       { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "ShowAcrobatSubscriptionButton", "value": 0 }
+    ]
+  },
+  {
+    "id": "ads.edge-first-run", "category": "ads", "title": "Edge first-run clutter off", "description": "No welcome nag or mini menu",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
+    "evidenceNote": "Edge policies that skip the first-run welcome screens and turn off Visual Search, the text-selection mini menu and Workspaces.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft Edge policies (HideFirstRunExperience)", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#hidefirstrunexperience" },
+      { "label": "Microsoft Edge policies (VisualSearchEnabled)", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#visualsearchenabled" },
+      { "label": "Microsoft Edge policies (QuickSearchShowMiniMenu)", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#quicksearchshowminimenu" },
+      { "label": "Microsoft Edge policies (EdgeWorkspacesEnabled)", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#edgeworkspacesenabled" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "HideFirstRunExperience", "value": 1 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "VisualSearchEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "QuickSearchShowMiniMenu", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "EdgeWorkspacesEnabled", "value": 0 }
     ]
   },
   {

@@ -11,6 +11,11 @@ namespace Zeroframe.Core.Storage;
 
 public sealed class SqliteJournalStore(ZeroframeDatabase database) : IJournalStore
 {
+    private const string UpdateEntry = """
+        UPDATE journal_entry SET status = $status, error = $error, snapshot = $snapshot
+        WHERE batch_id = $batch AND seq = $seq;
+        """;
+
     private const string UpsertEntry = """
         INSERT INTO journal_entry (batch_id, seq, tweak_id, op_index, description, operation, snapshot, at, status, error)
         VALUES ($batch, $seq, $tweak, $op, $description, $operation, $snapshot, $at, $status, $error)
@@ -194,6 +199,23 @@ public sealed class SqliteJournalStore(ZeroframeDatabase database) : IJournalSto
 
     private static void Save(SqliteConnection connection, SqliteTransaction? transaction, string batchId, JournalEntry entry)
     {
+        var snapshot = (object?)entry.Snapshot?.ToJsonString() ?? DBNull.Value;
+        var status = JsonNamingPolicy.CamelCase.ConvertName(entry.Status.ToString());
+        var error = (object?)entry.Error ?? DBNull.Value;
+
+        using (var update = connection.CreateCommand())
+        {
+            update.Transaction = transaction;
+            update.CommandText = UpdateEntry;
+            update.Parameters.AddWithValue("$batch", batchId);
+            update.Parameters.AddWithValue("$seq", entry.Seq);
+            update.Parameters.AddWithValue("$snapshot", snapshot);
+            update.Parameters.AddWithValue("$status", status);
+            update.Parameters.AddWithValue("$error", error);
+            if (update.ExecuteNonQuery() > 0)
+                return;
+        }
+
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = UpsertEntry;
@@ -203,10 +225,10 @@ public sealed class SqliteJournalStore(ZeroframeDatabase database) : IJournalSto
         command.Parameters.AddWithValue("$op", entry.OpIndex);
         command.Parameters.AddWithValue("$description", entry.Description);
         command.Parameters.AddWithValue("$operation", JsonSerializer.Serialize(entry.Operation, ZeroframeJson.Options));
-        command.Parameters.AddWithValue("$snapshot", (object?)entry.Snapshot?.ToJsonString() ?? DBNull.Value);
+        command.Parameters.AddWithValue("$snapshot", snapshot);
         command.Parameters.AddWithValue("$at", Format(entry.At));
-        command.Parameters.AddWithValue("$status", JsonNamingPolicy.CamelCase.ConvertName(entry.Status.ToString()));
-        command.Parameters.AddWithValue("$error", (object?)entry.Error ?? DBNull.Value);
+        command.Parameters.AddWithValue("$status", status);
+        command.Parameters.AddWithValue("$error", error);
         command.ExecuteNonQuery();
     }
 

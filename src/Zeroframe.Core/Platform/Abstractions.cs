@@ -28,6 +28,50 @@ public interface IRegistry
 
 public sealed record ServiceState(ServiceStart? Start, bool Running);
 
+/// <summary>Registry paths and value names where Windows stores service configuration.</summary>
+internal static class ServiceRegistry
+{
+    /// <summary>The value holding a service's start type, under <see cref="Key"/>; 2 is automatic.</summary>
+    internal const string StartValue = "Start";
+
+    /// <summary>1 makes an automatic start delayed; ChangeServiceConfig2 writes it for an automatic start type.</summary>
+    internal const string DelayedValue = "DelayedAutostart";
+
+    /// <summary>Where Windows keeps a service's configuration.</summary>
+    internal static string Key(string name) => $@"SYSTEM\CurrentControlSet\Services\{name}";
+}
+
+/// <summary>Pure path rules for Zeroframe's admin-only driver export and Update Catalog folder.</summary>
+internal static class DriverExportPaths
+{
+    /// <summary>Where Zeroframe keeps exported driver copies and Update Catalog downloads.</summary>
+    internal static string ExportRoot { get; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Zeroframe", "drivers");
+
+    /// <summary>The folder directly under <see cref="ExportRoot"/> that holds an exported driver copy.</summary>
+    internal static string ExportFolder(string exportedInf) =>
+        Path.Combine(ExportRoot, Path.GetRelativePath(ExportRoot, ExportedInf(exportedInf)).Split(Path.DirectorySeparatorChar)[0]);
+
+    /// <summary>An INF in a folder under <see cref="ExportRoot"/>, the only kind Zeroframe adds to the store.</summary>
+    internal static string ExportedInf(string path)
+    {
+        var full = UnderExportRoot(path);
+        return full.EndsWith(".inf", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(full)!.Length > ExportRoot.Length
+            ? full
+            : throw new ArgumentException($"{path} isn't one of Zeroframe's copies of a driver.", nameof(path));
+    }
+
+    /// <summary>A full path under <see cref="ExportRoot"/>, without wildcards or alternate data streams.</summary>
+    internal static string UnderExportRoot(string path)
+    {
+        var full = Path.IsPathFullyQualified(path) ? Path.GetFullPath(path) : "";
+        return full.StartsWith(ExportRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            && full.IndexOfAny(['*', '?']) < 0 && full.IndexOf(':', 2) < 0
+            ? full
+            : throw new ArgumentException($"{path} isn't in Zeroframe's folder for copies of drivers.", nameof(path));
+    }
+}
+
 public interface IServices
 {
     /// <summary>Null when the service is not installed. <see cref="ServiceState.Start"/> is null for boot/system drivers.</summary>
@@ -567,9 +611,6 @@ public enum NvidiaSettingSource { Profile, Global, Base, Default }
 
 /// <param name="UserValue">Someone set the value; false when it is the one NVIDIA ships.</param>
 public sealed record NvidiaSettingValue(uint Value, NvidiaSettingSource Source, bool UserValue);
-
-/// <summary>Observable identity of the scoped application bindings. NVAPI doesn't expose a persistent profile ID.</summary>
-public sealed record NvidiaAppTarget(string Profile, bool ProfilePredefined, string Bindings = "", int Version = 0);
 
 public sealed record NvidiaAppSetting(NvidiaAppTarget Target, NvidiaSettingValue? Effective)
 {

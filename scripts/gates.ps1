@@ -21,7 +21,7 @@
     Debug, Release or Both (the default). The tests run on the Debug build, or on Release when only Release is built.
 
 .PARAMETER Filter
-    A dotnet test --filter expression, for a quick loop, e.g. "FullyQualifiedName~PowerPlan".
+    A dotnet test --filter expression, for a quick loop, e.g. "FullyQualifiedName~Engine".
 
 .PARAMETER LowPriority
     Runs everything at Idle CPU priority and without build servers, for when someone is playing on this PC.
@@ -72,7 +72,8 @@ try {
                 'When it lists files you didn''t change, this checkout has CRLF copies from before .gitattributes: "bun fmt --no-script" in ui fixes only their line endings.'
             Invoke-Step 'Test UI' { & $bun run test }
             # Before the Release build, which copies ui/dist next to the app and stops when it's missing.
-            Invoke-Step 'Build UI' { & $bun run build }
+            # Typecheck UI already ran bun check above, so only bundle here.
+            Invoke-Step 'Build UI' { & $bun run build:bundle }
         }
         finally {
             Pop-Location

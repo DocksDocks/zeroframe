@@ -191,19 +191,21 @@
     "operations": [{ "kind": "appxRemove", "name": "Microsoft.Getstarted" }]
   },
   {
-    "id": "apps.legacy-3d", "category": "apps", "title": "Remove 3D apps", "description": "3D Builder, Viewer, Print 3D",
+    "id": "apps.legacy-3d", "category": "apps", "title": "Remove 3D apps", "description": "Paint 3D, Builder, Viewer, Print",
     "evidence": "recommended", "tier": "safe", "profiles": ["debloat"],
     "evidenceNote": "Retired apps that older images still carry.",
     "undoNote": "Re-registers the apps if their files remain.",
     "sources": [
       { "label": "Win11Debloat Apps.json (Microsoft.3DBuilder)", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L10-L15" },
       { "label": "Win11Debloat Apps.json (Microsoft.Microsoft3DViewer)", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L100-L105" },
-      { "label": "Win11Debloat Apps.json (Microsoft.Print3D)", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L166-L171" }
+      { "label": "Win11Debloat Apps.json (Microsoft.Print3D)", "url": "https://github.com/Raphire/Win11Debloat/blob/d2cb97a4ef8631e8cfa3307e89280e0b0326f540/Config/Apps.json#L166-L171" },
+      { "label": "Win11Debloat Apps.json (Microsoft.MSPaint)", "url": "https://github.com/Raphire/Win11Debloat/blob/3ecb01efa057078ca022de7d370109eb1839f982/Config/Apps.json#L526-L531" }
     ],
     "operations": [
       { "kind": "appxRemove", "name": "Microsoft.3DBuilder" },
       { "kind": "appxRemove", "name": "Microsoft.Microsoft3DViewer" },
-      { "kind": "appxRemove", "name": "Microsoft.Print3D" }
+      { "kind": "appxRemove", "name": "Microsoft.Print3D" },
+      { "kind": "appxRemove", "name": "Microsoft.MSPaint" }
     ]
   },
   {
@@ -244,6 +246,24 @@
   },
 
   // Optional: useful to some people, off by default.
+  {
+    "id": "apps.m365-companions", "category": "apps", "title": "Remove M365 Companions", "description": "Taskbar People, Files, Calendar apps",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Microsoft 365 taskbar companion apps", "suggestRemove": true,
+    "evidenceNote": "Microsoft 365 taskbar companion apps for People, File Search and Calendar; only useful if you use them.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json (Microsoft.M365Companions)", "url": "https://github.com/Raphire/Win11Debloat/blob/3ecb01efa057078ca022de7d370109eb1839f982/Config/Apps.json#L520-L525" }],
+    "operations": [{ "kind": "appxRemove", "name": "Microsoft.M365Companions" }]
+  },
+  {
+    "id": "apps.windows-365", "category": "apps", "title": "Remove Windows App", "description": "Windows 365 cloud PC client",
+    "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],
+    "askInSetup": true, "loses": "Windows 365 cloud PC app",
+    "evidenceNote": "Client for connecting to Windows 365 Cloud PCs and Azure Virtual Desktop; only useful if you connect to remote cloud PCs.",
+    "undoNote": "Re-registers the app if its files remain; otherwise reinstall it from Microsoft Store.",
+    "sources": [{ "label": "Win11Debloat Apps.json (MicrosoftCorporationII.Windows365)", "url": "https://github.com/Raphire/Win11Debloat/blob/3ecb01efa057078ca022de7d370109eb1839f982/Config/Apps.json#L556-L561" }],
+    "operations": [{ "kind": "appxRemove", "name": "MicrosoftCorporationII.Windows365" }]
+  },
   {
     "id": "apps.phone-link", "category": "apps", "title": "Remove Phone Link", "description": "Phone sync and cross-device",
     "evidence": "situational", "tier": "moderate", "profiles": ["debloat"],

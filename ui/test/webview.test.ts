@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest"
-import { systemInfo } from "@/bridge/fixtures"
 import type {
   ApplyProgress,
   RevertAllParams,
@@ -16,6 +15,7 @@ import {
 } from "@/bridge/webview"
 
 import { fakeHost } from "./fake-host"
+import { systemInfo } from "./test-fixtures"
 
 type Outcome =
   | { status: "pending" }

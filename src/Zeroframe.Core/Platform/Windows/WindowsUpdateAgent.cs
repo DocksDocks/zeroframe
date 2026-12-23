@@ -15,7 +15,7 @@ namespace Zeroframe.Core.Platform.Windows;
 /// </summary>
 public sealed class WindowsUpdateAgent : IWindowsUpdate
 {
-    internal const string FromService = "Zeroframe installs drivers only when you run it, never from its service.";
+    internal const string FromService = WindowsUpdateInfo.FromService;
     internal const string StillBusy = "Windows Update is still busy with Zeroframe's last request. Close Zeroframe and try again.";
     internal const string DidntAnswer = "Windows Update didn't answer in {0} minutes; nothing was changed. Try again later.";
     internal const string RestartFirst = "Restart Windows first: an earlier update is waiting for it.";

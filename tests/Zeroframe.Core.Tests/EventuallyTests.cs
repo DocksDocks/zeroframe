@@ -58,7 +58,7 @@ public sealed class EventuallyTests : IDisposable
             using var scanner = calls == 1 ? Hold() : null;
             OpenExclusively();
             return true;
-        });
+        }, poll: TimeSpan.FromMilliseconds(5));
 
         Assert.Equal((true, 2), (opened, calls));
     }
@@ -77,7 +77,7 @@ public sealed class EventuallyTests : IDisposable
             calls++;
             using var scanner = calls == 1 ? new FileStream(database.FilePath + LeaseOwnerFile.Suffix, FileMode.Open, FileAccess.Read, FileShare.None) : null;
             return lease.Current();
-        });
+        }, poll: TimeSpan.FromMilliseconds(5));
 
         Assert.Null(current);
         Assert.Equal(2, calls);
@@ -118,7 +118,7 @@ public sealed class EventuallyTests : IDisposable
         var calls = 0;
         var release = Task.Run(async () =>
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(200));
+            await Task.Delay(TimeSpan.FromMilliseconds(25));
             holder.Dispose();
         });
         try
@@ -136,7 +136,7 @@ public sealed class EventuallyTests : IDisposable
                 {
                     return false;
                 }
-            }, held: opened => !opened);
+            }, held: opened => !opened, poll: TimeSpan.FromMilliseconds(5));
 
             Assert.True(free);
             Assert.True(calls > 1);
@@ -152,10 +152,11 @@ public sealed class EventuallyTests : IDisposable
     public void A_holder_that_never_lets_go_ends_in_a_timeout_with_the_last_refusal()
     {
         using var holder = Hold();
-        var limit = TimeSpan.FromMilliseconds(300);
+        var limit = TimeSpan.FromMilliseconds(40);
+        var poll = TimeSpan.FromMilliseconds(5);
 
-        var busy = Assert.Throws<TimeoutException>(() => Eventually.WhileHeld(() => "busy", held: result => result == "busy", limit));
-        var failed = Assert.Throws<TimeoutException>(() => Eventually.WhileHeld(() => { OpenExclusively(); return true; }, limit: limit));
+        var busy = Assert.Throws<TimeoutException>(() => Eventually.WhileHeld(() => "busy", held: result => result == "busy", limit, poll));
+        var failed = Assert.Throws<TimeoutException>(() => Eventually.WhileHeld(() => { OpenExclusively(); return true; }, limit: limit, poll: poll));
 
         Assert.Contains("the last result was busy", busy.Message);
         Assert.Contains(_lockFile, failed.Message);

@@ -94,77 +94,106 @@ public sealed class ChangeLogWriterTests
             Assert.Equal(JsonValueKind.Null, json.GetProperty(name).ValueKind);
     }
 
-    [Theory]
-    [InlineData(ChangeProcess.Cli, "cli")]
-    [InlineData(ChangeProcess.App, "app")]
-    [InlineData(ChangeProcess.Service, "service")]
-    public void ChangeLog_process_labels_have_stable_wire_names(ChangeProcess process, string expected)
+    [Fact]
+    public void ChangeLog_process_labels_have_stable_wire_names()
     {
+        (ChangeProcess Process, string Expected)[] cases =
+        [
+            (ChangeProcess.Cli, "cli"),
+            (ChangeProcess.App, "app"),
+            (ChangeProcess.Service, "service"),
+        ];
         using var folder = new ChangeLogTestFolder();
-        Assert.Equal(ChangeWriteStatus.Written, folder.Writer(process).TryWrite(Completed()));
-        Assert.Equal(expected, ReadRecords(folder.Current).Single().GetProperty("process").GetString());
+        foreach (var (process, _) in cases)
+            Assert.Equal(ChangeWriteStatus.Written, folder.Writer(process).TryWrite(Completed()));
+
+        Assert.Equal(cases.Select(c => c.Expected), ReadRecords(folder.Current).Select(r => r.GetProperty("process").GetString()));
     }
 
-    [Theory]
-    [InlineData(ChangeRunKind.Setup, "setup")]
-    [InlineData(ChangeRunKind.Apply, "apply")]
-    [InlineData(ChangeRunKind.Revert, "revert")]
-    [InlineData(ChangeRunKind.ScanFix, "scanFix")]
-    [InlineData(ChangeRunKind.SessionStart, "sessionStart")]
-    [InlineData(ChangeRunKind.SessionEnd, "sessionEnd")]
-    [InlineData(ChangeRunKind.Probe, "probe")]
-    [InlineData(ChangeRunKind.DriftRestore, "driftRestore")]
-    public void ChangeLog_run_kinds_have_stable_wire_names(ChangeRunKind kind, string expected)
+    [Fact]
+    public void ChangeLog_run_kinds_have_stable_wire_names()
     {
+        (ChangeRunKind Kind, string Expected)[] cases =
+        [
+            (ChangeRunKind.Setup, "setup"),
+            (ChangeRunKind.Apply, "apply"),
+            (ChangeRunKind.Revert, "revert"),
+            (ChangeRunKind.ScanFix, "scanFix"),
+            (ChangeRunKind.SessionStart, "sessionStart"),
+            (ChangeRunKind.SessionEnd, "sessionEnd"),
+            (ChangeRunKind.Probe, "probe"),
+            (ChangeRunKind.DriftRestore, "driftRestore"),
+        ];
         using var folder = new ChangeLogTestFolder();
-        Assert.Equal(ChangeWriteStatus.Written, folder.Writer().TryWrite(Completed() with { RunKind = kind }));
-        Assert.Equal(expected, ReadRecords(folder.Current).Single().GetProperty("runKind").GetString());
+        var log = folder.Writer();
+        foreach (var (kind, _) in cases)
+            Assert.Equal(ChangeWriteStatus.Written, log.TryWrite(Completed() with { RunKind = kind }));
+
+        Assert.Equal(cases.Select(c => c.Expected), ReadRecords(folder.Current).Select(r => r.GetProperty("runKind").GetString()));
     }
 
-    [Theory]
-    [InlineData(ChangeEventKind.Apply, "apply")]
-    [InlineData(ChangeEventKind.Tweak, "tweak")]
-    [InlineData(ChangeEventKind.Revert, "revert")]
-    [InlineData(ChangeEventKind.RestorePoint, "restorePoint")]
-    [InlineData(ChangeEventKind.EngineException, "engineException")]
-    [InlineData(ChangeEventKind.SessionStarted, "sessionStarted")]
-    [InlineData(ChangeEventKind.SessionEnded, "sessionEnded")]
-    [InlineData(ChangeEventKind.SessionRecovered, "sessionRecovered")]
-    [InlineData(ChangeEventKind.SessionInterrupted, "sessionInterrupted")]
-    [InlineData(ChangeEventKind.Drift, "drift")]
-    public void ChangeLog_event_kinds_have_stable_wire_names(ChangeEventKind kind, string expected)
+    [Fact]
+    public void ChangeLog_event_kinds_have_stable_wire_names()
     {
+        (ChangeEventKind Kind, string Expected)[] cases =
+        [
+            (ChangeEventKind.Apply, "apply"),
+            (ChangeEventKind.Tweak, "tweak"),
+            (ChangeEventKind.Revert, "revert"),
+            (ChangeEventKind.RestorePoint, "restorePoint"),
+            (ChangeEventKind.EngineException, "engineException"),
+            (ChangeEventKind.SessionStarted, "sessionStarted"),
+            (ChangeEventKind.SessionEnded, "sessionEnded"),
+            (ChangeEventKind.SessionRecovered, "sessionRecovered"),
+            (ChangeEventKind.SessionInterrupted, "sessionInterrupted"),
+            (ChangeEventKind.Drift, "drift"),
+        ];
         using var folder = new ChangeLogTestFolder();
-        Assert.Equal(ChangeWriteStatus.Written, folder.Writer().TryWrite(Completed() with { Event = kind }));
-        Assert.Equal(expected, ReadRecords(folder.Current).Single().GetProperty("event").GetString());
+        var log = folder.Writer();
+        foreach (var (kind, _) in cases)
+            Assert.Equal(ChangeWriteStatus.Written, log.TryWrite(Completed() with { Event = kind }));
+
+        Assert.Equal(cases.Select(c => c.Expected), ReadRecords(folder.Current).Select(r => r.GetProperty("event").GetString()));
     }
 
-    [Theory]
-    [InlineData(ChangeOutcome.Succeeded, "succeeded")]
-    [InlineData(ChangeOutcome.Skipped, "skipped")]
-    [InlineData(ChangeOutcome.Failed, "failed")]
-    [InlineData(ChangeOutcome.Partial, "partial")]
-    [InlineData(ChangeOutcome.Aborted, "aborted")]
-    [InlineData(ChangeOutcome.Kept, "kept")]
-    [InlineData(ChangeOutcome.Cancelled, "cancelled")]
-    [InlineData(ChangeOutcome.Adopted, "adopted")]
-    [InlineData(ChangeOutcome.Interrupted, "interrupted")]
-    public void ChangeLog_statuses_have_stable_wire_names(ChangeOutcome status, string expected)
+    [Fact]
+    public void ChangeLog_statuses_have_stable_wire_names()
     {
+        (ChangeOutcome Status, string Expected)[] cases =
+        [
+            (ChangeOutcome.Succeeded, "succeeded"),
+            (ChangeOutcome.Skipped, "skipped"),
+            (ChangeOutcome.Failed, "failed"),
+            (ChangeOutcome.Partial, "partial"),
+            (ChangeOutcome.Aborted, "aborted"),
+            (ChangeOutcome.Kept, "kept"),
+            (ChangeOutcome.Cancelled, "cancelled"),
+            (ChangeOutcome.Adopted, "adopted"),
+            (ChangeOutcome.Interrupted, "interrupted"),
+        ];
         using var folder = new ChangeLogTestFolder();
-        Assert.Equal(ChangeWriteStatus.Written, folder.Writer().TryWrite(Completed() with { Status = status }));
-        Assert.Equal(expected, ReadRecords(folder.Current).Single().GetProperty("status").GetString());
+        var log = folder.Writer();
+        foreach (var (status, _) in cases)
+            Assert.Equal(ChangeWriteStatus.Written, log.TryWrite(Completed() with { Status = status }));
+
+        Assert.Equal(cases.Select(c => c.Expected), ReadRecords(folder.Current).Select(r => r.GetProperty("status").GetString()));
     }
 
-    [Theory]
-    [InlineData(BatchKind.Tweaks, "tweaks")]
-    [InlineData(BatchKind.Session, "session")]
-    [InlineData(BatchKind.Probe, "probe")]
-    public void ChangeLog_batch_kinds_have_stable_wire_names(BatchKind kind, string expected)
+    [Fact]
+    public void ChangeLog_batch_kinds_have_stable_wire_names()
     {
+        (BatchKind Kind, string Expected)[] cases =
+        [
+            (BatchKind.Tweaks, "tweaks"),
+            (BatchKind.Session, "session"),
+            (BatchKind.Probe, "probe"),
+        ];
         using var folder = new ChangeLogTestFolder();
-        Assert.Equal(ChangeWriteStatus.Written, folder.Writer().TryWrite(Completed() with { BatchKind = kind }));
-        Assert.Equal(expected, ReadRecords(folder.Current).Single().GetProperty("batchKind").GetString());
+        var log = folder.Writer();
+        foreach (var (kind, _) in cases)
+            Assert.Equal(ChangeWriteStatus.Written, log.TryWrite(Completed() with { BatchKind = kind }));
+
+        Assert.Equal(cases.Select(c => c.Expected), ReadRecords(folder.Current).Select(r => r.GetProperty("batchKind").GetString()));
     }
 
     [Fact]

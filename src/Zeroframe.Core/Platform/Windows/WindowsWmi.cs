@@ -1,5 +1,6 @@
 using System.Management;
 using Zeroframe.Core.Model;
+using EnumerationOptions = System.Management.EnumerationOptions;
 
 namespace Zeroframe.Core.Platform.Windows;
 
@@ -10,12 +11,46 @@ internal static class Wmi
         try
         {
             using var searcher = new ManagementObjectSearcher(new ManagementScope(scope), new ObjectQuery(query));
-            return searcher.Get().Cast<ManagementObject>().ToList();
+            using var results = searcher.Get();
+            return results.Cast<ManagementObject>().ToList();
         }
         catch (ManagementException e) when (e.ErrorCode == ManagementStatus.AccessDenied)
         {
             throw new UnauthorizedAccessException(e.Message, e);
         }
+    }
+
+    public static List<T> Query<T>(string scope, string query, Func<ManagementObject, T> map) =>
+        Query(scope, query, map, options: null);
+
+    public static List<T> Query<T>(string scope, string query, Func<ManagementObject, T> map, EnumerationOptions? options)
+    {
+        try
+        {
+            using var searcher = options is null
+                ? new ManagementObjectSearcher(new ManagementScope(scope), new ObjectQuery(query))
+                : new ManagementObjectSearcher(new ManagementScope(scope), new ObjectQuery(query), options);
+            using var results = searcher.Get();
+            var items = new List<T>();
+            foreach (var obj in results)
+            {
+                using var item = (ManagementObject)obj;
+                items.Add(map(item));
+            }
+            return items;
+        }
+        catch (ManagementException e) when (e.ErrorCode == ManagementStatus.AccessDenied)
+        {
+            throw new UnauthorizedAccessException(e.Message, e);
+        }
+    }
+
+    public static EnumerationOptions Context(params (string Name, object Value)[] entries)
+    {
+        var options = new EnumerationOptions();
+        foreach (var (name, value) in entries)
+            options.Context.Add(name, value);
+        return options;
     }
 
     public static string Escape(string value) => value.Replace(@"\", @"\\").Replace("'", @"\'");
@@ -26,9 +61,10 @@ public sealed class WindowsOptionalFeatures : IOptionalFeatures
 {
     public FeatureState Get(string name)
     {
-        var rows = Wmi.Query(@"root\cimv2", $"SELECT InstallState FROM Win32_OptionalFeature WHERE Name = '{Wmi.Escape(name)}'");
-        var row = rows.FirstOrDefault();
-        return row is null ? FeatureState.Absent : ReadInstallState(row["InstallState"] as uint?);
+        var rows = Wmi.Query(@"root\cimv2",
+            $"SELECT InstallState FROM Win32_OptionalFeature WHERE Name = '{Wmi.Escape(name)}'",
+            static o => ReadInstallState(o["InstallState"] as uint?));
+        return rows.Count == 0 ? FeatureState.Absent : rows[0];
     }
 
     internal static FeatureState ReadInstallState(uint? state) => state switch
@@ -39,10 +75,11 @@ public sealed class WindowsOptionalFeatures : IOptionalFeatures
         _ => FeatureState.Unknown,
     };
 
-    public void Set(string name, bool enabled) => PowerShellRunner.Run(enabled
-        ? $"Enable-WindowsOptionalFeature -Online -FeatureName {PowerShellRunner.Quote(name)} -All -NoRestart | Out-Null"
-        : $"Disable-WindowsOptionalFeature -Online -FeatureName {PowerShellRunner.Quote(name)} -NoRestart | Out-Null",
-        TimeSpan.FromMinutes(10));
+    public void Set(string name, bool enabled) =>
+        PowerShellRunner.Run(enabled
+            ? $"Enable-WindowsOptionalFeature -Online -FeatureName {PowerShellRunner.Quote(name)} -All -NoRestart | Out-Null"
+            : $"Disable-WindowsOptionalFeature -Online -FeatureName {PowerShellRunner.Quote(name)} -NoRestart | Out-Null",
+            TimeSpan.FromMinutes(10));
 }
 
 /// <summary>
@@ -51,23 +88,41 @@ public sealed class WindowsOptionalFeatures : IOptionalFeatures
 /// </summary>
 public sealed class WindowsDevicePower : IDevicePower
 {
+    private IReadOnlyList<DevicePowerEntry>? _entries;
+
     public IReadOnlyList<DevicePowerEntry> List() =>
-        Wmi.Query(@"root\wmi", "SELECT InstanceName, Enable FROM MSPower_DeviceEnable")
-            .Select(o => new DevicePowerEntry((string)o["InstanceName"], (bool)o["Enable"]))
-            .ToList();
+        _entries ??= Wmi.Query(@"root\wmi", "SELECT InstanceName, Enable FROM MSPower_DeviceEnable",
+            static o => new DevicePowerEntry((string)o["InstanceName"], (bool)o["Enable"]));
 
     public void Set(string instanceName, bool enabled)
     {
-        var match = Wmi.Query(@"root\wmi", $"SELECT * FROM MSPower_DeviceEnable WHERE InstanceName = '{Wmi.Escape(instanceName)}'")
-            .FirstOrDefault() ?? throw new InvalidOperationException($"Device {instanceName} not found.");
-        match["Enable"] = enabled;
         try
         {
-            match.Put();
+            using var searcher = new ManagementObjectSearcher(
+                new ManagementScope(@"root\wmi"),
+                new ObjectQuery($"SELECT * FROM MSPower_DeviceEnable WHERE InstanceName = '{Wmi.Escape(instanceName)}'"));
+            using var results = searcher.Get();
+            var found = false;
+            foreach (var obj in results)
+            {
+                using var match = (ManagementObject)obj;
+                if (!found)
+                {
+                    match["Enable"] = enabled;
+                    match.Put();
+                    found = true;
+                }
+            }
+            if (!found)
+                throw new InvalidOperationException($"Device {instanceName} not found.");
         }
         catch (ManagementException e) when (e.ErrorCode == ManagementStatus.AccessDenied)
         {
             throw new UnauthorizedAccessException(e.Message, e);
+        }
+        finally
+        {
+            _entries = null;
         }
     }
 }

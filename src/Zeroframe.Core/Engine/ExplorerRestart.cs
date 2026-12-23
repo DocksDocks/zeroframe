@@ -19,6 +19,8 @@ public static class ExplorerRestart
     private const string ExplorerPolicies = @"Software\Policies\Microsoft\Windows\Explorer";
     // The key whose empty InprocServer32 brings back the classic context menu (shell.classic-context-menu).
     private const string ClassicMenu = @"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}";
+    // The key whose System.IsPinnedToNameSpaceTree unpins Gallery from Explorer's navigation pane (shell.hide-gallery).
+    private const string Gallery = @"Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}";
     private const string Winlogon = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
 
     // winutil restarts Explorer after changing each of these (config/tweaks.json at a94bf5d: HideFileExt L1400-L1426,
@@ -36,7 +38,7 @@ public static class ExplorerRestart
     {
         RegistryOp { Hive: RegHive.HKCU } r when Same(r.Path, Advanced) => AdvancedAtStart.Contains(r.Name),
         RegistryOp { Hive: RegHive.HKCU or RegHive.HKLM } r when Same(r.Path, ExplorerPolicies) => Same(r.Name, "HideRecommendedSection"),
-        RegistryOp { Hive: RegHive.HKCU } r => Same(r.Path, ClassicMenu) || r.Path.StartsWith(ClassicMenu + @"\", StringComparison.OrdinalIgnoreCase),
+        RegistryOp { Hive: RegHive.HKCU } r => Under(r.Path, ClassicMenu) || Under(r.Path, Gallery),
         _ => false,
     };
 
@@ -66,4 +68,7 @@ public static class ExplorerRestart
     }
 
     private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    private static bool Under(string path, string key) =>
+        Same(path, key) || path.StartsWith(key + @"\", StringComparison.OrdinalIgnoreCase);
 }

@@ -38,34 +38,6 @@ const STEP_MS = 420
 const RESTORE_POINT_MS = 1600
 const UNDO_MS = 900
 
-// Query flags only the mock reads, to preview edge states in a browser:
-// ?admin=0 runs as a standard user, ?restorePoint=fail makes every restore point fail, ?restart=fail has Windows
-// refuse to restart, ?explorer=fail has Explorer not come back after Zeroframe restarts it, ?game=running has VALORANT
-// open, which a driver install needs closed, ?installs=offline has neither Windows Update nor the Update Catalog reachable,
-// ?account=other runs as another administrator than the signed-in user.
-// In development, ?mock=1&checklist=empty shows a PC with no supported checklist results.
-const flags = new URLSearchParams(window.location.search)
-const elevated = flags.get("admin") !== "0"
-/** OtherAccount.Notice, as the host words it. */
-const otherAccount =
-  flags.get("account") === "other"
-    ? "Zeroframe runs as PC\\admin, not PC\\player, so your own settings are left out: they would change in PC\\admin's profile. Machine settings apply as usual."
-    : null
-/** TweakEngine.ForAnotherAccount: the made-up journal's batches are the signed-in user's, so their own settings stay. */
-const otherAccountUndo = otherAccount
-  ? "It changed player's own settings, and Zeroframe runs as admin: undo it while Zeroframe runs as player."
-  : null
-const restorePointFails = flags.get("restorePoint") === "fail"
-const restartFails = flags.get("restart") === "fail"
-const explorerFails = flags.get("explorer") === "fail"
-const runningGame =
-  flags.get("game") === "running" ? "VALORANT-Win64-Shipping" : null
-const installsOffline = flags.get("installs") === "offline"
-const emptyChecklist =
-  import.meta.env.DEV &&
-  flags.get("mock") === "1" &&
-  flags.get("checklist") === "empty"
-
 const RESTORE_POINT_ERROR =
   "System Restore returned 0x80070422. Turn on System Protection for drive C: (Create a restore point → Configure) and try again."
 
@@ -81,17 +53,6 @@ const READ_AT_START = [
 
 const readAtStart = (display: string) =>
   READ_AT_START.some((pattern) => pattern.test(display.replace(/^Delete /, "")))
-
-/** ExplorerRestart.Run, as it reads when Explorer comes back or doesn't. */
-function restartExplorer(): ExplorerRestartResult {
-  return explorerFails
-    ? {
-        restarted: false,
-        message:
-          "Explorer didn't start again. Sign out with Ctrl+Alt+Delete, then sign back in.",
-      }
-    : { restarted: true, message: "Explorer restarted to show the changes." }
-}
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] }
 
@@ -160,29 +121,6 @@ function summarize(details: TweakDetails, leftOut: boolean): TweakSummary {
   return { ...summary, leftOut }
 }
 
-/** Installs.Preview: what the tweak's pending driver install puts on the PC, from the list and the change; never asked of Windows Update or the Update Catalog. */
-function packageOf(tweak: TweakDetails): PackagePreview | null {
-  const install = fixtures.driverInstalls[tweak.id]
-  const change = tweak.changes.find(
-    (c) => c.kind === "driverUpdate" && c.status === "pending"
-  )
-  if (!install || !change) return null
-  return {
-    ...install.package,
-    current: change.current ?? "no driver",
-    target: change.target ?? "",
-    closeFirst: install.requiresClosed.filter((name) => name === runningGame),
-    recheck: install.recheck.flatMap(
-      (id) => fixtures.tweaks.find((t) => t.id === id)?.title ?? []
-    ),
-  }
-}
-
-function planItem(tweak: TweakDetails): PlanItem {
-  const { id, title, category, requiresReboot } = tweak
-  return { id, title, category, requiresReboot, package: packageOf(tweak) }
-}
-
 const hasWork = (t: TweakDetails) =>
   t.state === "notApplied" || t.state === "partial"
 
@@ -223,6 +161,70 @@ const HISTORY_CHANGED =
 
 /** In-memory host used when the UI runs outside WebView2. Follows Zeroframe.Host's HostMethods. */
 export function createMockBridge(): Bridge {
+  // Query flags only the mock reads, to preview edge states in a browser:
+  // ?admin=0 runs as a standard user, ?restorePoint=fail makes every restore point fail, ?restart=fail has Windows
+  // refuse to restart, ?explorer=fail has Explorer not come back after Zeroframe restarts it, ?game=running has VALORANT
+  // open, which a driver install needs closed, ?installs=offline has neither Windows Update nor the Update Catalog reachable,
+  // ?account=other runs as another administrator than the signed-in user.
+  // In development, ?mock=1&checklist=empty shows a PC with no supported checklist results.
+  const flags = new URLSearchParams(
+    typeof window === "undefined" ? "" : window.location?.search
+  )
+  const elevated = flags.get("admin") !== "0"
+  /** OtherAccount.Notice, as the host words it. */
+  const otherAccount =
+    flags.get("account") === "other"
+      ? "Zeroframe runs as PC\\admin, not PC\\player, so your own settings are left out: they would change in PC\\admin's profile. Machine settings apply as usual."
+      : null
+  /** TweakEngine.ForAnotherAccount: the made-up journal's batches are the signed-in user's, so their own settings stay. */
+  const otherAccountUndo = otherAccount
+    ? "It changed player's own settings, and Zeroframe runs as admin: undo it while Zeroframe runs as player."
+    : null
+  const restorePointFails = flags.get("restorePoint") === "fail"
+  const restartFails = flags.get("restart") === "fail"
+  const explorerFails = flags.get("explorer") === "fail"
+  const runningGame =
+    flags.get("game") === "running" ? "VALORANT-Win64-Shipping" : null
+  const installsOffline = flags.get("installs") === "offline"
+  const emptyChecklist =
+    import.meta.env.DEV &&
+    flags.get("mock") === "1" &&
+    flags.get("checklist") === "empty"
+
+  /** ExplorerRestart.Run, as it reads when Explorer comes back or doesn't. */
+  function restartExplorer(): ExplorerRestartResult {
+    return explorerFails
+      ? {
+          restarted: false,
+          message:
+            "Explorer didn't start again. Sign out with Ctrl+Alt+Delete, then sign back in.",
+        }
+      : { restarted: true, message: "Explorer restarted to show the changes." }
+  }
+
+  /** Installs.Preview: what the tweak's pending driver install puts on the PC, from the list and the change; never asked of Windows Update or the Update Catalog. */
+  function packageOf(tweak: TweakDetails): PackagePreview | null {
+    const install = fixtures.driverInstalls[tweak.id]
+    const change = tweak.changes.find(
+      (c) => c.kind === "driverUpdate" && c.status === "pending"
+    )
+    if (!install || !change) return null
+    return {
+      ...install.package,
+      current: change.current ?? "no driver",
+      target: change.target ?? "",
+      closeFirst: install.requiresClosed.filter((name) => name === runningGame),
+      recheck: install.recheck.flatMap(
+        (id) => fixtures.tweaks.find((t) => t.id === id)?.title ?? []
+      ),
+    }
+  }
+
+  function planItem(tweak: TweakDetails): PlanItem {
+    const { id, title, category, requiresReboot } = tweak
+    return { id, title, category, requiresReboot, package: packageOf(tweak) }
+  }
+
   const checklist = emptyChecklist ? [] : fixtures.checklistItems
   const state: MockState = {
     tweaks: clone(fixtures.tweaks),

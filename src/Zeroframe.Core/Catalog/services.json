@@ -17,6 +17,20 @@
     "operations": [{ "kind": "service", "name": "MapsBroker", "start": "disabled", "stop": true }]
   },
   {
+    "id": "services.edge-background", "category": "services", "title": "Edge background run off", "description": "No Edge running after close",
+    "evidence": "recommended", "tier": "safe", "profiles": ["debloat", "competitive"],
+    "evidenceNote": "Stops Edge from pre-launching at sign-in (Startup Boost) and keeping background apps running after the last browser window closes.",
+    "undoNote": "Restores each value as it was, or removes it if it wasn't set.",
+    "sources": [
+      { "label": "Microsoft Edge policies (StartupBoostEnabled)", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#startupboostenabled" },
+      { "label": "Microsoft Edge policies (BackgroundModeEnabled)", "url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies#backgroundmodeenabled" }
+    ],
+    "operations": [
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "StartupBoostEnabled", "value": 0 },
+      { "kind": "registry", "hive": "HKLM", "path": "SOFTWARE\\Policies\\Microsoft\\Edge", "name": "BackgroundModeEnabled", "value": 0 }
+    ]
+  },
+  {
     "id": "services.search-indexing-off", "category": "services", "title": "Search indexing off", "description": "Slower file search",
     "evidence": "situational", "tier": "moderate", "profiles": ["competitive"],
     "askInSetup": true, "loses": "Fast search and file content search",

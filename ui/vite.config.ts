@@ -49,12 +49,17 @@ export default defineConfig({
     license: { fileName: "THIRD_PARTY_LICENSES.md" },
     rolldownOptions: {
       output: {
-        // React gets its own chunk, which keeps the app's below Vite's 500 kB warning. Both load at start.
+        // React and Effect get their own chunks, keeping the app chunk below Vite's 500 kB warning and giving Effect
+        // a stable chunk name instead of inheriting a lazy route's name.
         codeSplitting: {
           groups: [
             {
               name: "react",
               test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+            },
+            {
+              name: "effect",
+              test: /node_modules[\\/]effect[\\/]/,
             },
           ],
         },

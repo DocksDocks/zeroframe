@@ -19,7 +19,7 @@ namespace Zeroframe.Core.Platform.Windows;
 /// and the System log. Nothing here writes, needs admin or opens another process. Each read is cached for the instance's
 /// lifetime (System log queries aside), since several items look at the same thing: make a new instance to read again.
 /// </summary>
-public sealed class WindowsChecklistSources : IChecklistSources
+public sealed class WindowsChecklistSources : IChecklistSources, ISpeedDuplexReader
 {
     private const string Cimv2 = @"root\cimv2";
     private const string StandardCimv2 = @"root\StandardCimv2";
@@ -56,6 +56,7 @@ public sealed class WindowsChecklistSources : IChecklistSources
     private readonly Lazy<NvidiaDriverInfo?> _nvidiaDriver;
     private readonly Lazy<IReadOnlyList<InstalledProgram>> _programs = new(ReadPrograms);
     private readonly Lazy<NetworkLink?> _defaultRoute = new(ReadDefaultRoute);
+    private readonly ConcurrentDictionary<string, NetAdapterProperty?> _speedDuplex = new(StringComparer.OrdinalIgnoreCase);
 
     public WindowsChecklistSources()
     {
@@ -104,6 +105,8 @@ public sealed class WindowsChecklistSources : IChecklistSources
 
     public NetworkLink? DefaultRoute() => _defaultRoute.Value;
 
+    public NetAdapterProperty? SpeedDuplex(string adapter) => _speedDuplex.GetOrAdd(adapter, ReadSpeedDuplex);
+
     public IReadOnlyList<LoggedEvent> SystemEvents(string provider, IReadOnlyCollection<int> ids, TimeSpan within)
     {
         var now = DateTime.UtcNow;
@@ -134,15 +137,19 @@ public sealed class WindowsChecklistSources : IChecklistSources
 
     private static FirmwareInfo ReadFirmware()
     {
-        var bios = Wmi.Query(Cimv2, "SELECT SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS").FirstOrDefault();
-        var board = Wmi.Query(Cimv2, "SELECT Manufacturer, Product FROM Win32_BaseBoard").FirstOrDefault();
+        var bios = Wmi.Query(Cimv2, "SELECT SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS",
+                static o => (Version: Smbios(o["SMBIOSBIOSVersion"]), ReleaseDate: o["ReleaseDate"] as string))
+            .FirstOrDefault();
+        var board = Wmi.Query(Cimv2, "SELECT Manufacturer, Product FROM Win32_BaseBoard",
+                static o => (Maker: Smbios(o["Manufacturer"]), Product: Smbios(o["Product"])))
+            .FirstOrDefault();
         // ReleaseDate is a CIM datetime (yyyyMMddHHmmss.ffffff+zzz) WMI builds from the SMBIOS date, which has no time
         // or zone: converting it to local time would shift the day, so the date is taken as written.
-        var date = (bios?["ReleaseDate"] as string) is { Length: >= 8 } text
+        var date = bios.ReleaseDate is { Length: >= 8 } text
             && DateOnly.TryParseExact(text[..8], "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
                 ? day
                 : (DateOnly?)null;
-        return new FirmwareInfo(Smbios(bios?["SMBIOSBIOSVersion"]), date, Smbios(board?["Manufacturer"]), Smbios(board?["Product"]));
+        return new FirmwareInfo(bios.Version, date, board.Maker, board.Product);
     }
 
     private static BootFirmware ReadBootFirmware()
@@ -213,26 +220,34 @@ public sealed class WindowsChecklistSources : IChecklistSources
     }
 
     private static IReadOnlyList<MemoryModule> ReadMemory() =>
-        Wmi.Query(Cimv2, "SELECT Capacity FROM Win32_PhysicalMemory")
-            .Select(module => new MemoryModule(ULong(module["Capacity"])))
-            .ToList();
+        Wmi.Query(Cimv2, "SELECT Capacity FROM Win32_PhysicalMemory",
+            static module => new MemoryModule(ULong(module["Capacity"])));
 
     private static ProcessorInfo ReadProcessor()
     {
-        var sockets = Wmi.Query(Cimv2, "SELECT Name, NumberOfCores, NumberOfLogicalProcessors, VirtualizationFirmwareEnabled, VMMonitorModeExtensions FROM Win32_Processor");
-        var system = Wmi.Query(Cimv2, "SELECT HypervisorPresent, Manufacturer, Model FROM Win32_ComputerSystem").FirstOrDefault();
-        var virtualization = sockets.Select(s => s["VirtualizationFirmwareEnabled"] as bool?).ToList();
+        var sockets = Wmi.Query(Cimv2,
+            "SELECT Name, NumberOfCores, NumberOfLogicalProcessors, VirtualizationFirmwareEnabled, VMMonitorModeExtensions FROM Win32_Processor",
+            static s => (
+                Name: Trimmed(s["Name"]),
+                Cores: (int)UInt(s["NumberOfCores"]),
+                Logical: (int)UInt(s["NumberOfLogicalProcessors"]),
+                Virtualization: s["VirtualizationFirmwareEnabled"] as bool?,
+                Extensions: s["VMMonitorModeExtensions"] as bool?));
+        var system = Wmi.Query(Cimv2, "SELECT HypervisorPresent, Manufacturer, Model FROM Win32_ComputerSystem",
+                static s => (Hypervisor: s["HypervisorPresent"] is true, Maker: Trimmed(s["Manufacturer"]), Model: Trimmed(s["Model"])))
+            .FirstOrDefault();
+        var virtualization = sockets.Select(s => s.Virtualization).ToList();
         return new ProcessorInfo(
-            sockets.Select(s => Trimmed(s["Name"])).FirstOrDefault(n => n is not null) ?? "",
-            sockets.Sum(s => (int)UInt(s["NumberOfCores"])),
-            sockets.Sum(s => (int)UInt(s["NumberOfLogicalProcessors"])),
+            sockets.Select(s => s.Name).FirstOrDefault(n => n is not null) ?? "",
+            sockets.Sum(s => s.Cores),
+            sockets.Sum(s => s.Logical),
             // One socket whose firmware says no decides; yes needs every socket to say so.
             virtualization.Contains(false) ? false : virtualization.Count > 0 && virtualization.All(v => v == true) ? true : null,
-            system?["HypervisorPresent"] is true,
-            IsVirtualMachine(Trimmed(system?["Manufacturer"]), Trimmed(system?["Model"])))
+            system.Hypervisor,
+            IsVirtualMachine(system.Maker, system.Model))
         {
-            VirtualizationSupported = sockets.Count > 0 && sockets.All(s => s["VMMonitorModeExtensions"] is true) ? true
-                : sockets.Any(s => s["VMMonitorModeExtensions"] is false) ? false : null,
+            VirtualizationSupported = sockets.Count > 0 && sockets.All(s => s.Extensions is true) ? true
+                : sockets.Any(s => s.Extensions is false) ? false : null,
         };
     }
 
@@ -523,33 +538,72 @@ public sealed class WindowsChecklistSources : IChecklistSources
     {
         if (InternetInterface() is not { } index)
             return null;
-        var alias = Wmi.Query(StandardCimv2, $"SELECT InterfaceAlias FROM MSFT_NetIPInterface WHERE InterfaceIndex = {index}")
-            .Select(i => Trimmed(i["InterfaceAlias"]))
+        var alias = Wmi.Query(StandardCimv2, $"SELECT InterfaceAlias FROM MSFT_NetIPInterface WHERE InterfaceIndex = {index}",
+                static i => Trimmed(i["InterfaceAlias"]))
             .FirstOrDefault(a => a is not null) ?? $"Interface {index}";
-        var adapter = Wmi.Query(StandardCimv2,
-                "SELECT Name, InterfaceDescription, InstanceID, NdisPhysicalMedium, HardwareInterface, Virtual, MediaConnectState, ReceiveLinkSpeed, TransmitLinkSpeed, MediaDuplexState "
-                + $"FROM MSFT_NetAdapter WHERE InterfaceIndex = {index}")
-            .FirstOrDefault();
+        var adapters = Wmi.Query(StandardCimv2,
+            "SELECT Name, InterfaceDescription, InstanceID, NdisPhysicalMedium, HardwareInterface, Virtual, MediaConnectState, ReceiveLinkSpeed, TransmitLinkSpeed, MediaDuplexState "
+            + $"FROM MSFT_NetAdapter WHERE InterfaceIndex = {index}",
+            static o => (
+                Name: Trimmed(o["Name"]),
+                Description: Trimmed(o["InterfaceDescription"]),
+                InstanceId: Trimmed(o["InstanceID"]),
+                Medium: UInt(o["NdisPhysicalMedium"]),
+                Hardware: o["HardwareInterface"] is true && o["Virtual"] is not true,
+                Connected: UInt(o["MediaConnectState"]) == 1,
+                Receive: ULong(o["ReceiveLinkSpeed"]),
+                Transmit: ULong(o["TransmitLinkSpeed"]),
+                Duplex: UInt(o["MediaDuplexState"])));
         // A route through something NetAdapter doesn't list (some VPN and tunnel interfaces).
-        if (adapter is null)
+        if (adapters.Count == 0)
             return new NetworkLink(alias, "", 0, false, true, 0, 0, LinkDuplex.Unknown, null);
+        var adapter = adapters[0];
         return new NetworkLink(
-            Trimmed(adapter["Name"]) ?? alias,
-            Trimmed(adapter["InterfaceDescription"]) ?? "",
-            UInt(adapter["NdisPhysicalMedium"]),
-            adapter["HardwareInterface"] is true && adapter["Virtual"] is not true,
-            UInt(adapter["MediaConnectState"]) == 1,
-            ULong(adapter["ReceiveLinkSpeed"]),
-            ULong(adapter["TransmitLinkSpeed"]),
+            adapter.Name ?? alias,
+            adapter.Description ?? "",
+            adapter.Medium,
+            adapter.Hardware,
+            adapter.Connected,
+            adapter.Receive,
+            adapter.Transmit,
             // NET_IF_MEDIA_DUPLEX_STATE.
-            UInt(adapter["MediaDuplexState"]) switch
+            adapter.Duplex switch
             {
                 1 => LinkDuplex.Half,
                 2 => LinkDuplex.Full,
                 _ => LinkDuplex.Unknown,
             },
-            Trimmed(adapter["InstanceID"]) is { } instance ? Counters(instance) : null);
+            adapter.InstanceId is { } instance ? Counters(instance) : null);
     }
+
+    private static NetAdapterProperty? ReadSpeedDuplex(string adapter)
+    {
+        try
+        {
+            return Wmi.Query(StandardCimv2,
+                $"SELECT RegistryValue, ValidRegistryValues, DefaultRegistryValue FROM MSFT_NetAdapterAdvancedPropertySettingData WHERE Name = '{Wmi.Escape(adapter)}' AND RegistryKeyword = '*SpeedDuplex'",
+                o => new NetAdapterProperty(
+                    adapter,
+                    "*SpeedDuplex",
+                    JoinRegistryValue(o["RegistryValue"]),
+                    o["ValidRegistryValues"] as string[] ?? [],
+                    JoinRegistryValue(o["DefaultRegistryValue"]),
+                    null),
+                Wmi.Context(("AllProperties", true)))
+                .FirstOrDefault();
+        }
+        catch (Exception e) when (e is ManagementException or COMException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static string? JoinRegistryValue(object? value) => value switch
+    {
+        string[] items when items.Length > 0 => string.Join(",", items) is { Length: > 0 } joined ? joined : null,
+        string text when text.Length > 0 => text,
+        _ => null,
+    };
 
     /// <summary>The interface index Windows would send traffic to <paramref name="address"/> through; null when nothing routes there.</summary>
     private static unsafe uint? BestInterface(IPAddress address)
@@ -568,22 +622,25 @@ public sealed class WindowsChecklistSources : IChecklistSources
     {
         try
         {
-            using var stats = Wmi.Query(StandardCimv2,
+            return Wmi.Query<LinkCounters?>(StandardCimv2,
                 "SELECT SupportedStatistics, ReceivedPacketErrors, OutboundPacketErrors, ReceivedUnicastPackets, ReceivedMulticastPackets, ReceivedBroadcastPackets, "
-                + $"SentUnicastPackets, SentMulticastPackets, SentBroadcastPackets FROM MSFT_NetAdapterStatisticsSettingData WHERE InstanceID = '{Wmi.Escape(adapterInstance)}'")
+                + $"SentUnicastPackets, SentMulticastPackets, SentBroadcastPackets FROM MSFT_NetAdapterStatisticsSettingData WHERE InstanceID = '{Wmi.Escape(adapterInstance)}'",
+                static stats =>
+                {
+                    const uint required = ReceiveFramesCounted | SendFramesCounted | ReceiveErrorsCounted | SendErrorsCounted;
+                    if ((UInt(stats["SupportedStatistics"]) & required) != required
+                        || stats["ReceivedPacketErrors"] is not { } receiveErrors || stats["OutboundPacketErrors"] is not { } sendErrors
+                        || stats["ReceivedUnicastPackets"] is not { } receivedUnicast || stats["ReceivedMulticastPackets"] is not { } receivedMulticast
+                        || stats["ReceivedBroadcastPackets"] is not { } receivedBroadcast
+                        || stats["SentUnicastPackets"] is not { } sentUnicast || stats["SentMulticastPackets"] is not { } sentMulticast
+                        || stats["SentBroadcastPackets"] is not { } sentBroadcast)
+                        return null;
+                    return new LinkCounters(
+                        ULong(receiveErrors), ULong(sendErrors),
+                        (UInt128)ULong(receivedUnicast) + ULong(receivedMulticast) + ULong(receivedBroadcast),
+                        (UInt128)ULong(sentUnicast) + ULong(sentMulticast) + ULong(sentBroadcast));
+                })
                 .FirstOrDefault();
-            const uint required = ReceiveFramesCounted | SendFramesCounted | ReceiveErrorsCounted | SendErrorsCounted;
-            if (stats is null || (UInt(stats["SupportedStatistics"]) & required) != required
-                || stats["ReceivedPacketErrors"] is not { } receiveErrors || stats["OutboundPacketErrors"] is not { } sendErrors
-                || stats["ReceivedUnicastPackets"] is not { } receivedUnicast || stats["ReceivedMulticastPackets"] is not { } receivedMulticast
-                || stats["ReceivedBroadcastPackets"] is not { } receivedBroadcast
-                || stats["SentUnicastPackets"] is not { } sentUnicast || stats["SentMulticastPackets"] is not { } sentMulticast
-                || stats["SentBroadcastPackets"] is not { } sentBroadcast)
-                return null;
-            return new LinkCounters(
-                ULong(receiveErrors), ULong(sendErrors),
-                (UInt128)ULong(receivedUnicast) + ULong(receivedMulticast) + ULong(receivedBroadcast),
-                (UInt128)ULong(sentUnicast) + ULong(sentMulticast) + ULong(sentBroadcast));
         }
         catch (Exception e) when (e is ManagementException or COMException or UnauthorizedAccessException)
         {

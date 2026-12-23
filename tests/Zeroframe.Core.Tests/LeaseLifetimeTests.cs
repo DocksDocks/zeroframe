@@ -10,15 +10,39 @@ using Zeroframe.Core.Tests.Fakes;
 
 namespace Zeroframe.Core.Tests;
 
-public sealed class LeaseLifetimeTests : IDisposable
+public abstract class LeaseLifetimeTestBase : IDisposable
 {
-    private readonly TempDatabase _database = new();
-    private readonly FakeClock _clock = new();
-    private ChangeLease Lease() => new(_database.Database, _clock);
-    private static LeaseRequest Request(LeasePurpose purpose = LeasePurpose.Apply, params string[] resources) => new("lifetime", purpose, resources);
-    private string Sidecar => _database.FilePath + LeaseOwnerFile.Suffix;
+    internal readonly TempDatabase _database = new();
+    internal readonly FakeClock _clock = new();
+    protected ChangeLease Lease() => new(_database.Database, _clock);
+    protected static LeaseRequest Request(LeasePurpose purpose = LeasePurpose.Apply, params string[] resources) => new("lifetime", purpose, resources);
+    protected string Sidecar => _database.FilePath + LeaseOwnerFile.Suffix;
 
     public void Dispose() => _database.Dispose();
+
+    /// <summary>The crashed child's lease, busy past its expiry: only a handle on its lock file keeps it so.</summary>
+    internal static Func<LeaseResult, bool> BusyPastExpiry(LeaseProcessFixture child) =>
+        result => result is LeaseResult.Busy busy && busy.Holder == child.Holder;
+
+    protected void Execute(string sql)
+    {
+        using var connection = _database.Database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    protected object? Scalar(string sql)
+    {
+        using var connection = _database.Database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return command.ExecuteScalar();
+    }
+}
+
+public sealed class LeaseLifetimeTests : LeaseLifetimeTestBase
+{
 
     [Theory]
     [InlineData(LeasePurpose.Apply)]
@@ -235,7 +259,10 @@ public sealed class LeaseLifetimeTests : IDisposable
             Directory.Delete(Sidecar);
         }
     }
+}
 
+public sealed class LeaseProcessTerminationTests : LeaseLifetimeTestBase
+{
     [Fact]
     public async Task Terminating_only_the_owned_child_releases_its_handle_but_keeps_the_committed_row()
     {
@@ -256,7 +283,10 @@ public sealed class LeaseLifetimeTests : IDisposable
         using var next = Assert.IsType<LeaseResult.Acquired>(Eventually.WhileHeld(() => Lease().TryAcquire(Request()), BusyPastExpiry(child))).Owner;
         Assert.NotEqual(child.Holder, next.Holder);
     }
+}
 
+public sealed class LeaseProcessExpiryTests : LeaseLifetimeTestBase
+{
     [Fact]
     public async Task A_dead_process_leaves_its_row_busy_until_timestamp_expiry_and_busy_checks_do_not_leak_a_handle()
     {
@@ -270,7 +300,10 @@ public sealed class LeaseLifetimeTests : IDisposable
         using var next = Assert.IsType<LeaseResult.Acquired>(Eventually.WhileHeld(() => Lease().TryAcquire(Request()), BusyPastExpiry(child))).Owner;
         Assert.Equal(next.Holder, Lease().Current()?.Holder);
     }
+}
 
+public sealed class LeaseProcessDisposalTests : LeaseLifetimeTestBase
+{
     [Fact]
     public async Task Normal_child_disposal_releases_ownership_without_waiting_for_expiry()
     {
@@ -280,26 +313,6 @@ public sealed class LeaseLifetimeTests : IDisposable
         // The child has exited and its row is gone, so a handle left on its file is another program's: the lease refuses a lock
         // file held without a lease row, and the acquisition runs again while it does.
         using var next = Assert.IsType<LeaseResult.Acquired>(Eventually.WhileHeld(() => Lease().TryAcquire(Request()))).Owner;
-    }
-
-    /// <summary>The crashed child's lease, busy past its expiry: only a handle on its lock file keeps it so.</summary>
-    private static Func<LeaseResult, bool> BusyPastExpiry(LeaseProcessFixture child) =>
-        result => result is LeaseResult.Busy busy && busy.Holder == child.Holder;
-
-    private void Execute(string sql)
-    {
-        using var connection = _database.Database.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        command.ExecuteNonQuery();
-    }
-
-    private object? Scalar(string sql)
-    {
-        using var connection = _database.Database.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        return command.ExecuteScalar();
     }
 }
 

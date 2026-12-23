@@ -28,17 +28,21 @@ public sealed partial class ChecklistCatalog
 
     public ChecklistEntry? Find(string id) => _byId.GetValueOrDefault(id);
 
+    private static readonly Lazy<ChecklistCatalog> Embedded = new(LoadEmbeddedCore);
+
     /// <summary>
     /// Loads the entries embedded in this assembly. Throws when one fails validation or a game module's id is a core section.
     /// </summary>
-    public static ChecklistCatalog LoadEmbedded()
+    public static ChecklistCatalog LoadEmbedded() => Embedded.Value;
+
+    private static ChecklistCatalog LoadEmbeddedCore()
     {
         var assembly = typeof(ChecklistCatalog).Assembly;
         var entries = assembly.GetManifestResourceNames()
             .Where(n => n.StartsWith(ResourcePrefix, StringComparison.Ordinal) && n.EndsWith(".json", StringComparison.Ordinal))
             .Order(StringComparer.Ordinal)
             .SelectMany(n => Parse(assembly, n))
-            .ToList();
+            .ToArray();
         var catalog = new ChecklistCatalog(entries);
         List<string> errors = [.. ModuleRefusals(GameModules.All), .. catalog.Validate()];
         return errors.Count == 0

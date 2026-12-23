@@ -31,7 +31,7 @@ public sealed partial class WindowsDeviceDrivers : IDeviceDrivers
     private static readonly char[] InvalidFileNameCharacters = Path.GetInvalidFileNameChars();
 
     /// <summary>Where <see cref="Export"/> keeps Zeroframe's copies of drivers, locked to administrators like the journal.</summary>
-    public static string ExportRoot { get; } = Path.Combine(SecureDirectory.DefaultDataDirectory, "drivers");
+    public static string ExportRoot => DriverExportPaths.ExportRoot;
 
     private static string InfFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF");
 
@@ -306,8 +306,7 @@ public sealed partial class WindowsDeviceDrivers : IDeviceDrivers
     internal static string[] InstallArguments(string exportedInf) => ["/add-driver", ExportedInf(exportedInf), "/install"];
 
     /// <summary>The folder directly under <see cref="ExportRoot"/> that holds a copy <see cref="Export"/> made.</summary>
-    internal static string ExportFolder(string exportedInf) =>
-        Path.Combine(ExportRoot, Path.GetRelativePath(ExportRoot, ExportedInf(exportedInf)).Split(Path.DirectorySeparatorChar)[0]);
+    internal static string ExportFolder(string exportedInf) => DriverExportPaths.ExportFolder(exportedInf);
 
     /// <summary>A third party's package by its published name, e.g. oem16.inf: never an inbox INF, a path, a wildcard or a flag.</summary>
     private static string OemName(string publishedName) =>
@@ -316,23 +315,10 @@ public sealed partial class WindowsDeviceDrivers : IDeviceDrivers
             : throw new ArgumentException($"\"{publishedName}\" isn't a third party's driver package (oemNN.inf).", nameof(publishedName));
 
     /// <summary>An INF in a folder under <see cref="ExportRoot"/>, the only kind Zeroframe adds to the store.</summary>
-    private static string ExportedInf(string path)
-    {
-        var full = UnderExportRoot(path);
-        return full.EndsWith(".inf", StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(full)!.Length > ExportRoot.Length
-            ? full
-            : throw new ArgumentException($"{path} isn't one of Zeroframe's copies of a driver.", nameof(path));
-    }
+    private static string ExportedInf(string path) => DriverExportPaths.ExportedInf(path);
 
     /// <summary>A full path under <see cref="ExportRoot"/>, without wildcards or alternate data streams.</summary>
-    internal static string UnderExportRoot(string path)
-    {
-        var full = Path.IsPathFullyQualified(path) ? Path.GetFullPath(path) : "";
-        return full.StartsWith(ExportRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-            && full.IndexOfAny(['*', '?']) < 0 && full.IndexOf(':', 2) < 0
-            ? full
-            : throw new ArgumentException($"{path} isn't in Zeroframe's folder for copies of drivers.", nameof(path));
-    }
+    internal static string UnderExportRoot(string path) => DriverExportPaths.UnderExportRoot(path);
 
     /// <summary>Refuses a path through a link, which could lead pnputil or a delete out of Zeroframe's folder.</summary>
     internal static void RequireNoLinks(string path)

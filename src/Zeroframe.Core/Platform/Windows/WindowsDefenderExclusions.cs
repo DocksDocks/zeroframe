@@ -9,8 +9,12 @@ public sealed class WindowsDefenderExclusions(bool elevated) : IDefenderExclusio
     // What Get-MpPreference lists in place of the exclusions when the caller does not have permission to see them.
     private const string HiddenMarker = "N/A";
 
+    private IReadOnlyList<string>? _paths;
+
     public IReadOnlyList<string> GetPaths()
     {
+        if (_paths is not null)
+            return _paths;
         if (!elevated)
             throw new UnauthorizedAccessException("Defender shows its exclusions only to admins.");
         var paths = PowerShellRunner.RunJson<string[]>(
@@ -18,10 +22,30 @@ public sealed class WindowsDefenderExclusions(bool elevated) : IDefenderExclusio
         // HideExclusionsFromLocalAdmins (Defender CSP) hides them from admins too.
         if (paths.Any(p => p.StartsWith(HiddenMarker, StringComparison.Ordinal)))
             throw new InvalidOperationException("Defender hides its exclusions on this PC.");
-        return paths;
+        return _paths = paths;
     }
 
-    public void AddPath(string path) => PowerShellRunner.Run($"Add-MpPreference -ExclusionPath {PowerShellRunner.Quote(path)}");
+    public void AddPath(string path)
+    {
+        try
+        {
+            PowerShellRunner.Run($"Add-MpPreference -ExclusionPath {PowerShellRunner.Quote(path)}");
+        }
+        finally
+        {
+            _paths = null;
+        }
+    }
 
-    public void RemovePath(string path) => PowerShellRunner.Run($"Remove-MpPreference -ExclusionPath {PowerShellRunner.Quote(path)}");
+    public void RemovePath(string path)
+    {
+        try
+        {
+            PowerShellRunner.Run($"Remove-MpPreference -ExclusionPath {PowerShellRunner.Quote(path)}");
+        }
+        finally
+        {
+            _paths = null;
+        }
+    }
 }

@@ -30,8 +30,11 @@ public sealed class LeaseHold : IDisposable
     private readonly IReadOnlySet<string> _held;
     private readonly IReadOnlyDictionary<string, string> _why;
     private readonly IReadOnlyDictionary<string, string> _undo;
+    private readonly TimeProvider _time;
     private readonly ITimer _timer;
     private readonly Lock _gate = new();
+    private DateTimeOffset _lastRenewedUtc;
+    private long _lastRenewedTick;
     private bool _disposed;
     private bool _lost;
 
@@ -42,7 +45,10 @@ public sealed class LeaseHold : IDisposable
         _held = held;
         _why = why;
         _undo = undo;
-        _timer = (time ?? TimeProvider.System).CreateTimer(_ => Renew(), null, ChangeLease.RenewEvery, ChangeLease.RenewEvery);
+        _time = time ?? TimeProvider.System;
+        _lastRenewedUtc = _time.GetUtcNow();
+        _lastRenewedTick = _time.GetTimestamp();
+        _timer = _time.CreateTimer(_ => Renew(), null, ChangeLease.RenewEvery, ChangeLease.RenewEvery);
     }
 
     /// <summary>The immutable name of this acquisition; it is never replaced by reacquisition.</summary>
@@ -168,7 +174,10 @@ public sealed class LeaseHold : IDisposable
                 return;
             try
             {
-                _lost = !_owner.Renew();
+                if (_owner.Renew())
+                    MarkRenewed();
+                else
+                    _lost = true;
             }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
@@ -183,13 +192,43 @@ public sealed class LeaseHold : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_lost || !_owner.Renew())
+            if (_lost)
+                throw Lost();
+            bool owned;
+            if (NeedsRenewal())
+            {
+                owned = _owner.Renew();
+                if (owned)
+                    MarkRenewed();
+            }
+            else
+            {
+                owned = _owner.VerifyOwned();
+            }
+            if (!owned)
             {
                 _lost = true;
-                throw new IOException("The change lease metadata was lost or changed; refusing further changes. Close this run and try again.");
+                throw Lost();
             }
         }
     }
+
+    private bool NeedsRenewal()
+    {
+        var utcElapsed = _time.GetUtcNow() - _lastRenewedUtc;
+        if (utcElapsed >= ChangeLease.RenewEvery || utcElapsed < TimeSpan.Zero)
+            return true;
+        return _time.GetElapsedTime(_lastRenewedTick) >= ChangeLease.RenewEvery;
+    }
+
+    private void MarkRenewed()
+    {
+        _lastRenewedUtc = _time.GetUtcNow();
+        _lastRenewedTick = _time.GetTimestamp();
+    }
+
+    private static IOException Lost() =>
+        new("The change lease metadata was lost or changed; refusing further changes. Close this run and try again.");
 
     /// <summary>Takes the lease for the keys no open session claims; those it does claim come back as held.</summary>
     private static (ChangeLeaseOwner Owner, HashSet<string> Held) Take(ZeroframeDatabase database, string holder,

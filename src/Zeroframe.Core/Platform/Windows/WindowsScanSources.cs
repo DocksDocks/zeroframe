@@ -3,7 +3,6 @@ using System.Globalization;
 using System.Management;
 using System.Security;
 using System.ServiceProcess;
-using System.Text.Json;
 using Microsoft.Win32;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Scan;
@@ -17,12 +16,6 @@ public sealed class WindowsScanSources : IScanSources
 
     private sealed record BootRow(uint Type, bool? Boolean, string? Integer);
 
-    private sealed record TpmRow(string SpecVersion, bool Enabled, bool Activated);
-
-    private sealed record BindingRow(string ComponentId, string DisplayName, string Kind, bool Enabled);
-
-    private sealed record AdapterRow(string Name, string Description, BindingRow[] Bindings);
-
     public IReadOnlyDictionary<string, string> SystemMitigations() =>
         PowerShellRunner.RunJson<Dictionary<string, string>>("""
             $m = Get-ProcessMitigation -System
@@ -32,13 +25,30 @@ public sealed class WindowsScanSources : IScanSources
               'Sehop.Enable' = "$($m.Sehop.Enable)"; 'Heap.TerminateOnError' = "$($m.Heap.TerminateOnError)" }
             """);
 
-    public IReadOnlyDictionary<string, string> TcpAutoTuning() =>
-        PowerShellRunner.RunJson<Dictionary<string, string>>("""
-            $map = @{}
-            # Disabled is enum value 0, so test for null rather than truthiness.
-            Get-NetTCPSetting | Where-Object { $null -ne $_.AutoTuningLevelLocal } | ForEach-Object { $map[$_.SettingName] = "$($_.AutoTuningLevelLocal)" }
-            ConvertTo-Json -Compress -InputObject $map
-            """);
+    public IReadOnlyDictionary<string, string> TcpAutoTuning()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Disabled is enum value 0, so test for null rather than truthiness.
+        foreach (var (name, level) in Wmi.Query(@"root\StandardCimv2",
+            "SELECT SettingName, AutoTuningLevelLocal FROM MSFT_NetTCPSetting",
+            static o => (Name: o["SettingName"] as string, Level: o["AutoTuningLevelLocal"])))
+        {
+            if (name is not null && level is not null)
+                map[name] = FormatAutoTuningLevel(Convert.ToByte(level, CultureInfo.InvariantCulture));
+        }
+        return map;
+    }
+
+    // NetTCPSetting.AutoTuningLevelLocal enum from MSFT_NetTCPSetting.cdxml.
+    internal static string FormatAutoTuningLevel(byte value) => value switch
+    {
+        0 => "Disabled",
+        1 => "HighlyRestricted",
+        2 => "Restricted",
+        3 => "Normal",
+        4 => "Experimental",
+        _ => value.ToString(CultureInfo.InvariantCulture),
+    };
 
     public IReadOnlyList<BootElement> BootElements(IReadOnlyCollection<uint> types)
     {
@@ -66,17 +76,14 @@ public sealed class WindowsScanSources : IScanSources
             .ToList();
     }
 
-    public TpmInfo? Tpm()
-    {
-        var json = PowerShellRunner.Run("""
-            $t = Get-CimInstance -Namespace root\cimv2\security\microsofttpm -ClassName Win32_Tpm
-            if ($null -eq $t) { 'null' } else {
-              ConvertTo-Json -Compress -InputObject @{ specVersion = "$($t.SpecVersion)"; enabled = [bool]$t.IsEnabled_InitialValue; activated = [bool]$t.IsActivated_InitialValue } }
-            """).Trim();
-        return JsonSerializer.Deserialize<TpmRow?>(json, ZeroframeJson.Options) is { } row
-            ? new TpmInfo(row.SpecVersion, row.Enabled, row.Activated)
-            : null;
-    }
+    public TpmInfo? Tpm() =>
+        Wmi.Query(@"root\cimv2\security\microsofttpm",
+            "SELECT SpecVersion, IsEnabled_InitialValue, IsActivated_InitialValue FROM Win32_Tpm",
+            static o => new TpmInfo(
+                o["SpecVersion"] as string ?? "",
+                o["IsEnabled_InitialValue"] is true,
+                o["IsActivated_InitialValue"] is true))
+            .FirstOrDefault();
 
     public IReadOnlyList<DriverInfo> Drivers()
     {
@@ -255,18 +262,24 @@ public sealed class WindowsScanSources : IScanSources
     {
         if (WindowsChecklistSources.InternetInterface() is not { } index)
             return null;
-        // -AllBindings includes the hidden ones (WFP and NDIS capture filters, say) that the adapter's Networking tab leaves
-        // out. Matched by description rather than passed as -Name, which takes wildcards.
-        var json = PowerShellRunner.Run($$"""
-            $adapter = Get-NetAdapter -InterfaceIndex {{index}} -IncludeHidden -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($null -eq $adapter) { 'null' } else {
-              $bindings = @(Get-NetAdapterBinding -AllBindings -IncludeHidden | Where-Object { $_.InterfaceDescription -eq $adapter.InterfaceDescription } | ForEach-Object {
-                @{ componentId = "$($_.ComponentID)"; displayName = "$($_.DisplayName)"; kind = "$($_.ComponentClassName)"; enabled = [bool]$_.Enabled } })
-              ConvertTo-Json -Compress -Depth 4 -InputObject @{ name = "$($adapter.Name)"; description = "$($adapter.InterfaceDescription)"; bindings = $bindings } }
-            """).Trim();
-        return JsonSerializer.Deserialize<AdapterRow?>(json, ZeroframeJson.Options) is { } row
-            ? new AdapterBindings(row.Name, row.Description, [.. row.Bindings.Select(b => new NetworkBinding(b.ComponentId, b.DisplayName, b.Kind, b.Enabled))])
-            : null;
+        var adapters = Wmi.Query(@"root\StandardCimv2",
+            $"SELECT Name, InterfaceDescription FROM MSFT_NetAdapter WHERE InterfaceIndex = {index}",
+            static o => (Name: o["Name"] as string ?? "", Description: o["InterfaceDescription"] as string ?? ""),
+            Wmi.Context(("IncludeHidden", true)));
+        if (adapters.Count == 0)
+            return null;
+        var adapter = adapters[0];
+        // IncludeHidden + AllBindings match Get-NetAdapterBinding -AllBindings -IncludeHidden, which includes the hidden
+        // bindings (WFP and NDIS capture filters, say) that the adapter's Networking tab leaves out.
+        var bindings = Wmi.Query(@"root\StandardCimv2",
+            $"SELECT ComponentID, DisplayName, ComponentClassName, Enabled FROM MSFT_NetAdapterBindingSettingData WHERE InterfaceDescription = '{Wmi.Escape(adapter.Description)}'",
+            static o => new NetworkBinding(
+                o["ComponentID"] as string ?? "",
+                o["DisplayName"] as string ?? "",
+                o["ComponentClassName"] as string ?? "",
+                o["Enabled"] is true),
+            Wmi.Context(("IncludeHidden", true), ("AllBindings", true)));
+        return new AdapterBindings(adapter.Name, adapter.Description, bindings);
     }
 
     public IReadOnlyList<DisplayInfo> Displays() => WindowsDisplays.Read();
@@ -274,8 +287,7 @@ public sealed class WindowsScanSources : IScanSources
     public bool? MemoryIntegrityRunning() => WindowsSystemInfo.MemoryIntegrityRunning();
 
     public DateTimeOffset LastBoot() =>
-        Wmi.Query(@"root\cimv2", "SELECT LastBootUpTime FROM Win32_OperatingSystem")
-            .Select(o => o["LastBootUpTime"] as string)
+        Wmi.Query(@"root\cimv2", "SELECT LastBootUpTime FROM Win32_OperatingSystem", static o => o["LastBootUpTime"] as string)
             .FirstOrDefault(t => !string.IsNullOrWhiteSpace(t)) is { } text
             // A DMTF datetime, converted to this PC's time zone.
             ? new DateTimeOffset(ManagementDateTimeConverter.ToDateTime(text))

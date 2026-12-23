@@ -1,8 +1,16 @@
+using System.Collections.Frozen;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Zeroframe.Core.Platform;
 
 namespace Zeroframe.Core.Model;
+
+/// <summary>Id prefixes reserved for tweaks generated outside the core catalog (scanner fixes and game session actions).</summary>
+public static class TweakPrefixes
+{
+    public const string Scan = "scan.";
+    public const string Session = "session.";
+}
 
 public enum Evidence { Measured, Recommended, Situational, Harmful }
 
@@ -71,7 +79,16 @@ public sealed record Tweak
 [JsonDerivedType(typeof(ServiceStopOp), "serviceStop")]
 [JsonDerivedType(typeof(PnpDeviceOp), "pnpDevice")]
 [JsonDerivedType(typeof(UpdatePauseOp), "updatePause")]
-public abstract record Operation;
+public abstract record Operation
+{
+    private static readonly FrozenDictionary<Type, string> KindMap =
+        typeof(Operation).GetCustomAttributes<JsonDerivedTypeAttribute>()
+            .Where(a => a.TypeDiscriminator is string)
+            .ToFrozenDictionary(a => a.DerivedType, a => (string)a.TypeDiscriminator!);
+
+    [JsonIgnore]
+    public string Kind => KindMap.TryGetValue(GetType(), out var kind) ? kind : GetType().Name;
+}
 
 /// <summary>
 /// Marker: the operation downloads and installs software. Only a run with ApplyOptions.AllowInstalls makes it, after the
@@ -361,6 +378,9 @@ public sealed record NvidiaSettingOp : Operation
     /// </summary>
     public NvidiaReplacedValue? Replaces { get; init; }
 }
+
+/// <summary>Observable identity of the scoped application bindings. NVAPI doesn't expose a persistent profile ID.</summary>
+public sealed record NvidiaAppTarget(string Profile, bool ProfilePredefined, string Bindings = "", int Version = 0);
 
 /// <summary>A user value that a scan saw in a program profile, which the driver certified for that program.</summary>
 /// <param name="Target">The whole identity of the profile as the driver certified it: its name, its predefined flag and its programs.</param>

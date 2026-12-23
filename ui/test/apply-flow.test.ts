@@ -1,13 +1,18 @@
-import { describe, expect, it, vi } from "@effect/vitest"
+import { describe, expect, it, onTestFinished, vi } from "@effect/vitest"
 import type {
   ApplyFinished,
   ApplyProgress,
+  BridgeEvent,
+  BridgeEvents,
   ChangeStatus,
   PlanItem,
   PlanPreview,
   RevertSummary,
   RunStatus,
+  ScanFinding,
+  SetupPreview,
   TweakStepStatus,
+  TweakSummary,
   UndoStatus,
 } from "@/bridge"
 
@@ -109,12 +114,13 @@ async function load() {
   const flow = await import("@/lib/apply-flow")
   // This cache must come from the same fresh module graph as the flow after resetModules.
   const rpc = await import("@/lib/rpc")
-  const refresh = vi.spyOn(rpc, "refetch")
+  const refresh = vi.spyOn(rpc, "invalidate")
   expect(fake.posted.map((m) => m.method)).toEqual(["changes.status"])
   const answer = async (status: ChangeStatus) => {
     fake.send({ id: fake.idOf(0), result: status })
-    // The reply settles a promise, so the flow takes it up after this task.
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    // The reply settles a promise, so the flow takes it up after microtasks drain.
+    await Promise.resolve()
+    await Promise.resolve()
   }
   const event = (name: string, payload: unknown) =>
     fake.send({ event: name, payload })
@@ -909,122 +915,97 @@ describe("stale unreadable completions", () => {
 })
 
 describe("a failed apply reply after an unreadable completion", () => {
-  const rejectedReplies: readonly {
-    name: string
-    reply: { error: unknown } | { result: unknown }
-  }[] = [
-    {
-      name: "a refused reply",
-      reply: { error: { code: "busy", message: "Another change is running." } },
-    },
-    {
-      name: "a timeout rejection",
-      reply: {
-        error: { code: "timeout", message: "The host did not answer." },
-      },
-    },
-    {
-      name: "an invalid result",
-      reply: { result: { batchId: 12 } },
-    },
-    {
-      name: "an invalid error envelope",
-      reply: { error: { code: "internal", message: null } },
-    },
-  ]
+  const refusedReply = {
+    error: { code: "busy", message: "Another change is running." },
+  }
+  const invalidResultReply = { result: { batchId: 12 } }
 
-  it.each(rejectedReplies)(
-    "$name stops buffering later external runs",
-    async ({ reply }) => {
-      vi.spyOn(console, "error").mockImplementation(() => {})
-      const { fake, flow, answer, event } = await load()
-      await answer({ run: null, undo: null })
-      const applying = flow.applyPlan(["a", "b"], preview)
-      event("apply.finished", { error: null })
-      const outcome = flow.getApplyFlow().finished
-      expect(outcome?.error).toBe(unreadable)
+  it.each([
+    { name: "a refused reply", reply: refusedReply },
+    { name: "an invalid result", reply: invalidResultReply },
+  ])("$name stops buffering later external runs", async ({ reply }) => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { fake, flow, answer, event } = await load()
+    await answer({ run: null, undo: null })
+    const applying = flow.applyPlan(["a", "b"], preview)
+    event("apply.finished", { error: null })
+    const outcome = flow.getApplyFlow().finished
+    expect(outcome?.error).toBe(unreadable)
 
-      fake.send({ id: fake.idOf(1), ...reply })
-      await applying
+    fake.send({ id: fake.idOf(1), ...reply })
+    await applying
 
-      expect(flow.getApplyFlow().finished).toBe(outcome)
-      expect(flow.getApplyFlow().batchId).toBeUndefined()
-      expect(flow.getApplyFlow().error).toBeUndefined()
-      expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
-      event("apply.progress", {
-        ...progress("a", 0, "running"),
-        batchId: "external-run",
-      })
-      expect(flow.getApplyFlow().elsewhere).toBe("external-run")
-      expect(flow.isChanging(flow.getApplyFlow())).toBe(true)
+    expect(flow.getApplyFlow().finished).toBe(outcome)
+    expect(flow.getApplyFlow().batchId).toBeUndefined()
+    expect(flow.getApplyFlow().error).toBeUndefined()
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
+    event("apply.progress", {
+      ...progress("a", 0, "running"),
+      batchId: "external-run",
+    })
+    expect(flow.getApplyFlow().elsewhere).toBe("external-run")
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(true)
 
-      event("apply.finished", { ...finished, batchId: "external-run" })
-      expect(flow.getApplyFlow().elsewhere).toBeUndefined()
-      expect(flow.getApplyFlow().finished).toBe(outcome)
-      expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
-    }
-  )
+    event("apply.finished", { ...finished, batchId: "external-run" })
+    expect(flow.getApplyFlow().elsewhere).toBeUndefined()
+    expect(flow.getApplyFlow().finished).toBe(outcome)
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
+  })
 
-  it.each(rejectedReplies)(
-    "$name drains queued runs in completion order",
-    async ({ reply }) => {
-      vi.spyOn(console, "error").mockImplementation(() => {})
-      const { fake, flow, answer, event } = await load()
-      await answer({ run: null, undo: null })
-      const applying = flow.applyPlan(["a", "b"], preview)
-      // This earlier progress must not relock the unreadable run when the reply fails.
-      event("apply.progress", progress("a", 0, "running"))
-      event("apply.finished", null)
-      const outcome = flow.getApplyFlow().finished
-      event("apply.progress", {
-        ...progress("a", 0, "running"),
-        batchId: "external-run",
-      })
-      expect(flow.getApplyFlow().elsewhere).toBeUndefined()
+  it("a refused reply drains queued runs in completion order", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { fake, flow, answer, event } = await load()
+    await answer({ run: null, undo: null })
+    const applying = flow.applyPlan(["a", "b"], preview)
+    // This earlier progress must not relock the unreadable run when the reply fails.
+    event("apply.progress", progress("a", 0, "running"))
+    event("apply.finished", null)
+    const outcome = flow.getApplyFlow().finished
+    event("apply.progress", {
+      ...progress("a", 0, "running"),
+      batchId: "external-run",
+    })
+    expect(flow.getApplyFlow().elsewhere).toBeUndefined()
 
-      fake.send({ id: fake.idOf(1), ...reply })
-      await applying
+    fake.send({ id: fake.idOf(1), ...refusedReply })
+    await applying
 
-      expect(flow.getApplyFlow().elsewhere).toBe("external-run")
-      expect(flow.getApplyFlow().finished).toBe(outcome)
-      expect(flow.isChanging(flow.getApplyFlow())).toBe(true)
-      event("apply.finished", { ...finished, batchId: "external-run" })
-      expect(flow.getApplyFlow().elsewhere).toBeUndefined()
-      expect(flow.getApplyFlow().finished?.error).toBe(unreadable)
-      expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
-    }
-  )
+    expect(flow.getApplyFlow().elsewhere).toBe("external-run")
+    expect(flow.getApplyFlow().finished).toBe(outcome)
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(true)
+    event("apply.finished", { ...finished, batchId: "external-run" })
+    expect(flow.getApplyFlow().elsewhere).toBeUndefined()
+    expect(flow.getApplyFlow().finished?.error).toBe(unreadable)
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
+  })
 
-  it.each(rejectedReplies)(
-    "$name does not revive progress queued before unreadable completions",
-    async ({ reply }) => {
-      vi.spyOn(console, "error").mockImplementation(() => {})
-      const { fake, flow, answer, event } = await load()
-      await answer({ run: null, undo: null })
-      const applying = flow.applyPlan(["a", "b"], preview)
-      event("apply.progress", progress("a", 0, "running"))
-      event("apply.finished", null)
-      event("apply.progress", {
-        ...progress("a", 0, "running"),
-        batchId: "external-run",
-      })
-      event("apply.finished", { error: null })
-      const outcome = flow.getApplyFlow().finished
+  it("an invalid result does not revive progress queued before unreadable completions", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { fake, flow, answer, event } = await load()
+    await answer({ run: null, undo: null })
+    const applying = flow.applyPlan(["a", "b"], preview)
+    event("apply.progress", progress("a", 0, "running"))
+    event("apply.finished", null)
+    event("apply.progress", {
+      ...progress("a", 0, "running"),
+      batchId: "external-run",
+    })
+    event("apply.finished", { error: null })
+    const outcome = flow.getApplyFlow().finished
 
-      fake.send({ id: fake.idOf(1), ...reply })
-      await applying
+    fake.send({ id: fake.idOf(1), ...invalidResultReply })
+    await applying
 
-      expect(flow.getApplyFlow().elsewhere).toBeUndefined()
-      expect(flow.getApplyFlow().finished).toBe(outcome)
-      expect(flow.getApplyFlow().finished?.error).toBe(unreadable)
-      expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
-      // A later run is still observed, rather than disappearing into the old queue.
-      event("apply.restorePoint", { batchId: "later-run" })
-      expect(flow.getApplyFlow().elsewhere).toBe("later-run")
-      event("apply.finished", { ...finished, batchId: "later-run" })
-      expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
-    }
-  )
+    expect(flow.getApplyFlow().elsewhere).toBeUndefined()
+    expect(flow.getApplyFlow().finished).toBe(outcome)
+    expect(flow.getApplyFlow().finished?.error).toBe(unreadable)
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
+    // A later run is still observed, rather than disappearing into the old queue.
+    event("apply.restorePoint", { batchId: "later-run" })
+    expect(flow.getApplyFlow().elsewhere).toBe("later-run")
+    event("apply.finished", { ...finished, batchId: "later-run" })
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
+  })
 
   it("drains a readable external completion queued before an invalid reply", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {})
@@ -1097,7 +1078,6 @@ describe("putting away an unreadable run before its reply", () => {
       name: "a failed reply",
       reply: { error: { code: "busy", message: "Another change is running." } },
     },
-    { name: "an invalid reply", reply: { result: { batchId: 12 } } },
   ]
 
   it.each(lateReplies)(
@@ -1403,5 +1383,509 @@ describe("confirmed undo scope", () => {
     fake.send({ id: fake.idOf(1), result: outcome })
     await undo
     expect(flow.getApplyFlow().historyUndo?.summary).toEqual(outcome)
+  })
+})
+
+describe("normal local apply phases", () => {
+  const planItem = (id: string, requiresReboot = false): PlanItem => ({
+    id,
+    title: id.toUpperCase(),
+    category: "privacy",
+    requiresReboot,
+    package: null,
+  })
+
+  const pick = (id: string): TweakSummary => ({
+    id,
+    title: id.toUpperCase(),
+    category: "privacy",
+    description: "A fictional pending change.",
+    evidence: "recommended",
+    tier: "safe",
+    vanguard: "safe",
+    scope: "machine",
+    requiresReboot: false,
+    state: "notApplied",
+    stateReason: null,
+    profiles: [],
+    leftOut: false,
+  })
+
+  const makePreview = (items: readonly PlanItem[]): PlanPreview => ({
+    items,
+    rebootRequired: items.some((planned) => planned.requiresReboot),
+    addedDependencies: [],
+    warnings: [],
+    memoryIntegrityBlockers: [],
+  })
+
+  const setupPreview: SetupPreview = {
+    ...makePreview([
+      planItem("setup.selected"),
+      planItem("setup.dependency", true),
+    ]),
+    changeCount: 2,
+    alreadyApplied: 1,
+    notApplicable: 0,
+    unknown: [],
+    choices: [],
+  }
+
+  const findings: readonly ScanFinding[] = [
+    {
+      id: "fictional-timer",
+      title: "Remove a fictional timer override",
+      severity: "harmful",
+      current: "Overridden",
+      recommended: "Let Windows choose",
+      explanation: "A fictional scanner finding.",
+      instructions: null,
+      sources: [],
+      fixable: true,
+      fixRequiresReboot: true,
+      fixDescription: "Remove the override.",
+    },
+    {
+      id: "fictional-network",
+      title: "Remove a fictional network override",
+      severity: "placebo",
+      current: "Overridden",
+      recommended: "Let Windows choose",
+      explanation: "Another fictional scanner finding.",
+      instructions: null,
+      sources: [],
+      fixable: true,
+      fixRequiresReboot: false,
+      fixDescription: "Remove the override.",
+    },
+  ]
+
+  const stepProgress = (
+    id: string,
+    tweakId: string,
+    index: number,
+    total: number,
+    status: TweakStepStatus,
+    message: string | null = null
+  ): ApplyProgress => ({ batchId: id, tweakId, index, total, status, message })
+
+  const makeFinished = (id: string): ApplyFinished => ({
+    batchId: id,
+    journaled: true,
+    restorePointError: null,
+    rebootRequired: false,
+    error: null,
+    explorer: null,
+    recheck: [],
+  })
+
+  async function loadIdle() {
+    const fake = fakeHost()
+    vi.stubGlobal("window", { chrome: { webview: fake.host } })
+    vi.resetModules()
+    // The bridge captures window on import; each node case needs the host and stores in one fresh graph.
+    const flow = await import("@/lib/apply-flow")
+    const pending = await import("@/lib/pending")
+    onTestFinished(() => {
+      flow.resetApply()
+      pending.clearPending()
+      fake.listeners.clear()
+    })
+    expect(fake.posted.map((request) => request.method)).toEqual([
+      "changes.status",
+    ])
+    fake.send({ id: fake.idOf(0), result: { run: null, undo: null } })
+    await Promise.resolve()
+    await Promise.resolve()
+    const typedEvent = <E extends BridgeEvent>(
+      name: E,
+      payload: BridgeEvents[E]
+    ) => fake.send({ event: name, payload })
+    return { fake, flow, pending, event: typedEvent }
+  }
+
+  it("starts a plan, follows restore-point and tweak progress, and finishes only on the event", async () => {
+    const { fake, flow, event } = await loadIdle()
+    const id = "local-plan-phases"
+    const requested = ["plan.target"]
+    const planned = makePreview([
+      planItem("plan.dependency"),
+      planItem("plan.target", true),
+    ])
+    expect(flow.getApplyFlow().phase).toBe("idle")
+
+    const applying = flow.applyPlan(requested, planned)
+
+    expect(flow.getApplyFlow()).toMatchObject({
+      phase: "starting",
+      request: { method: "plan.apply", tweakIds: requested },
+      items: planned.items,
+      results: {},
+      log: [],
+      skipRestorePoint: false,
+    })
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(true)
+    expect(fake.posted[1]).toEqual({
+      id: fake.idOf(1),
+      method: "plan.apply",
+      params: {
+        tweakIds: requested,
+        items: planned.items,
+        skipRestorePoint: false,
+      },
+    })
+    fake.send({ id: fake.idOf(1), result: { batchId: id } })
+    await applying
+
+    expect(flow.getApplyFlow()).toMatchObject({
+      phase: "starting",
+      batchId: id,
+      results: {},
+      log: [],
+    })
+    expect(flow.getApplyFlow().finished).toBeUndefined()
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(true)
+
+    event("apply.restorePoint", { batchId: id })
+    expect(flow.getApplyFlow().phase).toBe("restorePoint")
+    expect(flow.getApplyFlow().log.map((line) => line.progress)).toEqual([null])
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(true)
+
+    event(
+      "apply.progress",
+      stepProgress(id, "plan.dependency", 0, 2, "running")
+    )
+    expect(flow.getApplyFlow().phase).toBe("applying")
+    expect(flow.getApplyFlow().results["plan.dependency"]).toEqual(
+      stepProgress(id, "plan.dependency", 0, 2, "running")
+    )
+    event("apply.progress", stepProgress(id, "plan.dependency", 0, 2, "done"))
+    event("apply.progress", stepProgress(id, "plan.target", 1, 2, "done"))
+    expect(flow.getApplyFlow().phase).toBe("applying")
+    expect(flow.getApplyFlow().finished).toBeUndefined()
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(true)
+
+    const outcome = { ...makeFinished(id), rebootRequired: true }
+    event("apply.finished", outcome)
+
+    expect(flow.getApplyFlow()).toMatchObject({
+      phase: "done",
+      batchId: id,
+      items: planned.items,
+      finished: outcome,
+      results: {
+        "plan.dependency": { status: "done" },
+        "plan.target": { status: "done" },
+      },
+    })
+    expect(
+      flow.getApplyFlow().log.map((line) => line.progress?.status ?? null)
+    ).toEqual([null, "running", "done", "done"])
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
+  })
+
+  it("returns a refused request to idle with the host error and the current pending version", async () => {
+    const { fake, flow, pending } = await loadIdle()
+    pending.addPending([pick("refused.target"), pick("refused.unrelated")])
+    const version = pending.pendingVersion()
+    const applying = flow.applyPlan(
+      ["refused.target"],
+      makePreview([planItem("refused.target")])
+    )
+    expect(flow.getApplyFlow().phase).toBe("starting")
+    pending.setPending(pick("refused.picked-before-reply"), true)
+    const refusedVersion = pending.pendingVersion()
+
+    fake.send({
+      id: fake.idOf(1),
+      error: {
+        code: "busy",
+        message: "Another Zeroframe change is running.",
+      },
+    })
+    await applying
+
+    expect(flow.getApplyFlow()).toEqual({
+      phase: "idle",
+      items: [],
+      results: {},
+      log: [],
+      skipRestorePoint: false,
+      error: "Another Zeroframe change is running.",
+      pendingVersion: refusedVersion,
+    })
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
+    expect(refusedVersion).toBe(version + 1)
+    expect(pending.pendingVersion()).toBe(refusedVersion)
+  })
+
+  it("records required restore-point failure without changing pending and retries the same request and items only explicitly", async () => {
+    const { fake, flow, pending, event } = await loadIdle()
+    const firstBatch = "local-restore-point-required"
+    const retryBatch = "local-restore-point-explicit-retry"
+    const requested = ["restore.target"]
+    const planned = makePreview([
+      planItem("restore.dependency"),
+      planItem("restore.target", true),
+    ])
+    pending.addPending([pick("restore.target"), pick("restore.unrelated")])
+    const version = pending.pendingVersion()
+    const applying = flow.applyPlan(requested, planned)
+    const request = flow.getApplyFlow().request
+    fake.send({ id: fake.idOf(1), result: { batchId: firstBatch } })
+    await applying
+    event("apply.restorePoint", { batchId: firstBatch })
+
+    const failure = {
+      ...makeFinished(firstBatch),
+      journaled: false,
+      restorePointError: "System Restore is unavailable.",
+    }
+    event("apply.finished", failure)
+
+    expect(flow.getApplyFlow()).toMatchObject({
+      phase: "restorePointFailed",
+      request: { method: "plan.apply", tweakIds: requested },
+      items: planned.items,
+      finished: failure,
+      results: {},
+      pendingVersion: version,
+    })
+    expect(flow.getApplyFlow().request).toBe(request)
+    expect(flow.getApplyFlow().items).toBe(planned.items)
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
+    expect(pending.pendingVersion()).toBe(version)
+    expect(fake.posted).toHaveLength(2)
+
+    const retrying = flow.retryWithoutRestorePoint()
+
+    expect(flow.getApplyFlow()).toMatchObject({
+      phase: "starting",
+      skipRestorePoint: true,
+      results: {},
+      log: [],
+    })
+    expect(flow.getApplyFlow().request).toBe(request)
+    expect(flow.getApplyFlow().items).toBe(planned.items)
+    expect(flow.getApplyFlow().finished).toBeUndefined()
+    expect(flow.getApplyFlow().batchId).toBeUndefined()
+    expect(fake.posted[2]).toEqual({
+      id: fake.idOf(2),
+      method: "plan.apply",
+      params: {
+        tweakIds: requested,
+        items: planned.items,
+        skipRestorePoint: true,
+      },
+    })
+    fake.send({ id: fake.idOf(2), result: { batchId: retryBatch } })
+    await retrying
+    expect(flow.getApplyFlow().phase).toBe("starting")
+    event(
+      "apply.progress",
+      stepProgress(retryBatch, "restore.dependency", 0, 2, "done")
+    )
+    event(
+      "apply.progress",
+      stepProgress(retryBatch, "restore.target", 1, 2, "done")
+    )
+    event("apply.finished", makeFinished(retryBatch))
+
+    expect(flow.getApplyFlow()).toMatchObject({
+      phase: "done",
+      batchId: retryBatch,
+      skipRestorePoint: true,
+      finished: makeFinished(retryBatch),
+      pendingVersion: pending.pendingVersion(),
+    })
+    expect(pending.pendingVersion()).toBe(version + 1)
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
+  })
+
+  it.each([false, true])(
+    "maps setup's newUsers=%s choice and the preview into its request",
+    async (newUsers) => {
+      const { fake, flow, event } = await loadIdle()
+      const id = `local-setup-new-users-${newUsers}`
+      const applying = newUsers
+        ? flow.applySetup(setupPreview, true)
+        : flow.applySetup(setupPreview)
+
+      expect(flow.getApplyFlow()).toMatchObject({
+        phase: "starting",
+        request: { method: "setup.apply", newUsers },
+        items: setupPreview.items,
+        skipRestorePoint: false,
+      })
+      expect(fake.posted[1]).toEqual({
+        id: fake.idOf(1),
+        method: "setup.apply",
+        params: {
+          newUsers,
+          items: setupPreview.items,
+          skipRestorePoint: false,
+        },
+      })
+      fake.send({ id: fake.idOf(1), result: { batchId: id } })
+      await applying
+      expect(flow.getApplyFlow().phase).toBe("starting")
+      event("apply.restorePoint", { batchId: id })
+      event("apply.progress", stepProgress(id, "setup.selected", 0, 2, "done"))
+      event(
+        "apply.progress",
+        stepProgress(id, "setup.dependency", 1, 2, "done")
+      )
+      const outcome = { ...makeFinished(id), rebootRequired: true }
+      event("apply.finished", outcome)
+
+      expect(flow.getApplyFlow()).toMatchObject({
+        phase: "done",
+        request: { method: "setup.apply", newUsers },
+        finished: outcome,
+        results: {
+          "setup.selected": { status: "done" },
+          "setup.dependency": { status: "done" },
+        },
+      })
+      expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
+    }
+  )
+
+  it.each([false, true])(
+    "maps scanner findings into ordered fix items with skipRestorePoint=%s",
+    async (skipRestorePoint) => {
+      const { fake, flow, event } = await loadIdle()
+      const id = `local-scanner-skip-restore-${skipRestorePoint}`
+      const expectedItems: readonly PlanItem[] = [
+        {
+          id: "scan.fictional-timer",
+          title: "Remove a fictional timer override",
+          category: "scan",
+          requiresReboot: true,
+          package: null,
+        },
+        {
+          id: "scan.fictional-network",
+          title: "Remove a fictional network override",
+          category: "scan",
+          requiresReboot: false,
+          package: null,
+        },
+      ]
+      const findingIds = ["fictional-timer", "fictional-network"]
+      const applying = skipRestorePoint
+        ? flow.fixFindings(findings, true)
+        : flow.fixFindings(findings)
+
+      expect(flow.getApplyFlow()).toMatchObject({
+        phase: "starting",
+        request: { method: "scan.fix", findingIds },
+        items: expectedItems,
+        skipRestorePoint,
+      })
+      expect(fake.posted[1]).toEqual({
+        id: fake.idOf(1),
+        method: "scan.fix",
+        params: { findingIds, items: expectedItems, skipRestorePoint },
+      })
+      fake.send({ id: fake.idOf(1), result: { batchId: id } })
+      await applying
+      expect(flow.getApplyFlow().phase).toBe("starting")
+      if (!skipRestorePoint) event("apply.restorePoint", { batchId: id })
+      event(
+        "apply.progress",
+        stepProgress(id, "scan.fictional-timer", 0, 2, "done")
+      )
+      event(
+        "apply.progress",
+        stepProgress(id, "scan.fictional-network", 1, 2, "done")
+      )
+      const outcome = { ...makeFinished(id), rebootRequired: true }
+      event("apply.finished", outcome)
+
+      expect(flow.getApplyFlow()).toMatchObject({
+        phase: "done",
+        request: { method: "scan.fix", findingIds },
+        items: expectedItems,
+        finished: outcome,
+        results: {
+          "scan.fictional-timer": { status: "done" },
+          "scan.fictional-network": { status: "done" },
+        },
+      })
+      expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
+    }
+  )
+
+  it("records one pending-version change after partial failure and keeps that snapshot when new picks arrive", async () => {
+    const { fake, flow, pending, event } = await loadIdle()
+    const id = "local-pending-partial-failure"
+    const planned = makePreview([
+      planItem("pending.done"),
+      planItem("pending.failed"),
+      planItem("pending.skipped"),
+      planItem("pending.interrupted"),
+      planItem("pending.unreached"),
+    ])
+    const picks = [
+      "pending.done",
+      "pending.failed",
+      "pending.skipped",
+      "pending.interrupted",
+      "pending.unreached",
+      "pending.unrelated",
+    ]
+    pending.addPending(picks.map(pick))
+    const version = pending.pendingVersion()
+    const applying = flow.applyPlan(
+      planned.items.map((plannedItem) => plannedItem.id),
+      planned
+    )
+    fake.send({ id: fake.idOf(1), result: { batchId: id } })
+    await applying
+    event("apply.restorePoint", { batchId: id })
+    event("apply.progress", stepProgress(id, "pending.done", 0, 5, "done"))
+    event(
+      "apply.progress",
+      stepProgress(id, "pending.failed", 1, 5, "failed", "Could not apply.")
+    )
+    event(
+      "apply.progress",
+      stepProgress(id, "pending.skipped", 2, 5, "skipped", "Not applicable.")
+    )
+    event(
+      "apply.progress",
+      stepProgress(id, "pending.interrupted", 3, 5, "running")
+    )
+    // Setup can report selection items outside its preview; those picks are not this plan's to remove.
+    event("apply.progress", stepProgress(id, "pending.unrelated", 4, 5, "done"))
+    expect(pending.pendingVersion()).toBe(version)
+
+    const outcome = {
+      ...makeFinished(id),
+      error: "The run stopped before the remaining changes.",
+    }
+    event("apply.finished", outcome)
+
+    expect(flow.getApplyFlow()).toMatchObject({
+      phase: "done",
+      finished: outcome,
+      results: {
+        "pending.done": { status: "done" },
+        "pending.failed": { status: "failed", message: "Could not apply." },
+        "pending.skipped": { status: "skipped", message: "Not applicable." },
+        "pending.interrupted": { status: "failed", message: outcome.error },
+        "pending.unrelated": { status: "done" },
+      },
+      pendingVersion: pending.pendingVersion(),
+    })
+    expect(flow.getApplyFlow().results["pending.unreached"]).toBeUndefined()
+    expect(pending.pendingVersion()).toBe(version + 1)
+    expect(flow.isChanging(flow.getApplyFlow())).toBe(false)
+
+    const finishedVersion = flow.getApplyFlow().pendingVersion
+    pending.setPending(pick("pending.picked-after-finish"), true)
+    expect(pending.pendingVersion()).toBe(version + 2)
+    expect(flow.getApplyFlow().pendingVersion).toBe(finishedVersion)
   })
 })

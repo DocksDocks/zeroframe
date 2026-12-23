@@ -162,6 +162,14 @@ public sealed class ZeroframeDatabase
           WHERE id = NEW.id;
         END;
         """,
+        // Covering and partial indexes for batch summaries, open game sessions and DriftGuard history queries.
+        """
+        CREATE INDEX IF NOT EXISTS journal_entry_by_batch_status ON journal_entry (batch_id, status);
+        CREATE INDEX IF NOT EXISTS batch_by_kind_order ON batch (kind, undo_order DESC);
+        CREATE INDEX IF NOT EXISTS game_session_open ON game_session (id) WHERE ended_at IS NULL;
+        CREATE INDEX IF NOT EXISTS drift_event_by_last_at ON drift_event (last_at DESC, id DESC);
+        CREATE INDEX IF NOT EXISTS drift_event_by_entry_latest ON drift_event (batch_id, seq, last_at DESC, id DESC);
+        """,
     ];
 
     private readonly string _connectionString;
@@ -228,6 +236,13 @@ public sealed class ZeroframeDatabase
             connection.Dispose();
             throw;
         }
+    }
+
+    /// <summary>Closes pooled connections for this database file only, without affecting other databases.</summary>
+    internal void ClearPool()
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        SqliteConnection.ClearPool(connection);
     }
 
     private void Migrate()

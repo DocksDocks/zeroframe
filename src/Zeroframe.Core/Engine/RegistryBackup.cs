@@ -3,7 +3,6 @@ using System.Text.Json;
 using Zeroframe.Core.Engine.Handlers;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
-using Zeroframe.Core.Platform.Windows;
 
 namespace Zeroframe.Core.Engine;
 
@@ -77,15 +76,30 @@ public static class RegistryBackup
         // The version line, the header and each block, a blank line before each; the last ends with the file's blank line.
         var parts = Encoding.Unicode.GetString(file.AsSpan(Encoding.Unicode.Preamble.Length)).Split(RegFile.NewLine + RegFile.NewLine);
         var blocks = parts.Skip(2).Where(block => block.Length > 0).Select(block => (Text: block, Change: ChangeOf(block))).ToList();
-        var kept = blocks.Where(b => b.Change switch
+        var keepIndex = new bool[blocks.Count];
+        var keptChanges = new HashSet<(string Tweak, int Op)>();
+        for (var i = 0; i < blocks.Count; i++)
         {
-            null => !full,
-            { Target: RegistryWrites.Any } => false,
-            { Op: < 0 } => true,
-            var c => !putBack(c.Tweak, c.Op, c.Target),
-        }).ToList();
-        kept = [.. blocks.Where(b => kept.Contains(b) || b.Change is { Target: RegistryWrites.Any } note
-            && kept.Any(k => k.Change is { } other && other.Tweak == note.Tweak && other.Op == note.Op))];
+            var keep = blocks[i].Change switch
+            {
+                null => !full,
+                { Target: RegistryWrites.Any } => false,
+                { Op: < 0 } => true,
+                var c => !putBack(c.Tweak, c.Op, c.Target),
+            };
+            if (keep)
+            {
+                keepIndex[i] = true;
+                if (blocks[i].Change is { } c)
+                    keptChanges.Add((c.Tweak, c.Op));
+            }
+        }
+        var kept = new List<(string Text, BlockChange? Change)>(blocks.Count);
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            if (keepIndex[i] || blocks[i].Change is { Target: RegistryWrites.Any } note && keptChanges.Contains((note.Tweak, note.Op)))
+                kept.Add(blocks[i]);
+        }
         if (kept.Count == 0)
             return null;
         string[] text = [.. parts.Take(2), .. kept.Select(b => b.Text), ""];
@@ -474,9 +488,9 @@ public static class RegistryBackup
             // Not installed: the change fails before it writes anything.
             if (state is null || !ServiceHandler.SetsStart(state, op.Start))
                 return;
-            Value(RegHive.HKLM, WindowsServices.Key(op.Name), WindowsServices.StartValue, Effect.SetsExisting);
+            Value(RegHive.HKLM, ServiceRegistry.Key(op.Name), ServiceRegistry.StartValue, Effect.SetsExisting);
             if (op.Start is ServiceStart.Automatic or ServiceStart.AutomaticDelayed)
-                Value(RegHive.HKLM, WindowsServices.Key(op.Name), WindowsServices.DelayedValue);
+                Value(RegHive.HKLM, ServiceRegistry.Key(op.Name), ServiceRegistry.DelayedValue);
         }
 
         /// <summary>

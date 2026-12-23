@@ -357,7 +357,8 @@ public sealed record SetDoneParams(string Id, bool Done);
 
 /// <param name="Params">The params record; null for a method without params.</param>
 /// <param name="Result">The result type; null for a method that returns nothing.</param>
-public sealed record RpcMethodInfo(string Name, Type? Params, Type? Result);
+/// <param name="Mutates">True when the method changes the PC (apply or undo) and must not be cancelled mid-flight.</param>
+public sealed record RpcMethodInfo(string Name, Type? Params, Type? Result, bool Mutates = false);
 
 public sealed record RpcEventInfo(string Name, Type Payload);
 
@@ -376,15 +377,15 @@ public static class RpcContract
         new("tweaks.get", typeof(IdParams), typeof(TweakDetails)),
         new("tweaks.select", typeof(IdParams), typeof(SelectionChange)),
         new("plan.preview", typeof(TweakIdsParams), typeof(PlanPreview)),
-        new("plan.apply", typeof(PlanApplyParams), typeof(ApplyStarted)),
+        new("plan.apply", typeof(PlanApplyParams), typeof(ApplyStarted), Mutates: true),
         new("setup.preview", null, typeof(SetupPreview)),
         new("setup.answer", typeof(SetupAnswerParams), typeof(SelectionChange)),
-        new("setup.apply", typeof(SetupApplyParams), typeof(ApplyStarted)),
+        new("setup.apply", typeof(SetupApplyParams), typeof(ApplyStarted), Mutates: true),
         new("history.list", null, typeof(IReadOnlyList<HistoryBatch>)),
-        new("history.revert", typeof(RevertParams), typeof(RevertSummary)),
-        new("history.revertAll", typeof(RevertAllParams), typeof(RevertSummary)),
+        new("history.revert", typeof(RevertParams), typeof(RevertSummary), Mutates: true),
+        new("history.revertAll", typeof(RevertAllParams), typeof(RevertSummary), Mutates: true),
         new("scan.run", null, typeof(ScanReport)),
-        new("scan.fix", typeof(ScanFixParams), typeof(ApplyStarted)),
+        new("scan.fix", typeof(ScanFixParams), typeof(ApplyStarted), Mutates: true),
         new("changes.status", null, typeof(ChangeStatus)),
         new("apps.list", null, typeof(IReadOnlyList<AppEntry>)),
         new("apps.setSelected", typeof(SetSelectedParams), typeof(SelectionChange)),

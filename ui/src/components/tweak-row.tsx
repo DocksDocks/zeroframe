@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils"
  * Tweaks the engine can't read or that don't apply can't be switched on; the reason replaces the description, and
  * only the switch dims, so the reason stays readable. A partly applied tweak says so before its description.
  */
-export function TweakRow({
+export const TweakRow = React.memo(function TweakRow({
   tweak,
   pending,
   adding,
@@ -99,4 +99,4 @@ export function TweakRow({
       <TweakDetailsButton id={tweak.id} title={tweak.title} />
     </div>
   )
-}
+})

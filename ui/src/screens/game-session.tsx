@@ -45,7 +45,10 @@ export function GameSessionScreen() {
   }
 
   return (
-    <Page title="Game session">
+    <Page
+      title="Game session"
+      description="Session controls for supported games"
+    >
       {error && <ErrorNotice>{error}</ErrorNotice>}
       {games.error && <ErrorNotice>{games.error.message}</ErrorNotice>}
       {!games.data ? (
@@ -100,7 +103,7 @@ function GameCard({
         {game.running ? (
           <span
             role="status"
-            className="flex items-center gap-2 text-[13px] text-success"
+            className="flex items-center gap-2 text-[13px] text-success tabular-nums"
           >
             <span className="relative flex size-2">
               <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60 motion-reduce:hidden" />
@@ -153,7 +156,7 @@ function ActionRow({
       {live && (
         <span
           className={cn(
-            "text-[13px] tabular-nums",
+            "text-[13px]",
             enabled ? "text-success" : "text-muted-foreground"
           )}
         >

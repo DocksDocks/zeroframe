@@ -327,4 +327,22 @@ public sealed class StorageTests : IDisposable
 
         Assert.Throws<SqliteException>(() => command.ExecuteNonQuery());
     }
+
+    [Fact]
+    public void Schema_creates_performance_indexes()
+    {
+        using var connection = _db.Database.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT name FROM sqlite_master WHERE type = 'index';";
+        var indexes = new HashSet<string>(StringComparer.Ordinal);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            indexes.Add(reader.GetString(0));
+
+        Assert.Contains("journal_entry_by_batch_status", indexes);
+        Assert.Contains("batch_by_kind_order", indexes);
+        Assert.Contains("game_session_open", indexes);
+        Assert.Contains("drift_event_by_last_at", indexes);
+        Assert.Contains("drift_event_by_entry_latest", indexes);
+    }
 }

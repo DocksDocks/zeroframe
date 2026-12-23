@@ -205,7 +205,16 @@ public static class KnownApps
         new("DellInc.DellMobileConnect", AppRating.Optional, "Dell Mobile Connect"),
     ];
 
+    private static readonly KnownApp[] ByLengthDesc = [.. All.OrderByDescending(a => a.AppId.Length)];
+
     /// <summary>The app a package is, matched as Win11Debloat matches it; the longest id wins. Null when it isn't rated.</summary>
-    public static KnownApp? Find(string packageName) =>
-        All.Where(a => packageName.Contains(a.AppId, StringComparison.OrdinalIgnoreCase)).MaxBy(a => a.AppId.Length);
+    public static KnownApp? Find(string packageName)
+    {
+        foreach (var app in ByLengthDesc)
+        {
+            if (packageName.Contains(app.AppId, StringComparison.OrdinalIgnoreCase))
+                return app;
+        }
+        return null;
+    }
 }

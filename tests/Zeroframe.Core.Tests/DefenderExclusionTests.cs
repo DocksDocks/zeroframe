@@ -3,7 +3,6 @@ using Zeroframe.Core.Engine;
 using Zeroframe.Core.Engine.Handlers;
 using Zeroframe.Core.Model;
 using Zeroframe.Core.Platform;
-using Zeroframe.Core.Storage;
 using Zeroframe.Core.Tests.Fakes;
 
 namespace Zeroframe.Core.Tests;
@@ -114,12 +113,20 @@ public class DefenderExclusionTests
     {
         var fake = Installed();
         fake.Defender.Admin = false;
-        using var db = new TempDatabase();
-        var engine = new TweakEngine(fake.Context, new SqliteJournalStore(db.Database));
+        var engine = new TweakEngine(fake.Context, new ReadOnlyJournal());
 
         var report = engine.Evaluate(TweakCatalog.LoadEmbedded().Find("services.defender-valorant")!);
 
         Assert.Equal((TweakState.Unknown, "Needs admin to read"), (report.State, report.Ops.Single().Evaluation.Note));
+    }
+
+    private sealed class ReadOnlyJournal : IJournalStore
+    {
+        public bool CanRead => false;
+        public void CreateBatch(JournalBatch batch) => throw new NotSupportedException();
+        public void SaveEntry(string batchId, JournalEntry entry) => throw new NotSupportedException();
+        public JournalBatch? Load(string id) => null;
+        public IReadOnlyList<BatchSummary> List() => [];
     }
 
     [Theory]

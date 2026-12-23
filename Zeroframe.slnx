@@ -8,5 +8,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/Zeroframe.Core.Tests/Zeroframe.Core.Tests.csproj" />
     <Project Path="tests/Zeroframe.LeaseProbe/Zeroframe.LeaseProbe.csproj" />
+    <Project Path="tests/Zeroframe.ChangeLogProbe/Zeroframe.ChangeLogProbe.csproj" />
   </Folder>
 </Solution>

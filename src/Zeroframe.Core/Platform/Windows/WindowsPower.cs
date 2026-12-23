@@ -118,10 +118,11 @@ public sealed class WindowsPower(IRegistry registry) : IPower
         foreach (var arg in args)
             start.ArgumentList.Add(arg);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Couldn't start powercfg.");
-        process.StandardOutput.ReadToEnd();
-        var error = process.StandardError.ReadToEnd();
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        Task.WhenAll(stdout, stderr).GetAwaiter().GetResult();
         process.WaitForExit();
         if (process.ExitCode != 0)
-            throw new InvalidOperationException($"powercfg {args[0]} failed ({process.ExitCode}): {error.Trim()}");
+            throw new InvalidOperationException($"powercfg {args[0]} failed ({process.ExitCode}): {stderr.Result.Trim()}");
     }
 }

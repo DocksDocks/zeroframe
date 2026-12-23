@@ -1,8 +1,13 @@
 import * as React from "react"
 import { CircleCheckIcon } from "lucide-react"
 
-import type { ScanFinding, Severity, SystemInfo, TweakSummary } from "@/bridge"
+import type { ScanFinding, SystemInfo, TweakSummary } from "@/bridge"
 import { ChangeButton, ChangingNotice } from "@/components/change-button"
+import {
+  DetailsDialogContent,
+  DetailsDialogHeader,
+  DetailsList,
+} from "@/components/details-dialog"
 import {
   ErrorNotice,
   LoadingState,
@@ -19,23 +24,13 @@ import { Button } from "@/components/ui/button"
 import {
   createDialogHandle,
   Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
 import { fixFindings } from "@/lib/apply-flow"
-import { listOf, plural, type RoleVariant } from "@/lib/labels"
+import { listOf, plural, severityBadges } from "@/lib/labels"
 import { navigate } from "@/lib/router"
 import { refetch, useRpc } from "@/lib/rpc"
-
-const severity: Record<Severity, { label: string; variant: RoleVariant }> = {
-  harmful: { label: "Harmful", variant: "danger" },
-  vanguardRisk: { label: "Vanguard risk", variant: "warning" },
-  placebo: { label: "Does nothing", variant: "neutral" },
-}
 
 /** One dialog for every finding; each Details button is a detached trigger carrying its finding. */
 const findingHandle = createDialogHandle<ScanFinding>()
@@ -143,7 +138,10 @@ export function OverviewScreen() {
         </Tile>
         <Tile label="Game session" loading={!games.data && !games.error}>
           {!games.data ? (
-            <TileCaption>{games.error?.message}</TileCaption>
+            <>
+              <TileValue>Unavailable</TileValue>
+              <TileCaption>{games.error?.message}</TileCaption>
+            </>
           ) : games.data.length === 0 ? (
             <TileCaption>Game sessions come in a later version.</TileCaption>
           ) : (
@@ -177,7 +175,7 @@ export function OverviewScreen() {
             onClick={() => refetch("scan.")}
             disabled={scan.loading}
           >
-            {scan.loading && <Spinner data-icon="inline-start" />}
+            {scan.loading && <Spinner aria-hidden data-icon="inline-start" />}
             Scan again
           </Button>
         }
@@ -185,9 +183,7 @@ export function OverviewScreen() {
         {scan.error && <ErrorNotice>{scan.error.message}</ErrorNotice>}
         <ChangingNotice id={changingId} />
         {scan.data && !scanCurrent && (
-          <p className="px-1 text-[13px] text-muted-foreground">
-            Showing results from the previous scan.
-          </p>
+          <Notice>Showing results from the previous scan.</Notice>
         )}
         {!scan.data ? (
           !scan.error && <LoadingState label="Scanning" />
@@ -246,28 +242,63 @@ function TweaksTile({
   competitive: TweakList
   debloat: TweakList
 }) {
-  const profiles = [
-    { name: "Competitive", ...competitive },
-    { name: "Debloat", ...debloat },
-  ]
-  const readable = profiles.filter(({ data, error }) => data && !error)
-  const failed = profiles.filter(({ error }) => error).map(({ name }) => name)
-  const loading = profiles.some(({ loading }) => loading)
+  const {
+    data: competitiveData,
+    error: competitiveError,
+    loading: competitiveLoading,
+  } = competitive
+  const {
+    data: debloatData,
+    error: debloatError,
+    loading: debloatLoading,
+  } = debloat
+
+  const { readable, failed, loading, complete, applied, safeLeft } =
+    React.useMemo(() => {
+      const profiles = [
+        {
+          name: "Competitive",
+          data: competitiveData,
+          error: competitiveError,
+          loading: competitiveLoading,
+        },
+        {
+          name: "Debloat",
+          data: debloatData,
+          error: debloatError,
+          loading: debloatLoading,
+        },
+      ]
+      const readable = profiles.filter(({ data, error }) => data && !error)
+      const failed = profiles
+        .filter(({ error }) => error)
+        .map(({ name }) => name)
+      const loading = profiles.some(({ loading }) => loading)
+      const complete = readable.length === profiles.length && !loading
+      // Tweaks in both profiles appear in both lists; count each once.
+      const all = [
+        ...new Map(
+          readable.flatMap(({ data }) =>
+            (data ?? []).map((t) => [t.id, t] as const)
+          )
+        ).values(),
+      ]
+      const applied = all.filter((t) => t.state === "applied").length
+      const safeLeft = all.filter(
+        (t) =>
+          t.tier === "safe" &&
+          (t.state === "notApplied" || t.state === "partial")
+      ).length
+      return { readable, failed, loading, complete, applied, safeLeft }
+    }, [
+      competitiveData,
+      competitiveError,
+      competitiveLoading,
+      debloatData,
+      debloatError,
+      debloatLoading,
+    ])
   const [firstReadable, secondReadable] = readable
-  const complete = readable.length === profiles.length && !loading
-  // Tweaks in both profiles appear in both lists; count each once.
-  const all = [
-    ...new Map(
-      readable.flatMap(({ data }) =>
-        (data ?? []).map((t) => [t.id, t] as const)
-      )
-    ).values(),
-  ]
-  const applied = all.filter((t) => t.state === "applied").length
-  const safeLeft = all.filter(
-    (t) =>
-      t.tier === "safe" && (t.state === "notApplied" || t.state === "partial")
-  ).length
 
   return (
     <Tile
@@ -329,7 +360,7 @@ function FindingRow({
   changingNotice: string
   onFix: (finding: ScanFinding) => void
 }) {
-  const badge = severity[finding.severity]
+  const badge = severityBadges[finding.severity]
   return (
     <div role="listitem" className="flex items-center gap-3 px-4 py-3">
       <div className="flex min-w-0 flex-1 flex-col">
@@ -366,27 +397,24 @@ function FindingRow({
 }
 
 function FindingDialog() {
-  const popupRef = React.useRef<HTMLDivElement>(null)
   return (
     <Dialog handle={findingHandle}>
       {({ payload: finding }) => (
-        <DialogContent
-          ref={popupRef}
-          initialFocus={popupRef}
-          className="max-h-[85svh] overflow-y-auto sm:max-w-2xl"
-        >
+        <DetailsDialogContent>
           {finding && (
             <>
-              <DialogHeader className="gap-1 pr-8">
-                <DialogTitle className="text-[17px] leading-snug">
-                  {finding.title}
-                </DialogTitle>
-                <DialogDescription className="text-[13px]">
-                  {severity[finding.severity].label} ·{" "}
-                  {finding.fixable ? "Zeroframe can fix it" : "Fix it yourself"}
-                </DialogDescription>
-              </DialogHeader>
-              <dl className="grid grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-[92px_1fr]">
+              <DetailsDialogHeader
+                title={finding.title}
+                description={
+                  <>
+                    {severityBadges[finding.severity].label} ·{" "}
+                    {finding.fixable
+                      ? "Zeroframe can fix it"
+                      : "Fix it yourself"}
+                  </>
+                }
+              />
+              <DetailsList>
                 <DetailField label="Found">
                   <span className="font-mono text-[13px] wrap-break-word">
                     {finding.current}
@@ -406,7 +434,7 @@ function FindingDialog() {
                         .split("\n")
                         .filter((line) => line.trim())
                         .map((line, index) => (
-                          <p key={index} className="break-words">
+                          <p key={index} className="wrap-break-word">
                             {line}
                           </p>
                         ))}
@@ -425,10 +453,10 @@ function FindingDialog() {
                     <SourceLinks sources={finding.sources} />
                   </DetailField>
                 )}
-              </dl>
+              </DetailsList>
             </>
           )}
-        </DialogContent>
+        </DetailsDialogContent>
       )}
     </Dialog>
   )
@@ -539,7 +567,11 @@ function TileValue({ children }: { children: React.ReactNode }) {
 }
 
 function TileCaption({ children }: { children: React.ReactNode }) {
-  return <div className="text-[13px] text-muted-foreground">{children}</div>
+  return (
+    <div className="text-[13px] text-muted-foreground tabular-nums">
+      {children}
+    </div>
+  )
 }
 
 function Readiness({
@@ -574,7 +606,7 @@ function Spec({
   return (
     <>
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className="min-w-0">{children}</dd>
+      <dd className="min-w-0 tabular-nums">{children}</dd>
     </>
   )
 }

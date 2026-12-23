@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Zeroframe.Cli;
 using Zeroframe.Core.Catalog;
 using Zeroframe.Core.Engine;
@@ -34,10 +35,15 @@ public sealed class CliChangeTests : IDisposable
 {
     private static readonly TweakCatalog Catalog = TweakCatalog.LoadEmbedded();
 
-    private readonly TempDatabase _db = new();
-    private readonly TempFolder _folder = new();
-    private readonly ChangeLogTestFolder _changeLog = new();
-    private readonly FakePlatform _platform = FakePlatform.FreshInstall(Catalog);
+    private readonly Lazy<TempDatabase> _dbLazy = new(() => new TempDatabase());
+    private readonly Lazy<TempFolder> _folderLazy = new(() => new TempFolder());
+    private readonly Lazy<ChangeLogTestFolder> _changeLogLazy = new(() => new ChangeLogTestFolder());
+    private readonly Lazy<FakePlatform> _platformLazy = new(() => FakePlatform.FreshInstall(Catalog));
+
+    private TempDatabase _db => _dbLazy.Value;
+    private TempFolder _folder => _folderLazy.Value;
+    private ChangeLogTestFolder _changeLog => _changeLogLazy.Value;
+    private FakePlatform _platform => _platformLazy.Value;
 
     /// <summary>What the scanner reads, at Windows' defaults until a test breaks one.</summary>
     private readonly FakeScanSources _sources = new();
@@ -48,9 +54,12 @@ public sealed class CliChangeTests : IDisposable
 
     public void Dispose()
     {
-        _db.Dispose();
-        _folder.Dispose();
-        _changeLog.Dispose();
+        if (_dbLazy.IsValueCreated)
+            _dbLazy.Value.Dispose();
+        if (_folderLazy.IsValueCreated)
+            _folderLazy.Value.Dispose();
+        if (_changeLogLazy.IsValueCreated)
+            _changeLogLazy.Value.Dispose();
     }
 
     private ChangeLease Lease() => new(_db.Database);
@@ -92,6 +101,8 @@ public sealed class CliChangeTests : IDisposable
         }
     }
 
+    private static readonly string[] HelpAliases = ["--help", "-h", "/?"];
+
     /// <summary>
     /// One run of each verb on this fake PC and what only its own command prints: a verb mapped to another command fails.
     /// A usage error is exit code 2 with its message, as Program reports it.
@@ -99,9 +110,6 @@ public sealed class CliChangeTests : IDisposable
     private static readonly (string[] Args, int Code, string Shows, string? Lacks)[] VerbRuns =
     [
         (["help"], 0, "Usage: zeroframe <command> [options]", null),
-        (["--help"], 0, "Usage: zeroframe <command> [options]", null),
-        (["-h"], 0, "Usage: zeroframe <command> [options]", null),
-        (["/?"], 0, "Usage: zeroframe <command> [options]", null),
         (["status"], 0, "  Catalog:    ", null),
         (["list", "--category", "input"], 0, "* = in your selection", null),
         (["show", "input.mouse-acceleration-off"], 0, "input.mouse-acceleration-off: Mouse acceleration off", null),
@@ -132,7 +140,18 @@ public sealed class CliChangeTests : IDisposable
 
     [Fact]
     public void Every_verb_has_a_run() => Assert.Equal(Commands.Verbs.Keys.Order(StringComparer.Ordinal),
-        VerbRuns.Select(run => run.Args[0]).Distinct().Order(StringComparer.Ordinal));
+        VerbRuns.Select(run => run.Args[0]).Concat(HelpAliases).Distinct().Order(StringComparer.Ordinal));
+
+    [Fact]
+    public void Help_aliases_print_usage()
+    {
+        foreach (var alias in HelpAliases)
+        {
+            var (code, output, error) = CliConsole.Run(() => Commands.Run(CommandLine.Parse([alias]), session: null));
+            Assert.Equal((0, ""), (code, error));
+            Assert.Contains("Usage: zeroframe <command> [options]", output, StringComparison.Ordinal);
+        }
+    }
 
     [Theory]
     [MemberData(nameof(VerbRunIndexes))]
@@ -721,11 +740,19 @@ public sealed class CliChangeTests : IDisposable
         Assert.Equal(block, lines.Skip(start).Take(block.Length));
     }
 
-    private JsonElement[] ChangeRecords => File.Exists(_changeLog.Current) ? ChangeLogWriterTests.ReadRecords(_changeLog.Current) : [];
+    private JsonElement[] ChangeRecords => _changeLogLazy.IsValueCreated && File.Exists(_changeLogLazy.Value.Current)
+        ? ChangeLogWriterTests.ReadRecords(_changeLogLazy.Value.Current)
+        : [];
 
-    private byte[] ChangeLogBytes => File.Exists(_changeLog.Current) ? File.ReadAllBytes(_changeLog.Current) : [];
+    private byte[] ChangeLogBytes => _changeLogLazy.IsValueCreated && File.Exists(_changeLogLazy.Value.Current)
+        ? File.ReadAllBytes(_changeLogLazy.Value.Current)
+        : [];
 
-    private void AssertNoChangeLog() => Assert.All(_changeLog.Leaves, path => Assert.False(File.Exists(path)));
+    private void AssertNoChangeLog()
+    {
+        if (_changeLogLazy.IsValueCreated)
+            Assert.All(_changeLogLazy.Value.Leaves, path => Assert.False(File.Exists(path)));
+    }
 
     private static string? Text(JsonElement record, string field) => record.GetProperty(field).GetString();
 
@@ -1824,6 +1851,75 @@ public sealed class CliChangeTests : IDisposable
         AssertEdgeNotedOnce(shown.Out);
         // Nothing changed, so nothing was saved, and the notes show again next time.
         Assert.Contains(EdgePick, SavedSelection!.Include);
+    }
+
+    [Theory]
+    [InlineData(5, "busy")]
+    [InlineData(14, "Check permissions")]
+    [InlineData(13, "disk is full")]
+    [InlineData(11, "damaged or unreadable")]
+    [InlineData(1, "storage error 1")]
+    public void Sqlite_errors_are_reported_cleanly_without_raw_SQL_or_stack_traces(int sqliteErrorCode, string expectedSnippet)
+    {
+        using var error = new StringWriter();
+
+        var code = Program.Run(["history"], error, _ =>
+            throw new SqliteException("SQLite Error 1: 'near \"SELECT * FROM batch\": syntax error'", sqliteErrorCode));
+
+        var message = error.ToString();
+        Assert.Equal(1, code);
+        Assert.Contains("Zeroframe's data file", message, StringComparison.Ordinal);
+        Assert.Contains(expectedSnippet, message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Zeroframe stopped:", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SqliteException", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SELECT * FROM batch", message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Targeted_undo_preview_does_not_initialize_platform_before_confirmation()
+    {
+        Assert.Equal(0, Apply(MapsService).Code);
+        var batchId = Assert.Single(Journal.List()).Id;
+        var platformAccessed = false;
+        var sawDependent = false;
+
+        Assert.Throws<OperationCanceledException>(() => RunOn(() =>
+        {
+            platformAccessed = true;
+            return _platform.Context;
+        }, text =>
+        {
+            if (text.StartsWith("  Also undo: ", StringComparison.Ordinal))
+                sawDependent = true;
+            if (text.StartsWith("Undo ", StringComparison.Ordinal))
+                throw new OperationCanceledException();
+        }, "revert", batchId, "--tweak", MapsApp, "--yes"));
+
+        Assert.True(sawDependent);
+        Assert.False(platformAccessed);
+    }
+
+    [Fact]
+    public void Nvidia_without_driver_does_not_initialize_platform_when_nvidia_is_supplied()
+    {
+        var nvidia = new FakeNvidia { Available = false };
+        var session = new Session(
+            () => throw new InvalidOperationException("Platform should not be initialized when no NVIDIA driver is available."),
+            elevated: false,
+            () => throw new InvalidOperationException("Nvidia needs no database."),
+            () => _sources,
+            new FakeBootInfo(),
+            () => null,
+            nvidia: nvidia)
+        {
+            GameSettingsFolders = [],
+        };
+
+        var (code, output, error) = CliConsole.Run(() => Commands.Run(CommandLine.Parse(["nvidia"]), session));
+
+        Assert.Equal(0, code);
+        Assert.Equal("", error);
+        Assert.Contains("No NVIDIA driver answered on this PC.", output, StringComparison.Ordinal);
     }
 
     [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]

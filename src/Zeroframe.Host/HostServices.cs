@@ -23,8 +23,41 @@ public interface ISystemReader
 /// <summary>Everything the host reads and changes the PC through. <see cref="Create"/> gives this PC's.</summary>
 public sealed class HostServices
 {
+    private IRegistryBackups? _backups;
+    private IReadOnlySet<string>? _facts;
+    private IRegistry? _registry;
+    private IProcesses? _processes;
+
     /// <summary>A platform per unit of work (an evaluation, run, undo, scan or build): the Windows one caches what it read.</summary>
     public required Func<PlatformContext> Platform { get; init; }
+
+    /// <summary>The registry backups' folders, without constructing a full platform context; falls back to <see cref="Platform"/> when unset.</summary>
+    public IRegistryBackups Backups
+    {
+        get => _backups ?? Platform().Backups;
+        init => _backups = value;
+    }
+
+    /// <summary>Hardware and installed-game facts cached at startup, without re-reading G-SYNC; falls back to <see cref="Platform"/> when unset.</summary>
+    public IReadOnlySet<string> Facts
+    {
+        get => _facts ?? Platform().Facts;
+        init => _facts = value;
+    }
+
+    /// <summary>Registry access for lightweight reads without constructing a full platform context; falls back to <see cref="Platform"/> when unset.</summary>
+    public IRegistry Registry
+    {
+        get => _registry ?? Platform().Registry;
+        init => _registry = value;
+    }
+
+    /// <summary>Process snapshot access for lightweight checks without constructing a full platform context; falls back to <see cref="Platform"/> when unset.</summary>
+    public IProcesses Processes
+    {
+        get => _processes ?? Platform().Processes;
+        init => _processes = value;
+    }
 
     public required TweakCatalog Catalog { get; init; }
 
@@ -63,19 +96,25 @@ public sealed class HostServices
 
     public static HostServices Create(Action<ChangeWriteStatus>? changeLogUnavailable = null, Action<string>? readTiming = null)
     {
-        var platform = WindowsPlatform.Create();
+        var registry = new WindowsRegistry();
+        // The facts are detected once: the WMI queries take seconds. Each platform reads G-SYNC again, which the user
+        // switches in the NVIDIA app while the window is open.
+        var facts = WindowsPlatform.DetectFacts(registry);
+        var elevated = WindowsPlatform.IsElevated();
         return new HostServices
         {
-            // The facts are detected once: the WMI queries take seconds. Each platform reads G-SYNC again, which the user
-            // switches in the NVIDIA app while the window is open.
-            Platform = () => WindowsPlatform.Create(platform.Facts, appxTiming: readTiming),
+            Platform = () => WindowsPlatform.Create(facts, appxTiming: readTiming),
+            Backups = new WindowsRegistryBackups(),
+            Facts = facts,
+            Registry = registry,
+            Processes = new WindowsProcesses(),
             Catalog = TweakCatalog.LoadEmbedded(),
             Checklist = ChecklistCatalog.LoadEmbedded(),
-            System = new WindowsSystemReader(platform.Registry),
+            System = new WindowsSystemReader(registry),
             ScanSources = () => new WindowsScanSources(),
             ChecklistSources = () => new WindowsChecklistSources(),
             GameSettingsFolders = GameModules.SettingsFolders(),
-            Elevated = platform.IsElevated,
+            Elevated = elevated,
             OtherAccount = WindowsAccounts.OtherAccount(),
             Database = () => new ZeroframeDatabase(ZeroframeDatabase.DefaultPath, secure: true),
             Restart = WindowsRestart.Now,

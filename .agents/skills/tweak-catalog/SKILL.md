@@ -208,8 +208,8 @@ UI copy rules: title 3–5 words (app rows may be just the app name), descriptio
   round-trip test runs both ways, and `FreshInstall` seeds the copies too.
 - Explorer reads some values only when it starts. `Engine/ExplorerRestart.ReadAtStart` names them by registry value
   (HKCU `Explorer\Advanced` `HideFileExt`, `Hidden` and `TaskbarAl`; `HideRecommendedSection` under either hive's
-  `Software\Policies\Microsoft\Windows\Explorer`; anything under the classic context menu's CLSID), each one winutil
-  restarts Explorer for; not the `DefaultUser` copies. After a run that changed one and needs no restart of Windows, or
+  `Software\Policies\Microsoft\Windows\Explorer`; anything under the classic context menu's or Gallery's CLSID), each one
+  Win11Debloat or winutil restarts Explorer for; not the `DefaultUser` copies. After a run that changed one and needs no restart of Windows, or
   an undo that put one back, the CLI and the host end the user's Explorer and Windows starts it again (`IShell`,
   only with AutoRestartShell on); Zeroframe never starts explorer.exe, which would run as administrator. Add a value
   only with a source that restarts Explorer for it; `CatalogTests` lists the tweaks the rule covers.

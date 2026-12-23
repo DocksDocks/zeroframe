@@ -12,12 +12,16 @@ namespace Zeroframe.Core.Tests;
 
 public sealed class ScannerTests : IDisposable
 {
-    private readonly TempDatabase _db = new();
-    private readonly SqliteJournalStore _journal;
+    private readonly Lazy<TempDatabase> _db = new(() => new TempDatabase());
+    private SqliteJournalStore? _journal;
 
-    public ScannerTests() => _journal = new SqliteJournalStore(_db.Database);
+    private SqliteJournalStore Journal => _journal ??= new SqliteJournalStore(_db.Value.Database);
 
-    public void Dispose() => _db.Dispose();
+    public void Dispose()
+    {
+        if (_db.IsValueCreated)
+            _db.Value.Dispose();
+    }
 
     /// <summary>A gigabit Realtek adapter's *SpeedDuplex options: auto-negotiation, then 10 and 100 Mbps half and full, then 1 Gbps full.</summary>
     private static readonly string[] SpeedDuplexValues = ["0", "1", "2", "3", "4", "6"];
@@ -95,7 +99,7 @@ public sealed class ScannerTests : IDisposable
             found.Findings.SelectMany(f => f.Fix!.Operations).OfType<PowerSettingOp>().Select(p => (p.Setting, p.Ac, p.Dc)));
         Assert.Equal(Severity.Placebo, found.Findings[^1].Severity);
 
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var applied = engine.Apply(found.Findings.Select(f => f.Fix!).ToList(), new ApplyOptions());
         Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
         Assert.True(applied.RebootNeeded);
@@ -108,7 +112,7 @@ public sealed class ScannerTests : IDisposable
         Assert.Equal(2u, fake.Power.Read(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.BoostMode, ac: true));
         Assert.Equal(100u, fake.Power.Read(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxState, ac: false));
 
-        var batch = _journal.Load(applied.BatchId!);
+        var batch = Journal.Load(applied.BatchId!);
         Assert.NotNull(batch);
         var reverted = engine.Revert(batch);
         Assert.Empty(reverted.Errors);
@@ -174,7 +178,7 @@ public sealed class ScannerTests : IDisposable
         }, op);
         Assert.Null(PowerSettings.SubgroupProblem(op.Subgroup, op.Setting));
 
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var applied = engine.Apply([finding.Fix!], new ApplyOptions());
         Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
         Assert.Empty(Scan(fake).Findings);
@@ -183,7 +187,7 @@ public sealed class ScannerTests : IDisposable
             new[] { $"power {PowerSchemes.Balanced} {PowerSettings.ProcessorSubgroup} {class1} ac=True = 100" },
             fake.Dump().Split(Environment.NewLine).Except(before.Split(Environment.NewLine)));
 
-        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(applied.BatchId!)!).Errors);
         Assert.Equal(before, fake.Dump());
         Assert.Equal(new[] { "max-state-capped" }, Ids(Scan(fake)));
     }
@@ -204,7 +208,7 @@ public sealed class ScannerTests : IDisposable
         var setting = PowerSettings.MaxStates[@class];
         uint? Read(bool ac) => fake.Power.Read(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, setting, ac);
         fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, setting, cappedOnAc, 50);
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         var applied = engine.Apply([Assert.Single(Scan(fake).Findings).Fix!], new ApplyOptions());
         Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
@@ -212,7 +216,7 @@ public sealed class ScannerTests : IDisposable
         // The user lowers the side the fix found nothing on, a fair choice for that side.
         fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, setting, !cappedOnAc, 80);
 
-        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(applied.BatchId!)!).Errors);
         Assert.Equal((50u, 80u), (Read(cappedOnAc), Read(!cappedOnAc)));
     }
 
@@ -364,7 +368,7 @@ public sealed class ScannerTests : IDisposable
         Put("Ethernet 2", "*LsoV2IPv4", "0", "0");
 
         var finding = Assert.Single(Scan(fake).Findings);
-        var applied = new TweakEngine(fake.Context, _journal).Apply([finding.Fix!], new ApplyOptions());
+        var applied = new TweakEngine(fake.Context, Journal).Apply([finding.Fix!], new ApplyOptions());
 
         Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
         string? Value(string adapter, string keyword) => fake.NetAdapters.Get(keyword).Single(p => p.Adapter == adapter).Value;
@@ -393,13 +397,13 @@ public sealed class ScannerTests : IDisposable
         var op = Assert.IsType<NetAdapterPropertyOp>(Assert.Single(finding.Fix!.Operations));
         Assert.Equal(("Ethernet", "0"), (op.Adapter, op.Value));
 
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var applied = engine.Apply([finding.Fix!], new ApplyOptions());
         Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
         string? Value(string adapter) => fake.NetAdapters.Get("*SpeedDuplex").Single(p => p.Adapter == adapter).Value;
         Assert.Equal(("0", "0", (string?)null, "7"), (Value("Ethernet"), Value("Ethernet 2"), Value("Ethernet 3"), Value("Fiber")));
 
-        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(applied.BatchId!)!).Errors);
         Assert.Equal("6", Value("Ethernet"));
     }
 
@@ -591,13 +595,13 @@ public sealed class ScannerTests : IDisposable
         var sources = new FakeScanSources();
         sources.Screens[0] = sources.Screens[0] with { RefreshHz = 60, MaxRefreshHz = 240 };
         var before = fake.Dump();
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
 
         var applied = engine.Apply([Scan(fake, sources).Findings.Single().Fix!], new ApplyOptions());
 
         Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
         Assert.Equal(240u, fake.Displays.Screens.Single().Hz);
-        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(applied.BatchId!)!).Errors);
         Assert.Equal(before, fake.Dump());
     }
 
@@ -673,7 +677,7 @@ public sealed class ScannerTests : IDisposable
         Assert.Equal((ValorantExe, "PS_SHADERDISKCACHE", "ON"), (op.App, op.Setting, op.Value));
         Assert.Equal(new NvidiaReplacedValue(fake.Nvidia.ReadApp(ValorantExe, ShaderCache).Target, "OFF"), op.Replaces);
 
-        var engine = new TweakEngine(fake.Context, _journal);
+        var engine = new TweakEngine(fake.Context, Journal);
         var applied = engine.Apply([fix], new ApplyOptions());
         Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
         // Only Shader Cache changed: the size limit stays.
@@ -681,7 +685,7 @@ public sealed class ScannerTests : IDisposable
             fake.Dump().Split(Environment.NewLine).Except(before.Split(Environment.NewLine)));
         Assert.Empty(Scan(fake, appliedAsPrinted: true).Findings);
 
-        Assert.Empty(engine.Revert(_journal.Load(applied.BatchId!)!).Errors);
+        Assert.Empty(engine.Revert(Journal.Load(applied.BatchId!)!).Errors);
         Assert.Equal(before, fake.Dump());
         Assert.Equal(new[] { "nvidia-shader-cache-valorant" }, Ids(Scan(fake, appliedAsPrinted: true)));
     }
@@ -710,7 +714,7 @@ public sealed class ScannerTests : IDisposable
         }
 
         // The fix of one game leaves the profiles of the others as they are.
-        var applied = new TweakEngine(fake.Context, _journal).Apply([found.Findings.Single(f => f.Id == "nvidia-shader-cache-r6").Fix!], new ApplyOptions());
+        var applied = new TweakEngine(fake.Context, Journal).Apply([found.Findings.Single(f => f.Id == "nvidia-shader-cache-r6").Fix!], new ApplyOptions());
         Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
         Assert.Equal((CacheOff, CacheOn, CacheOff), (valorant.User[ShaderCache], siege.User[ShaderCache], league.User[ShaderCache]));
         Assert.Equal(new[] { "nvidia-shader-cache-lol", "nvidia-shader-cache-valorant" }, Ids(Scan(fake, appliedAsPrinted: true)));
@@ -961,12 +965,90 @@ public sealed class ScannerTests : IDisposable
         var sizeStep = Assert.Single(game.Instructions!.Split('\n'));
         Assert.Contains("Shader Cache Size", sizeStep);
         Assert.Contains("NVIDIA Profile Inspector", sizeStep);
-        var applied = new TweakEngine(fake.Context, _journal).Apply([game.Fix], new ApplyOptions());
+        var applied = new TweakEngine(fake.Context, Journal).Apply([game.Fix], new ApplyOptions());
         Assert.All(applied.Tweaks, t => Assert.Null(t.Error));
         Assert.Equal((CacheOn, 1024u), (valorant.User[ShaderCache], valorant.User[CacheSize]));
         var left = Scan(fake, appliedAsPrinted: true).Findings.Single(f => f.Id == "nvidia-shader-cache-valorant");
         Assert.Null(left.Fix);
         Assert.Contains("Shader disk cache maximum size = 1024 MB", left.Current);
         Assert.Contains("Shader Cache Size", left.Instructions);
+    }
+
+    [Fact]
+    public void RunFixes_matches_Run_fixes_and_skips_manual_only_sources()
+    {
+        var fake = Clean();
+        // Fixable findings across Harmful and Placebo severities, plus display and NVIDIA.
+        fake.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "NetworkThrottlingIndex", RegValue.Dword(0xFFFFFFFF));
+        fake.Registry.Set(RegHive.HKLM, Scanner.Mmcss, "SystemResponsiveness", RegValue.Dword(5));
+        fake.Registry.Set(RegHive.HKLM, Scanner.PriorityControl, "Win32PrioritySeparation", RegValue.Dword(0x16));
+        fake.Registry.Set(RegHive.HKLM, Scanner.MemoryManagement, "LargeSystemCache", RegValue.Dword(1));
+        fake.Registry.Set(RegHive.HKLM, Scanner.MemoryManagement, "FeatureSettingsOverride", RegValue.Dword(3));
+        fake.Registry.Set(RegHive.HKLM, Scanner.Tcpip6, "DisabledComponents", RegValue.Dword(0xFF));
+        fake.Power.Write(PowerSchemes.Balanced, Scanner.ProcessorSubgroup, Scanner.IdleDisable, ac: true, 1);
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.BoostMode, ac: true, 0);
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxState, ac: false, 80);
+        fake.NetAdapters.Set("Ethernet", "*RSS", "0");
+        fake.NetAdapters.Set("Ethernet", "*SpeedDuplex", "4");
+        AddValorant(fake).User[ShaderCache] = CacheOff;
+        // Manual-only findings that Run() reports but RunFixes() must never inspect.
+        fake.Registry.Set(RegHive.HKLM, Scanner.MemoryManagement, "PagingFiles", RegValue.MultiString([""]));
+        fake.Registry.Set(RegHive.HKLM, Scanner.SecureBootState, "UEFISecureBootEnabled", RegValue.Dword(0));
+        fake.Registry.Set(RegHive.HKLM, Scanner.Hvci, "Enabled", RegValue.Dword(1));
+        fake.Power.Write(PowerSchemes.Balanced, PowerSettings.ProcessorSubgroup, PowerSettings.MaxFrequency, ac: true, 3000);
+
+        var sources = new FakeScanSources { TpmState = null };
+        sources.Screens[0] = sources.Screens[0] with { RefreshHz = 60, MaxRefreshHz = 240 };
+        sources.Mitigations["Cfg.Enable"] = "OFF";
+        sources.AutoTuning["Internet"] = "Disabled";
+        sources.Boot.Clear();
+        sources.Boot.Add(new BootElement(Scanner.UsePlatformClock, true, null));
+        sources.Boot.Add(new BootElement(Scanner.TestSigning, true, null));
+        sources.DriverList.Add(FakeScanSources.Driver("secnvme", owner: "oem3.inf", company: "Samsung Electronics"));
+
+        var spy = new SpyScanSources(sources);
+        var fast = new Scanner(fake.Context, spy).RunFixes();
+        var full = new Scanner(fake.Context, sources).Run().Fixes;
+
+        Assert.Equal(full.Select(t => t.Id), fast.Select(t => t.Id));
+        Assert.Equal(full.SelectMany(t => t.Operations).Select(SelectionResolver.Key),
+            fast.SelectMany(t => t.Operations).Select(SelectionResolver.Key));
+        Assert.Equal(["Displays"], spy.Calls);
+
+        var printedSpy = new SpyScanSources(sources);
+        var fastPrinted = new Scanner(fake.Context, printedSpy).RunFixes(appliedAsPrinted: true);
+        var fullPrinted = new Scanner(fake.Context, sources, appliedAsPrinted: true).Run().Fixes;
+
+        Assert.Equal(fullPrinted.Select(t => t.Id), fastPrinted.Select(t => t.Id));
+        Assert.Equal(fullPrinted.SelectMany(t => t.Operations).Select(SelectionResolver.Key),
+            fastPrinted.SelectMany(t => t.Operations).Select(SelectionResolver.Key));
+        Assert.Contains(fastPrinted, t => t.Id == Scanner.FixPrefix + "nvidia-shader-cache-valorant");
+        Assert.Equal(["Displays"], printedSpy.Calls);
+    }
+
+    private sealed class SpyScanSources(FakeScanSources inner) : IScanSources
+    {
+        public List<string> Calls { get; } = [];
+
+        private T Record<T>(string name, Func<T> call)
+        {
+            Calls.Add(name);
+            return call();
+        }
+
+        public IReadOnlyDictionary<string, string> SystemMitigations() => Record(nameof(SystemMitigations), inner.SystemMitigations);
+        public IReadOnlyDictionary<string, string> TcpAutoTuning() => Record(nameof(TcpAutoTuning), inner.TcpAutoTuning);
+        public IReadOnlyList<BootElement> BootElements(IReadOnlyCollection<uint> types) => Record(nameof(BootElements), () => inner.BootElements(types));
+        public TpmInfo? Tpm() => Record(nameof(Tpm), inner.Tpm);
+        public IReadOnlyList<DriverInfo> Drivers() => Record(nameof(Drivers), inner.Drivers);
+        public IReadOnlyList<ServiceInfo> Services() => Record(nameof(Services), inner.Services);
+        public IReadOnlySet<string> WindowsSigned(IReadOnlyCollection<string> files) => Record(nameof(WindowsSigned), () => inner.WindowsSigned(files));
+        public IReadOnlyList<DeviceFilter> InputFilters() => Record(nameof(InputFilters), inner.InputFilters);
+        public IReadOnlyList<NetworkComponent> NetworkComponents() => Record(nameof(NetworkComponents), inner.NetworkComponents);
+        public AdapterBindings? InternetAdapterBindings() => Record(nameof(InternetAdapterBindings), inner.InternetAdapterBindings);
+        public IReadOnlyList<DisplayInfo> Displays() => Record(nameof(Displays), inner.Displays);
+        public bool? MemoryIntegrityRunning() => Record(nameof(MemoryIntegrityRunning), inner.MemoryIntegrityRunning);
+        public DateTimeOffset LastBoot() => Record(nameof(LastBoot), inner.LastBoot);
+        public DateTimeOffset? KeyWritten(string path) => Record(nameof(KeyWritten), () => inner.KeyWritten(path));
     }
 }

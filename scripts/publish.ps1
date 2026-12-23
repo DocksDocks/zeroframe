@@ -22,14 +22,21 @@
 .PARAMETER VerifyBundledRuntime
     Opt in to the strict CI check that the Release CLI used the statically linked CoreCLR. This depends on the .NET 10
     host trace format and does not certify a clean .NET-free machine or Release GUI startup.
+
+.PARAMETER SkipUiBuild
+    Skips installing UI packages and building the UI, reusing an existing ui\dist\index.html instead. Fails if
+    ui\dist\index.html does not exist.
 #>
 [CmdletBinding()]
 param(
     [string]$Output,
-    [switch]$VerifyBundledRuntime
+    [switch]$VerifyBundledRuntime,
+    [switch]$SkipUiBuild
 )
 
 $ErrorActionPreference = 'Stop'
+# Bun sends crash reports on Windows unless this is set.
+$env:DO_NOT_TRACK = '1'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Output) {
     $Output = Join-Path $root 'publish\Zeroframe'
@@ -41,22 +48,20 @@ if ($Output.TrimEnd('\', '/') -eq [IO.Path]::GetPathRoot($Output).TrimEnd('\', '
     throw 'A drive root is not a publish folder.'
 }
 $Output = $Output.TrimEnd('\', '/')
+. (Join-Path $PSScriptRoot 'tools.ps1')
 . (Join-Path $PSScriptRoot 'publish-output.ps1')
 
-$dotnet = Get-Command dotnet -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path
-if (-not $dotnet) {
-    $dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+$dotnetExe = Find-Dotnet
+$ui = Join-Path $root 'ui'
+$bunExe = $null
+if ($SkipUiBuild) {
+    $uiIndex = Join-Path $ui 'dist\index.html'
+    if (-not (Test-Path -LiteralPath $uiIndex -PathType Leaf)) {
+        throw "SkipUiBuild was specified, but $uiIndex does not exist. Build the UI first (for example, 'bun run --cwd ui build') or omit -SkipUiBuild."
+    }
 }
-if (-not (Test-Path $dotnet)) {
-    throw 'The .NET SDK is missing: install the .NET 10 SDK from https://dotnet.microsoft.com/download.'
-}
-
-$bun = Get-Command bun -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path
-if (-not $bun) {
-    $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
-}
-if (-not (Test-Path $bun)) {
-    throw 'Install Bun 1.4.4: https://bun.com/docs/installation'
+else {
+    $bunExe = Find-Bun
 }
 
 # Exercise the actual Release CLI, not dotnet or a build-tree apphost. The overrides and trace belong only to this child.
@@ -137,20 +142,21 @@ try {
     $backup = Join-Path $stageRoot 'previous'
     $null = [IO.Directory]::CreateDirectory($staging)
     $null = [IO.Directory]::CreateDirectory($backup)
-    $ui = Join-Path $root 'ui'
-    if (-not (Test-Path (Join-Path $ui 'node_modules'))) {
-        Invoke-PublishStep 'Installing the UI packages' { & $bun install --cwd $ui --frozen-lockfile --ignore-scripts }
+    if (-not $SkipUiBuild) {
+        if (-not (Test-Path (Join-Path $ui 'node_modules'))) {
+            Invoke-PublishStep 'Installing the UI packages' { & $bunExe install --cwd $ui --frozen-lockfile --ignore-scripts }
+        }
+        # Release builds copy ui\dist into the "ui" folder; Zeroframe.App.csproj stops when it's missing. --cwd goes after
+        # run: "bun --cwd <folder> run build" lists the scripts and builds nothing.
+        Invoke-PublishStep 'Building the UI' { & $bunExe run --cwd $ui build }
     }
-    # Release builds copy ui\dist into the "ui" folder; Zeroframe.App.csproj stops when it's missing. --cwd goes after
-    # run: "bun --cwd <folder> run build" lists the scripts and builds nothing.
-    Invoke-PublishStep 'Building the UI' { & $bun run --cwd $ui build }
 
     # DebugType=embedded keeps the symbols inside the assemblies, so no .pdb files sit next to the exes; nor do the
     # packages' XML API docs.
     $publish = @('-c', 'Release', '-r', 'win-x64', '--self-contained', '-p:DebugType=embedded', '-p:PublishDocumentationFiles=false',
         '-o', $staging, '--nologo')
-    Invoke-PublishStep 'Publishing Zeroframe.App.exe' { & $dotnet publish (Join-Path $root 'src\Zeroframe.App\Zeroframe.App.csproj') @publish }
-    Invoke-PublishStep 'Publishing zeroframe.exe' { & $dotnet publish (Join-Path $root 'src\Zeroframe.Cli\Zeroframe.Cli.csproj') @publish }
+    Invoke-PublishStep 'Publishing Zeroframe.App.exe' { & $dotnetExe publish (Join-Path $root 'src\Zeroframe.App\Zeroframe.App.csproj') @publish }
+    Invoke-PublishStep 'Publishing zeroframe.exe' { & $dotnetExe publish (Join-Path $root 'src\Zeroframe.Cli\Zeroframe.Cli.csproj') @publish }
     Copy-PublishNotices $root $staging
 
     foreach ($file in 'Zeroframe.App.exe', 'zeroframe.exe', 'WebView2Loader.dll', 'ui\index.html', 'ui\THIRD_PARTY_LICENSES.md') {

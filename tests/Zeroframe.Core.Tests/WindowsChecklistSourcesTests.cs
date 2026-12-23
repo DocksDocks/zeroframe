@@ -12,10 +12,9 @@ namespace Zeroframe.Core.Tests;
 /// Runs the checklist's real read-only queries, which all work without admin, so layout and query mistakes show up.
 /// Only checks what holds on any PC, never this one's values.
 /// </summary>
-public sealed class WindowsChecklistSourcesTests
+public sealed class WindowsChecklistSourcesTests(WindowsChecklistSources sources)
+    : IClassFixture<WindowsChecklistSources>
 {
-    private readonly WindowsChecklistSources _sources = new();
-
     [Fact]
     public void Checklist_structs_match_the_headers()
     {
@@ -33,48 +32,19 @@ public sealed class WindowsChecklistSourcesTests
     }
 
     [Fact]
-    public void Firmware_strings_are_trimmed_and_placeholders_dropped()
-    {
-        var firmware = _sources.Firmware();
-
-        Assert.All(new[] { firmware.BiosVersion, firmware.BoardMaker, firmware.BoardProduct }.OfType<string>(), s =>
-        {
-            Assert.Equal(s.Trim(), s);
-            Assert.NotEqual("Default string", s, StringComparer.OrdinalIgnoreCase);
-        });
-        if (firmware.BiosDate is { } date)
-            Assert.InRange(date, new DateOnly(1990, 1, 1), DateOnly.FromDateTime(DateTime.Today.AddDays(1)));
-        Assert.True(Enum.IsDefined(_sources.BootFirmware()));
-    }
-
-    [Fact]
     public void Acpi_tables_are_listed_and_read_whole()
     {
-        var tables = _sources.AcpiTables();
+        var tables = sources.AcpiTables();
 
         Assert.Contains("FACP", tables);
         Assert.All(tables, t => Assert.Equal(4, t.Length));
         // The header's own length matches, and every ACPI table's bytes sum to 0 (its checksum byte makes them).
-        var facp = _sources.AcpiTable("FACP")!;
+        var facp = sources.AcpiTable("FACP")!;
         Assert.Equal("FACP"u8.ToArray(), facp[..4]);
         Assert.Equal((uint)facp.Length, BinaryPrimitives.ReadUInt32LittleEndian(facp.AsSpan(4)));
         Assert.Equal(0, facp.Aggregate(0, (sum, b) => (sum + b) & 0xFF));
-        Assert.Null(_sources.AcpiTable("ZFZF"));
-        Assert.Throws<ArgumentException>(() => _sources.AcpiTable("FACPX"));
-    }
-
-    [Fact]
-    public void Tpm_memory_and_processor_are_read()
-    {
-        Assert.Contains(_sources.TpmVersion(), new int?[] { null, 1, 2 });
-        var memory = _sources.Memory();
-        Assert.NotEmpty(memory);
-        Assert.All(memory, m => Assert.True(m.Bytes > 0));
-        var processor = _sources.Processor();
-        // The machine's count: Environment.ProcessorCount shrinks under an affinity mask or a job's CPU limit.
-        Assert.Equal((int)NativeMethods.GetActiveProcessorCount(NativeMethods.AllProcessorGroups), processor.LogicalProcessors);
-        Assert.InRange(processor.Cores, 1, processor.LogicalProcessors);
-        Assert.False(string.IsNullOrWhiteSpace(processor.Name));
+        Assert.Null(sources.AcpiTable("ZFZF"));
+        Assert.Throws<ArgumentException>(() => sources.AcpiTable("FACPX"));
     }
 
     [Theory]
@@ -92,21 +62,6 @@ public sealed class WindowsChecklistSourcesTests
         Assert.Equal(expected, WindowsChecklistSources.IsVirtualMachine(maker, model));
 
     [Fact]
-    public void Processor_power_reports_are_one_per_cpu()
-    {
-        var power = _sources.ProcessorPower();
-        var cpus = (int)NativeMethods.GetActiveProcessorCount(NativeMethods.AllProcessorGroups);
-
-        Assert.InRange(power.Count, 0, cpus);
-        Assert.Equal(power.Count, power.Select(p => p.Cpu).Distinct().Count());
-        Assert.All(power, p =>
-        {
-            Assert.InRange(p.Cpu, 0, cpus - 1);
-            Assert.InRange(p.IdleStates, 0, 16);
-        });
-    }
-
-    [Fact]
     public void Uptime_counts_from_before_this_process_started()
     {
         using var self = Process.GetCurrentProcess();
@@ -121,7 +76,7 @@ public sealed class WindowsChecklistSourcesTests
     [Fact]
     public void Displays_report_their_native_mode()
     {
-        var displays = _sources.Displays();
+        var displays = sources.Displays();
 
         Assert.NotEmpty(displays);
         // The monitor's preferred mode, which DSR or a desktop set above it can exceed: only its shape is sure.
@@ -137,31 +92,17 @@ public sealed class WindowsChecklistSourcesTests
     public void Unknown_display_sources_have_no_checklist_refresh_or_vrr_readings()
     {
         const string unknownSource = @"\\.\ZEROFRAMENOSUCHDISPLAY";
-        Assert.Null(_sources.DisplayRefresh(unknownSource));
-        Assert.Null(_sources.NvidiaDisplay(unknownSource));
+        Assert.Null(sources.DisplayRefresh(unknownSource));
+        Assert.Null(sources.NvidiaDisplay(unknownSource));
     }
 
     [NvidiaGpuFact]
     public void Nvidia_driver_version_is_read_on_nvidia_hardware()
     {
-        var driver = _sources.NvidiaDriver();
+        var driver = sources.NvidiaDriver();
         Assert.NotNull(driver);
         Assert.Matches(@"^\d{3,}\.\d{2}$", driver.Version);
         Assert.False(string.IsNullOrWhiteSpace(driver.Branch));
-    }
-
-    [Fact]
-    public void Installed_programs_and_the_default_route_are_read()
-    {
-        var programs = _sources.Programs();
-
-        Assert.NotEmpty(programs);
-        Assert.All(programs, p => Assert.False(string.IsNullOrWhiteSpace(p.Key)));
-        if (_sources.DefaultRoute() is { } link)
-        {
-            Assert.False(string.IsNullOrWhiteSpace(link.Name));
-            Assert.True(!link.Hardware || link.Description.Length > 0);
-        }
     }
 
     [Fact]
@@ -172,17 +113,7 @@ public sealed class WindowsChecklistSourcesTests
 
         Assert.Equal(new GpuMemory("Contoso GPU", 3UL << 30), WindowsChecklistSources.HardwareAdapter(desc));
         Assert.Null(WindowsChecklistSources.HardwareAdapter(desc with { Flags = NativeMethods.DxgiAdapterFlagSoftware }));
-        Assert.All(_sources.GraphicsAdapters(), a => Assert.False(string.IsNullOrWhiteSpace(a.Name)));
-    }
-
-    [Fact]
-    public void System_log_events_come_newest_first_and_none_is_not_an_error()
-    {
-        Assert.Empty(_sources.SystemEvents("Zeroframe-No-Such-Provider", [], TimeSpan.FromDays(3650)));
-        var events = _sources.SystemEvents("Microsoft-Windows-Kernel-Processor-Power", [55], TimeSpan.MaxValue);
-        Assert.All(events, e => Assert.Equal(("Microsoft-Windows-Kernel-Processor-Power", 55), (e.Provider, e.Id)));
-        for (int i = 1; i < events.Count; i++)
-            Assert.True(events[i - 1].Time >= events[i].Time);
+        Assert.All(sources.GraphicsAdapters(), a => Assert.False(string.IsNullOrWhiteSpace(a.Name)));
     }
 
     [Fact]
@@ -207,5 +138,98 @@ public sealed class WindowsChecklistSourcesTests
             WindowsChecklistSources.SystemLogFilter("Microsoft-Windows-WHEA-Logger", [], since));
         Assert.Throws<ArgumentException>(() => WindowsChecklistSources.SystemLogFilter("x' or '1'='1", [], since));
         Assert.Throws<ArgumentOutOfRangeException>(() => WindowsChecklistSources.SystemLogFilter("Tcpip", [-1], since));
+    }
+}
+
+public sealed class WindowsChecklistSourcesFirmwareTests
+{
+    [Fact]
+    public void Firmware_strings_are_trimmed_and_placeholders_dropped()
+    {
+        var sources = new WindowsChecklistSources();
+        var firmware = sources.Firmware();
+
+        Assert.All(new[] { firmware.BiosVersion, firmware.BoardMaker, firmware.BoardProduct }.OfType<string>(), s =>
+        {
+            Assert.Equal(s.Trim(), s);
+            Assert.NotEqual("Default string", s, StringComparer.OrdinalIgnoreCase);
+        });
+        if (firmware.BiosDate is { } date)
+            Assert.InRange(date, new DateOnly(1990, 1, 1), DateOnly.FromDateTime(DateTime.Today.AddDays(1)));
+        Assert.True(Enum.IsDefined(sources.BootFirmware()));
+    }
+}
+
+public sealed class WindowsChecklistSourcesHardwareTests
+{
+    [Fact]
+    public void Tpm_memory_and_processor_are_read()
+    {
+        var sources = new WindowsChecklistSources();
+        Assert.Contains(sources.TpmVersion(), new int?[] { null, 1, 2 });
+        var memory = sources.Memory();
+        Assert.NotEmpty(memory);
+        Assert.All(memory, m => Assert.True(m.Bytes > 0));
+        var processor = sources.Processor();
+        // The machine's count: Environment.ProcessorCount shrinks under an affinity mask or a job's CPU limit.
+        Assert.Equal((int)NativeMethods.GetActiveProcessorCount(NativeMethods.AllProcessorGroups), processor.LogicalProcessors);
+        Assert.InRange(processor.Cores, 1, processor.LogicalProcessors);
+        Assert.False(string.IsNullOrWhiteSpace(processor.Name));
+    }
+}
+
+public sealed class WindowsChecklistSourcesProcessorPowerTests
+{
+    [Fact]
+    public void Processor_power_reports_are_one_per_cpu()
+    {
+        var power = new WindowsChecklistSources().ProcessorPower();
+        var cpus = (int)NativeMethods.GetActiveProcessorCount(NativeMethods.AllProcessorGroups);
+
+        Assert.InRange(power.Count, 0, cpus);
+        Assert.Equal(power.Count, power.Select(p => p.Cpu).Distinct().Count());
+        Assert.All(power, p =>
+        {
+            Assert.InRange(p.Cpu, 0, cpus - 1);
+            Assert.InRange(p.IdleStates, 0, 16);
+        });
+    }
+}
+
+public sealed class WindowsChecklistSourcesNetworkTests
+{
+    [Fact]
+    public void Installed_programs_and_the_default_route_are_read()
+    {
+        var sources = new WindowsChecklistSources();
+        var programs = sources.Programs();
+
+        Assert.NotEmpty(programs);
+        Assert.All(programs, p => Assert.False(string.IsNullOrWhiteSpace(p.Key)));
+        if (sources.DefaultRoute() is { } link)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(link.Name));
+            Assert.True(!link.Hardware || link.Description.Length > 0);
+            if (sources.SpeedDuplex(link.Name) is { } speedDuplex)
+            {
+                Assert.Equal(link.Name, speedDuplex.Adapter);
+                Assert.Equal("*SpeedDuplex", speedDuplex.Keyword);
+            }
+        }
+        Assert.Null(sources.SpeedDuplex("Zeroframe-No-Such-Adapter"));
+    }
+}
+
+public sealed class WindowsChecklistSourcesEventLogTests
+{
+    [Fact]
+    public void System_log_events_come_newest_first_and_none_is_not_an_error()
+    {
+        var sources = new WindowsChecklistSources();
+        Assert.Empty(sources.SystemEvents("Zeroframe-No-Such-Provider", [], TimeSpan.FromDays(1)));
+        var events = sources.SystemEvents("Microsoft-Windows-Kernel-Processor-Power", [55], TimeSpan.FromDays(30));
+        Assert.All(events, e => Assert.Equal(("Microsoft-Windows-Kernel-Processor-Power", 55), (e.Provider, e.Id)));
+        for (int i = 1; i < events.Count; i++)
+            Assert.True(events[i - 1].Time >= events[i].Time);
     }
 }

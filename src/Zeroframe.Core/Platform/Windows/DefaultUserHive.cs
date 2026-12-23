@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
-using Microsoft.Win32;
 using static Zeroframe.Core.Platform.Windows.NativeMethods;
 
 namespace Zeroframe.Core.Platform.Windows;
@@ -88,7 +87,7 @@ internal static class DefaultUserHive
 
     private static bool Loaded(string mount)
     {
-        using var key = RegistryKey.OpenBaseKey(RegistryHive.Users, RegistryView.Registry64).OpenSubKey(mount);
+        using var key = WindowsRegistry.Hku64.OpenSubKey(mount);
         return key is not null;
     }
 
@@ -112,7 +111,7 @@ internal static class DefaultUserHive
     {
         EnablePrivilege(BackupPrivilege);
         EnablePrivilege(RestorePrivilege);
-        var users = RegistryKey.OpenBaseKey(RegistryHive.Users, RegistryView.Registry64);
+        var users = WindowsRegistry.Hku64;
         // Marked before it is loaded, so another process never finds it loaded and unmarked.
         _inUse ??= new EventWaitHandle(false, EventResetMode.ManualReset, InUseName(Mount));
         // A crashed run's mount holds the file; one that won't unload makes the load below fail with a sharing violation.
@@ -136,7 +135,7 @@ internal static class DefaultUserHive
 
     private static void Unload()
     {
-        var users = RegistryKey.OpenBaseKey(RegistryHive.Users, RegistryView.Registry64);
+        var users = WindowsRegistry.Hku64;
         // It fails while a key in the hive is open, here or in another program, so it is tried a few times.
         for (var attempt = 0; attempt < 5; attempt++)
         {

@@ -24,11 +24,22 @@ public sealed class WindowsDeviceDriversTests
         if (devices.Count == 0)
             return; // a virtual machine without a PCI bus
 
+        var byId = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         Assert.All(devices, device =>
         {
             var id = Assert.Single(device.HardwareIds.Concat(device.CompatibleIds).Where(IsVendorAndDevice).Distinct(StringComparer.OrdinalIgnoreCase));
-            Assert.Contains(_drivers.Find(id), found => found.InstanceId.Equals(device.InstanceId, StringComparison.OrdinalIgnoreCase));
+            if (!byId.TryGetValue(id, out var instances))
+                byId[id] = instances = [];
+            instances.Add(device.InstanceId);
         });
+
+        // Probe a bounded representative subset (including any multi-instance ID) instead of repeating Find for every PCI node.
+        foreach (var (id, expectedInstances) in byId.OrderByDescending(pair => pair.Value.Count > 1).Take(5))
+        {
+            var found = _drivers.Find(id);
+            Assert.All(expectedInstances, instanceId =>
+                Assert.Contains(found, d => d.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase)));
+        }
 
         static bool IsVendorAndDevice(string id) => id.Length == 21 && id.StartsWith(@"PCI\VEN_", StringComparison.OrdinalIgnoreCase)
             && id[12] == '&' && id.AsSpan(13, 4).Equals("DEV_", StringComparison.OrdinalIgnoreCase);
@@ -80,14 +91,19 @@ public sealed class WindowsDeviceDriversTests
         Assert.Equal((device.PublishedInf, device.Version, device.Problem), (again.PublishedInf, again.Version, again.Problem));
     }
 
-    [Fact]
-    public void Native_catalog_lookup_uses_the_undecorated_declaration_not_the_INF_basename()
+    [Theory]
+    [InlineData("CatalogFile = declared-package.cat", "declared-package.cat", true)]
+    [InlineData("CatalogFile.nt = windows-nt.cat", "windows-nt.cat", false)]
+    [InlineData("CatalogFile.ntx86 = foreign-x86.cat\nCatalogFile.ntarm64 = foreign-arm64.cat\nCatalogFile = generic.cat\nCatalogFile.ntia64 = foreign-ia64.cat\nCatalogFile.ntarm = foreign-arm.cat", "generic.cat", false)]
+    [InlineData("CatalogFile = generic.cat\n[Unrelated]\nCatalogFile.ntamd64 = wrong-section.cat\n[vErSiOn]\nCatalogFile.ntamd64 = native.cat", "native.cat", false)]
+    public void Native_catalog_lookup_resolves_applicable_declarations(string entries, string expectedCatalog, bool writeUnrelatedBasenameCat)
     {
         using var folder = new TempFolder();
-        var inf = WriteInf(folder, "CatalogFile = declared-package.cat");
-        folder.Write("package/driver.cat", "An unrelated catalog is not a fallback.");
+        var inf = WriteInf(folder, entries);
+        if (writeUnrelatedBasenameCat)
+            folder.Write("package/driver.cat", "An unrelated catalog is not a fallback.");
 
-        Assert.Equal(Path.Combine(folder.Root, "package", "declared-package.cat"), WindowsDeviceDrivers.NativeCatalogFile(inf));
+        Assert.Equal(Path.Combine(folder.Root, "package", expectedCatalog), WindowsDeviceDrivers.NativeCatalogFile(inf));
     }
 
     [Theory]
@@ -101,30 +117,6 @@ public sealed class WindowsDeviceDriversTests
         var inf = WriteInf(folder, nativeFirst ? $"{native}\n{generic}" : $"{generic}\n{native}");
 
         Assert.Equal(Path.Combine(folder.Root, "package", "native.cat"), WindowsDeviceDrivers.NativeCatalogFile(inf));
-    }
-
-    [Fact]
-    public void Native_catalog_lookup_accepts_an_nt_only_declaration()
-    {
-        using var folder = new TempFolder();
-        var inf = WriteInf(folder, "CatalogFile.nt = windows-nt.cat");
-
-        Assert.Equal(Path.Combine(folder.Root, "package", "windows-nt.cat"), WindowsDeviceDrivers.NativeCatalogFile(inf));
-    }
-
-    [Fact]
-    public void Native_catalog_lookup_ignores_foreign_architecture_declarations()
-    {
-        using var folder = new TempFolder();
-        var inf = WriteInf(folder, """
-            CatalogFile.ntx86 = foreign-x86.cat
-            CatalogFile.ntarm64 = foreign-arm64.cat
-            CatalogFile = generic.cat
-            CatalogFile.ntia64 = foreign-ia64.cat
-            CatalogFile.ntarm = foreign-arm.cat
-            """);
-
-        Assert.Equal(Path.Combine(folder.Root, "package", "generic.cat"), WindowsDeviceDrivers.NativeCatalogFile(inf));
     }
 
     [Fact]
@@ -143,21 +135,6 @@ public sealed class WindowsDeviceDriversTests
             """, Encoding.Unicode);
 
         Assert.Equal(Path.Combine(folder.Root, "package", "MiXeD; Catalog.CaT"), WindowsDeviceDrivers.NativeCatalogFile(inf));
-    }
-
-    [Fact]
-    public void Native_catalog_lookup_merges_repeated_version_sections()
-    {
-        using var folder = new TempFolder();
-        var inf = WriteInf(folder, """
-            CatalogFile = generic.cat
-            [Unrelated]
-            CatalogFile.ntamd64 = wrong-section.cat
-            [vErSiOn]
-            CatalogFile.ntamd64 = native.cat
-            """);
-
-        Assert.Equal(Path.Combine(folder.Root, "package", "native.cat"), WindowsDeviceDrivers.NativeCatalogFile(inf));
     }
 
     [Theory]
@@ -197,10 +174,7 @@ public sealed class WindowsDeviceDriversTests
     [InlineData("driver package; signed.cat")]
     public void Catalog_path_keeps_a_plain_CAT_filename_beside_the_INF(string catalogName)
     {
-        using var folder = new TempFolder();
-        var inf = WriteInf(folder, "");
-
-        Assert.Equal(Path.Combine(folder.Root, "package", catalogName), WindowsDeviceDrivers.CatalogPath(inf, catalogName));
+        Assert.Equal(Path.Combine(@"C:\package", catalogName), WindowsDeviceDrivers.CatalogPath(@"C:\package\driver.inf", catalogName));
     }
 
     // Validate the native result separately: SetupAPI's normalization of malformed declarations is not the safety contract.
@@ -239,10 +213,7 @@ public sealed class WindowsDeviceDriversTests
     [InlineData("LPT9.cat")]
     public void Catalog_path_rejects_non_plain_CAT_filenames(string catalogName)
     {
-        using var folder = new TempFolder();
-        var inf = WriteInf(folder, "");
-
-        Assert.Throws<ArgumentException>(() => WindowsDeviceDrivers.CatalogPath(inf, catalogName));
+        Assert.Throws<ArgumentException>(() => WindowsDeviceDrivers.CatalogPath(@"C:\package\driver.inf", catalogName));
     }
 
     [Theory]

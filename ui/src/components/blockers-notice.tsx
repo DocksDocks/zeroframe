@@ -20,7 +20,7 @@ export function BlockersNotice({
       {/* Spans, since each row's text is a span. Keyed by place: two services can ship a driver of the same name. */}
       <span className="mt-1 flex flex-col gap-0.5">
         {blockers.map((blocker, index) => (
-          <span key={index} className="break-words">
+          <span key={index} className="wrap-break-word">
             <span className="font-medium">{blocker.file}</span>
             <span className="text-muted-foreground">
               {" · "}

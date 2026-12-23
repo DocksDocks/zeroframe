@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react"
 
 import { bridge } from "@/bridge"
 import type { RpcMethod, RpcParams, RpcResult } from "@/bridge"
@@ -10,26 +10,43 @@ interface Entry {
   data?: unknown
   error?: Error
   loading: boolean
+  stale?: boolean
 }
 
 const EMPTY: Entry = { loading: true }
 const cache = new Map<string, Entry>()
-const listeners = new Set<() => void>()
-/** The latest load of each key; an older one's reply is dropped. */
+const keyListeners = new Map<string, Set<() => void>>()
+/** Monotonic token for each load; an older one's reply is dropped, even after invalidation deletes its key. */
+let nextGeneration = 0
 const generations = new Map<string, number>()
 /** Keys written in place while a load was out. That load read the old state, so a new one replaces its reply. */
 const rewritten = new Set<string>()
 /** The write saving each key's latest in-place change; a load waits for it, since the host may read before it saves. */
 const writes = new Map<string, Promise<unknown>>()
 
-function notify() {
-  listeners.forEach((listener) => listener())
+function notifyKey(key: string) {
+  keyListeners.get(key)?.forEach((listener) => listener())
 }
 
-function subscribe(listener: () => void) {
+function subscribeKey(key: string, listener: () => void) {
+  let listeners = keyListeners.get(key)
+  if (!listeners) {
+    listeners = new Set()
+    keyListeners.set(key, listeners)
+  }
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
+    if (listeners.size === 0) keyListeners.delete(key)
+  }
+}
+
+function subscribeKeys(keys: readonly string[], listener: () => void) {
+  const unsubscribes = [...new Set(keys)].map((key) =>
+    subscribeKey(key, listener)
+  )
+  return () => {
+    for (const unsubscribe of unsubscribes) unsubscribe()
   }
 }
 
@@ -46,7 +63,7 @@ function load(key: string) {
   const split = key.indexOf(" ")
   const method = key.slice(0, split) as RpcMethod
   const params: unknown = JSON.parse(key.slice(split + 1))
-  const generation = (generations.get(key) ?? 0) + 1
+  const generation = ++nextGeneration
   generations.set(key, generation)
 
   function settle(entry: () => Entry) {
@@ -56,10 +73,11 @@ function load(key: string) {
       return
     }
     cache.set(key, entry())
-    notify()
+    notifyKey(key)
   }
 
   function send() {
+    if (generations.get(key) !== generation) return
     call(method, params ?? undefined).then(
       (data) => settle(() => ({ data, loading: false })),
       (error: Error) =>
@@ -67,8 +85,10 @@ function load(key: string) {
     )
   }
 
-  cache.set(key, { ...cache.get(key), loading: true })
-  notify()
+  const next: Entry = { ...cache.get(key), loading: true }
+  delete next.stale
+  cache.set(key, next)
+  notifyKey(key)
   const saving = writes.get(key)
   if (saving) void saving.then(send, send)
   else send()
@@ -77,35 +97,22 @@ function load(key: string) {
 /** Cached read of an RPC method; stale data stays visible while it reloads. */
 export function useRpc<M extends RpcMethod>(method: M, ...args: Args<M>) {
   const key = keyOf(method, args[0])
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeKey(key, listener),
+    [key]
+  )
   const entry = useSyncExternalStore(subscribe, () => cache.get(key) ?? EMPTY)
 
   useEffect(() => {
-    if (!cache.has(key)) load(key)
+    const current = cache.get(key)
+    if (!current || (current.stale && !current.loading)) load(key)
   }, [key])
 
   return {
     data: entry.data as RpcResult<M> | undefined,
     error: entry.error,
-    loading: entry.loading,
+    loading: entry.loading || !!entry.stale,
   }
-}
-
-const groups = new Map<string, Entry[]>()
-
-/** The entries of several keys as one snapshot, the same array until one of them changes. */
-function snapshot(group: string) {
-  const next = group
-    ? group.split("\n").map((key) => cache.get(key) ?? EMPTY)
-    : []
-  const previous = groups.get(group)
-  if (
-    previous?.length === next.length &&
-    previous.every((entry, i) => entry === next[i])
-  ) {
-    return previous
-  }
-  groups.set(group, next)
-  return next
 }
 
 /** Cached reads of one method for several params, in their order; shares the cache with useRpc. */
@@ -115,25 +122,75 @@ export function useRpcEach<M extends RpcMethod>(
 ) {
   // JSON never contains a raw newline, so it separates keys safely.
   const group = params.map((p) => keyOf(method, p)).join("\n")
-  const entries = useSyncExternalStore(subscribe, () => snapshot(group))
+  const snapshotRef = useRef<{ group: string; entries: Entry[] } | null>(null)
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      subscribeKeys(group ? group.split("\n") : [], listener),
+    [group]
+  )
+  const getSnapshot = useCallback(() => {
+    const next = group
+      ? group.split("\n").map((key) => cache.get(key) ?? EMPTY)
+      : []
+    const previous = snapshotRef.current
+    if (
+      previous?.group === group &&
+      previous.entries.length === next.length &&
+      previous.entries.every((entry, i) => entry === next[i])
+    ) {
+      return previous.entries
+    }
+    snapshotRef.current = { group, entries: next }
+    return next
+  }, [group])
+  const entries = useSyncExternalStore(subscribe, getSnapshot)
 
   useEffect(() => {
     for (const key of group ? group.split("\n") : []) {
-      if (!cache.has(key)) load(key)
+      const current = cache.get(key)
+      if (!current || (current.stale && !current.loading)) load(key)
     }
   }, [group])
 
   return entries.map((entry) => ({
     data: entry.data as RpcResult<M> | undefined,
     error: entry.error,
-    loading: entry.loading,
+    loading: entry.loading || !!entry.stale,
   }))
 }
 
 /** Reloads every cached read whose method starts with the prefix, e.g. "tweaks.". */
 export function refetch(prefix: string) {
-  for (const key of cache.keys()) {
+  for (const key of [...cache.keys()]) {
     if (key.startsWith(prefix)) load(key)
+  }
+}
+
+/**
+ * Marks cached reads whose method starts with `prefix` out of date: subscribed reads reload at once, unsubscribed
+ * `plan.preview ` entries are dropped, and other unsubscribed entries wait until a hook mounts them again.
+ */
+export function invalidate(prefix: string) {
+  for (const key of [...cache.keys()]) {
+    if (!key.startsWith(prefix)) continue
+    if ((keyListeners.get(key)?.size ?? 0) > 0) {
+      load(key)
+      continue
+    }
+    const entry = cache.get(key)
+    if (
+      !entry ||
+      key.startsWith("plan.preview ") ||
+      (entry.data === undefined && entry.error === undefined)
+    ) {
+      cache.delete(key)
+      generations.delete(key)
+      rewritten.delete(key)
+    } else {
+      generations.delete(key)
+      rewritten.delete(key)
+      cache.set(key, { ...entry, loading: false, stale: true })
+    }
   }
 }
 
@@ -152,7 +209,7 @@ export async function updateCached<M extends RpcMethod, T>(
   if (entry?.data !== undefined) {
     cache.set(key, { ...entry, data: update(entry.data as RpcResult<M>) })
     if (entry.loading) rewritten.add(key)
-    notify()
+    notifyKey(key)
   }
   const saving = write()
   writes.set(key, saving)

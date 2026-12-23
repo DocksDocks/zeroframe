@@ -1,4 +1,3 @@
-using Microsoft.Data.Sqlite;
 using Zeroframe.Core.Storage;
 
 namespace Zeroframe.Core.Tests;
@@ -24,7 +23,7 @@ internal sealed class TempDatabase : IDisposable
     public void Dispose()
     {
         // Pooled connections keep the files open until the pool lets go.
-        SqliteConnection.ClearAllPools();
+        Database.ClearPool();
         foreach (var suffix in new[] { "", "-wal", "-shm", "-journal", LeaseOwnerFile.Suffix })
             File.Delete(FilePath + suffix);
         Directory.Delete(Folder);

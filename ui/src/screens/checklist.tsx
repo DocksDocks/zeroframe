@@ -10,6 +10,11 @@ import type {
   ChecklistStatus,
 } from "@/bridge"
 import {
+  DetailsDialogContent,
+  DetailsDialogHeader,
+  DetailsList,
+} from "@/components/details-dialog"
+import {
   ErrorNotice,
   LoadingState,
   Notice,
@@ -17,6 +22,7 @@ import {
   RowList,
   Section,
 } from "@/components/page"
+import { RoleBadge } from "@/components/role-badge"
 import { StatusIcon } from "@/components/status-icon"
 import { DetailField, SourceLinks } from "@/components/tweak-details"
 import { Button } from "@/components/ui/button"
@@ -29,16 +35,12 @@ import {
 import {
   createDialogHandle,
   Dialog,
-  DialogContent,
-  DialogDescription,
   DialogFooter,
-  DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
-import { ADMIN_NOTICE_ID } from "@/lib/admin"
 import { isChanging, useApplyFlow } from "@/lib/apply-flow"
 import { isSettled, withDone } from "@/lib/checklist"
 import {
@@ -98,12 +100,15 @@ export function ChecklistScreen() {
   const canMark = report?.canMark ?? false
   // The host saves a mark only after a running change ends, so marks wait for it.
   const changing = isChanging(useApplyFlow())
+  const adminId = React.useId()
   const changingId = React.useId()
-  const lockedBy = !canMark
-    ? ADMIN_NOTICE_ID
-    : changing
-      ? changingId
-      : undefined
+  const lockedBy = !hasChecks
+    ? undefined
+    : !canMark
+      ? adminId
+      : changing
+        ? changingId
+        : undefined
 
   async function setDone(item: ChecklistItem, done: boolean) {
     setError(undefined)
@@ -124,16 +129,22 @@ export function ChecklistScreen() {
     <Page
       title="Checklist"
       description={
-        checklist.loading || !report
-          ? checklist.error && !report
-            ? "Couldn't read this PC"
-            : "Reading this PC (nothing changes)"
-          : [
+        checklist.loading || !report ? (
+          checklist.error && !report ? (
+            "Couldn't read this PC"
+          ) : (
+            "Reading this PC (nothing changes)"
+          )
+        ) : (
+          <span className="tabular-nums">
+            {[
               `Checked ${formatTime(report.taken)}`,
               ...report.games.map(
                 (game) => `${game.name} account ${game.account}`
               ),
-            ].join(" · ")
+            ].join(" · ")}
+          </span>
+        )
       }
       actions={
         <Button
@@ -141,7 +152,9 @@ export function ChecklistScreen() {
           disabled={checklist.loading}
           onClick={() => refetch("checklist.")}
         >
-          {checklist.loading && <Spinner data-icon="inline-start" />}
+          {checklist.loading && (
+            <Spinner data-icon="inline-start" aria-hidden />
+          )}
           Check again
         </Button>
       }
@@ -169,7 +182,9 @@ export function ChecklistScreen() {
       )}
 
       {hasChecks && !canMark && (
-        <Notice>Run Zeroframe as administrator to mark items done.</Notice>
+        <Notice id={adminId}>
+          Run Zeroframe as administrator to mark items done.
+        </Notice>
       )}
       {hasChecks && lockedBy === changingId && (
         <Notice id={changingId}>
@@ -225,12 +240,16 @@ function PortHistorySection({
           <p>No matching events in the last 30 days.</p>
         ) : (
           <>
-            <p>{plural(history.recentCount, "event")} in the last 7 days</p>
-            <p>{plural(history.monthCount, "event")} in the last 30 days</p>
+            <p className="tabular-nums">
+              {plural(history.recentCount, "event")} in the last 7 days
+            </p>
+            <p className="tabular-nums">
+              {plural(history.monthCount, "event")} in the last 30 days
+            </p>
             {history.latest && (
               <p>
                 Latest event:{" "}
-                <time dateTime={history.latest}>
+                <time dateTime={history.latest} className="tabular-nums">
                   {formatDate(history.latest)}
                 </time>
               </p>
@@ -269,7 +288,7 @@ function DoneGroup({
           render={
             <Button
               variant="ghost"
-              className="group/done h-10 w-full justify-between rounded-xl border border-border bg-card px-4 text-[13px] font-medium text-foreground-secondary"
+              className="group/done h-10 w-full justify-between rounded-xl border border-border bg-card px-4 text-[13px] font-medium text-foreground-secondary tabular-nums"
             />
           }
         >
@@ -301,13 +320,6 @@ function DoneGroup({
 
 function ChecklistRow({ item }: { item: ChecklistItem }) {
   const hint = item.detected
-  // "Can": whether setup sets it depends on the selection, and the check says whether it did.
-  const tags = [
-    item.optional && "Optional",
-    item.tweak && "Zeroframe can set this",
-  ]
-    .filter(Boolean)
-    .join(" · ")
 
   return (
     <div role="listitem" className="flex min-h-12 items-center gap-3 px-4 py-2">
@@ -317,11 +329,8 @@ function ChecklistRow({ item }: { item: ChecklistItem }) {
         <StatusIcon status={item.status} label={statusLabels[item.status]} />
       )}
       <div className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-sm font-medium">
+        <span className="truncate text-sm font-medium" title={item.title}>
           {item.title}
-          {tags && (
-            <span className="font-normal text-muted-foreground"> · {tags}</span>
-          )}
         </span>
         {hint && (
           <span
@@ -332,6 +341,11 @@ function ChecklistRow({ item }: { item: ChecklistItem }) {
           </span>
         )}
       </div>
+      {item.optional && <RoleBadge variant="neutral">Optional</RoleBadge>}
+      {/* "Can": whether setup sets it depends on the selection, and the check says whether it did. */}
+      {item.tweak && (
+        <RoleBadge variant="info">Zeroframe can set this</RoleBadge>
+      )}
       <DialogTrigger
         handle={detailsHandle}
         payload={item.id}
@@ -351,19 +365,14 @@ function DetailsDialog({
   lockedBy: string | undefined
   onDone: MarkDone
 }) {
-  const popupRef = React.useRef<HTMLDivElement>(null)
   return (
     <Dialog handle={detailsHandle}>
       {({ payload }) => (
-        <DialogContent
-          ref={popupRef}
-          initialFocus={popupRef}
-          className="max-h-[85svh] overflow-y-auto sm:max-w-lg"
-        >
+        <DetailsDialogContent className="sm:max-w-lg">
           {payload !== undefined && (
             <DetailsBody id={payload} lockedBy={lockedBy} onDone={onDone} />
           )}
-        </DialogContent>
+        </DetailsDialogContent>
       )}
     </Dialog>
   )
@@ -397,21 +406,17 @@ function DetailsBody({
 
   return (
     <>
-      <DialogHeader className="gap-1 pr-8">
-        <DialogTitle className="text-[17px] leading-snug">
-          {item.title}
-        </DialogTitle>
-        <DialogDescription className="text-[13px]">
-          {[
-            sectionLabel(item.section, data.games),
-            statusLabels[item.status],
-            item.optional && "Optional",
-            item.tweak && "Zeroframe can set this",
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </DialogDescription>
-      </DialogHeader>
+      <DetailsDialogHeader
+        title={item.title}
+        description={[
+          sectionLabel(item.section, data.games),
+          statusLabels[item.status],
+          item.optional && "Optional",
+          item.tweak && "Zeroframe can set this",
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      />
 
       {disputed && (
         <Notice tone="warning">
@@ -419,7 +424,7 @@ function DetailsBody({
         </Notice>
       )}
 
-      <dl className="grid grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-[100px_1fr]">
+      <DetailsList className="sm:grid-cols-[100px_1fr]">
         {(item.detected || item.note) && (
           <DetailField label="Detected">
             <div className="flex flex-col gap-1">
@@ -440,7 +445,7 @@ function DetailsBody({
                   >
                     {index + 1}
                   </span>
-                  <span className="min-w-0 pt-px break-words">{step}</span>
+                  <span className="min-w-0 pt-px wrap-break-word">{step}</span>
                 </li>
               ))}
             </ol>
@@ -451,7 +456,7 @@ function DetailsBody({
             <SourceLinks sources={item.sources} />
           </DetailField>
         )}
-      </dl>
+      </DetailsList>
 
       <DialogFooter className="items-center sm:justify-between">
         {item.status !== "ok" || item.done ? (

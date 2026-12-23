@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "@effect/vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest"
 import {
   catalogTweaks,
   setupChoices as catalogSetupChoices,
@@ -13,6 +13,7 @@ import {
   suggestRemove,
   tweaks,
 } from "@/bridge/fixtures"
+import { createMockBridge } from "@/bridge/mock"
 import type { TweakDetails } from "@/bridge/types"
 
 function metadataOf({
@@ -27,16 +28,17 @@ function metadataOf({
 const idsOf = (items: readonly { id: string }[]) =>
   items.map((item) => item.id).sort()
 
-beforeEach(() => {
-  vi.stubGlobal("window", { location: { search: "" } })
-  vi.resetModules()
-})
-
 async function browserBridge() {
   // Reload after installing browser globals to exercise the real entry point's lazy mock boundary.
+  vi.resetModules()
   const { bridge } = await import("@/bridge")
   expect(bridge.kind).toBe("mock")
   return bridge
+}
+
+async function settle<T>(pending: Promise<T>): Promise<T> {
+  const [result] = await Promise.all([pending, vi.runAllTimersAsync()])
+  return result
 }
 
 describe("authored catalog previews", () => {
@@ -107,21 +109,35 @@ describe("authored catalog previews", () => {
 })
 
 describe("browser catalog consumers", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal("window", { location: { search: "" } })
+  })
+
+  afterEach(() => {
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  })
+
   it("returns the generated metadata and authored values for every tweak details request", async () => {
     const bridge = await browserBridge()
-    const details = await Promise.all(
-      catalogTweaks.map(({ id }) => bridge.call("tweaks.get", { id }))
+    const details = await settle(
+      Promise.all(
+        catalogTweaks.map(({ id }) => bridge.call("tweaks.get", { id }))
+      )
     )
     expect(details.map(metadataOf)).toEqual(catalogTweaks)
     expect(details).toEqual(tweaks)
   })
 
   it("exposes every catalog ID and category through Optimize's three profiles", async () => {
-    const bridge = await browserBridge()
+    const bridge = createMockBridge()
     const rows = (
-      await Promise.all(
-        (["debloat", "competitive", "expert"] as const).map((profile) =>
-          bridge.call("tweaks.list", { profile })
+      await settle(
+        Promise.all(
+          (["debloat", "competitive", "expert"] as const).map((profile) =>
+            bridge.call("tweaks.list", { profile })
+          )
         )
       )
     ).flat()
@@ -149,14 +165,18 @@ describe("browser catalog consumers", () => {
   })
 
   it("keeps each machine policy separate from its per-user change", async () => {
-    const bridge = await browserBridge()
+    const bridge = createMockBridge()
     for (const [id, machineChanges] of [
       ["ads.search-web", 3],
       ["ai.click-to-do", 1],
       ["ai.copilot", 1],
     ] as const) {
-      const machine = await bridge.call("tweaks.get", { id })
-      const user = await bridge.call("tweaks.get", { id: `${id}-user` })
+      const [machine, user] = await settle(
+        Promise.all([
+          bridge.call("tweaks.get", { id }),
+          bridge.call("tweaks.get", { id: `${id}-user` }),
+        ])
+      )
       expect(machine.scope).toBe("machine")
       expect(machine.changes).toHaveLength(machineChanges)
       expect(
@@ -175,40 +195,44 @@ describe("browser catalog consumers", () => {
   })
 
   it("undoes the split account policy without changing its machine policy or catalog metadata", async () => {
-    const bridge = await browserBridge()
-    // Read the bridge's post-reset seeds; the static imports belong to the pre-reset coverage tests.
-    const seeds = await import("@/bridge/fixtures")
-    const before = await bridge.call("history.list")
+    const bridge = createMockBridge()
+    const before = await settle(bridge.call("history.list"))
     const batch = before.find((item) => item.id === "20261027-014100-7c2e")
     if (batch?.lastEntry == null)
       throw new Error("The split Click to Do fixtures need a readable batch.")
-    const machine = await bridge.call("tweaks.get", { id: "ai.click-to-do" })
-    const account = await bridge.call("tweaks.get", {
-      id: "ai.click-to-do-user",
-    })
-    const summary = await bridge.call("history.revert", {
-      batchId: batch.id,
-      lastEntry: batch.lastEntry,
-      tweakIds: [account.id],
-    })
+    const [machine, account] = await settle(
+      Promise.all([
+        bridge.call("tweaks.get", { id: "ai.click-to-do" }),
+        bridge.call("tweaks.get", { id: "ai.click-to-do-user" }),
+      ])
+    )
+    const summary = await settle(
+      bridge.call("history.revert", {
+        batchId: batch.id,
+        lastEntry: batch.lastEntry,
+        tweakIds: [account.id],
+      })
+    )
     expect(summary).toMatchObject({
       restored: 1,
       errors: [],
       succeededDependents: [],
       failedDependents: [],
     })
-    expect(await bridge.call("tweaks.get", { id: machine.id })).toEqual(machine)
-    const undone = await bridge.call("tweaks.get", { id: account.id })
+    expect(await settle(bridge.call("tweaks.get", { id: machine.id }))).toEqual(
+      machine
+    )
+    const undone = await settle(bridge.call("tweaks.get", { id: account.id }))
     expect(undone.changes[0]).toMatchObject({
       status: "pending",
       current: "(absent)",
       target: "1 (0x1)",
     })
     expect(metadataOf(undone)).toEqual(metadataOf(account))
-    expect(seeds.tweaks.map(metadataOf)).toEqual(catalogTweaks)
-    expect(seeds.tweaks.find((item) => item.id === account.id)).toEqual(account)
+    expect(tweaks.map(metadataOf)).toEqual(catalogTweaks)
+    expect(tweaks.find((item) => item.id === account.id)).toEqual(account)
     expect(batch).toMatchObject({ lastEntry: 2, inEffect: 3 })
-    const after = await bridge.call("history.list")
+    const after = await settle(bridge.call("history.list"))
     expect(after.find((item) => item.id === batch.id)).toMatchObject({
       lastEntry: 2,
       inEffect: 2,
@@ -216,8 +240,8 @@ describe("browser catalog consumers", () => {
   })
 
   it("offers every unanswered setup feature with generated copy and suggestions", async () => {
-    const bridge = await browserBridge()
-    const preview = await bridge.call("setup.preview")
+    const bridge = createMockBridge()
+    const preview = await settle(bridge.call("setup.preview"))
     const expected = tweaks
       .filter(
         (tweak) =>
@@ -257,12 +281,14 @@ describe("browser catalog consumers", () => {
   })
 
   it("adds hibernation and VM removal only after an explicit setup answer", async () => {
-    const bridge = await browserBridge()
-    await bridge.call("setup.answer", {
-      remove: ["power.hibernation-off", "security.unused-virtualization"],
-      keep: [],
-    })
-    const preview = await bridge.call("setup.preview")
+    const bridge = createMockBridge()
+    await settle(
+      bridge.call("setup.answer", {
+        remove: ["power.hibernation-off", "security.unused-virtualization"],
+        keep: [],
+      })
+    )
+    const preview = await settle(bridge.call("setup.preview"))
     expect(preview.items.map((item) => item.id)).toEqual(
       expect.arrayContaining([
         "power.fast-startup-off",

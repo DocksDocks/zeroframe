@@ -1,16 +1,18 @@
-import * as React from "react"
+import type * as React from "react"
 import { ArrowRightIcon, ExternalLinkIcon } from "lucide-react"
 
 import type { OpStatus, Source, TweakChange } from "@/bridge"
+import {
+  DetailsDialogContent,
+  DetailsDialogHeader,
+  DetailsList,
+} from "@/components/details-dialog"
 import { ErrorNotice, LoadingState } from "@/components/page"
 import { EvidenceBadge } from "@/components/role-badge"
 import { Button } from "@/components/ui/button"
 import {
   createDialogHandle,
   Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
@@ -47,17 +49,12 @@ export function TweakDetailsButton({
 }
 
 export function TweakDetailsDialog() {
-  const popupRef = React.useRef<HTMLDivElement>(null)
   return (
     <Dialog handle={tweakDetailsHandle}>
       {({ payload }) => (
-        <DialogContent
-          ref={popupRef}
-          initialFocus={popupRef}
-          className="max-h-[85svh] overflow-y-auto sm:max-w-2xl"
-        >
+        <DetailsDialogContent>
           {payload !== undefined && <TweakDetailsBody id={payload} />}
-        </DialogContent>
+        </DetailsDialogContent>
       )}
     </Dialog>
   )
@@ -93,17 +90,17 @@ function TweakDetailsBody({ id }: { id: string }) {
 
   return (
     <>
-      <DialogHeader className="gap-1 pr-8">
-        <DialogTitle className="text-[17px] leading-snug">
-          {data.title}
-        </DialogTitle>
-        <DialogDescription className="text-[13px]">
-          {categoryLabel(data.category)} · {tierLabels[data.tier]} ·{" "}
-          {vanguardLabels[data.vanguard]}
-        </DialogDescription>
-      </DialogHeader>
+      <DetailsDialogHeader
+        title={data.title}
+        description={
+          <>
+            {categoryLabel(data.category)} · {tierLabels[data.tier]} ·{" "}
+            {vanguardLabels[data.vanguard]}
+          </>
+        }
+      />
 
-      <dl className="grid grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-[92px_1fr]">
+      <DetailsList>
         <DetailField label="Change">
           {shown.length === 0 ? (
             <span className="text-muted-foreground">
@@ -175,7 +172,7 @@ function TweakDetailsBody({ id }: { id: string }) {
             <SourceLinks sources={data.sources} />
           </DetailField>
         )}
-      </dl>
+      </DetailsList>
     </>
   )
 }

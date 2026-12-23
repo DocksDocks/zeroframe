@@ -207,14 +207,11 @@ public sealed record OtherAccountChange(string TweakId, string Description, stri
 
 public sealed partial class TweakEngine
 {
-    private static readonly Lazy<Dictionary<string, List<string>>> CatalogDependents =
-        new(() => ReverseDependencies(TweakCatalog.LoadEmbedded()));
-
     private readonly PlatformContext _platform;
     private readonly IJournalStore _journal;
     private readonly HandlerSet _handlers;
     private readonly TimeProvider _time;
-    private readonly Dictionary<string, List<string>>? _dependents;
+    private readonly TweakCatalog? _catalog;
     private readonly IChangeLog? _changeLog;
 
     public TweakEngine(PlatformContext platform, IJournalStore journal, HandlerSet? handlers = null, TimeProvider? time = null,
@@ -224,9 +221,11 @@ public sealed partial class TweakEngine
         _journal = journal;
         _time = time ?? TimeProvider.System;
         _handlers = handlers ?? HandlerSet.CreateDefault(platform, _time);
-        _dependents = catalog is null ? null : ReverseDependencies(catalog);
+        _catalog = catalog;
         _changeLog = changeLog;
     }
+
+    private TweakCatalog Catalog => _catalog ?? TweakCatalog.LoadEmbedded();
 
     public IJournalStore Journal => _journal;
 
@@ -264,18 +263,36 @@ public sealed partial class TweakEngine
     private static bool AppliesTo(Tweak tweak, IReadOnlySet<string> facts) => Facts.Holds(tweak.AppliesWhen, facts);
 
     /// <param name="newUsers">Also the changes for accounts created later, after the tweak's own (<see cref="NewUsers.Replay"/>).</param>
-    public TweakReport Evaluate(Tweak tweak, bool newUsers)
+    public TweakReport Evaluate(Tweak tweak, bool newUsers) =>
+        EvaluateCore(tweak, newUsers, holdDefaultUser: true, cachedPowerPlans: null);
+
+    /// <summary>
+    /// Evaluates a batch of tweaks while holding the Default user hive once and reading active power-plan journal tokens
+    /// at most once across the whole batch.
+    /// </summary>
+    public IReadOnlyList<TweakReport> EvaluateAll(IEnumerable<Tweak> tweaks, bool newUsers = false)
+    {
+        using var hold = _platform.Registry.Hold(RegHive.DefaultUser);
+        var powerPlans = new Lazy<PowerPlanJournalTokens?>(LoadPowerPlanTokens);
+        var reports = tweaks is ICollection<Tweak> collection ? new List<TweakReport>(collection.Count) : new List<TweakReport>();
+        foreach (var tweak in tweaks)
+            reports.Add(EvaluateCore(tweak, newUsers, holdDefaultUser: false, cachedPowerPlans: powerPlans));
+        return reports;
+    }
+
+    private TweakReport EvaluateCore(Tweak tweak, bool newUsers, bool holdDefaultUser,
+        Lazy<PowerPlanJournalTokens?>? cachedPowerPlans)
     {
         if (!AppliesTo(tweak, _platform.Facts))
             return new TweakReport(tweak, TweakState.NotApplicable, [], "Doesn't apply to this PC");
         if (AppPackages.Package(tweak.Id) is { } package && Locked(package) is { } locked)
             return new TweakReport(tweak, TweakState.NotApplicable, [], locked);
 
-        using var hold = _platform.Registry.Hold(RegHive.DefaultUser);
+        using var hold = holdDefaultUser ? _platform.Registry.Hold(RegHive.DefaultUser) : null;
         var ops = tweak.Operations.Select((op, i) => Report(i, op)).ToList();
         for (var i = 0; i < ops.Count; i++)
         {
-            if (ops[i] is { Operation: PowerPlanOp plan, Evaluation.Status: OpStatus.Satisfied } && !InJournal(plan))
+            if (ops[i] is { Operation: PowerPlanOp plan, Evaluation.Status: OpStatus.Satisfied } && !InJournal(plan, cachedPowerPlans))
                 ops[i] = ops[i] with { Evaluation = ops[i].Evaluation with { Note = MadeElsewhere } };
         }
         string? problem = null;
@@ -308,24 +325,58 @@ public sealed partial class TweakEngine
     /// </summary>
     public const string MadeElsewhere = "Made outside Zeroframe's history, so undo leaves it.";
 
+    private readonly record struct PowerPlanJournalTokens(
+        HashSet<(Guid Scheme, string? Token)> Tokens,
+        HashSet<Guid> UnreadableSchemes);
+
     /// <summary>
     /// A change in effect made the Zeroframe plan there now: the token in its description is one the journal holds. A plan from
     /// before tokens has none, like its changes. True when the journal or the description can't be read.
     /// </summary>
-    private bool InJournal(PowerPlanOp plan)
+    private bool InJournal(PowerPlanOp plan, Lazy<PowerPlanJournalTokens?>? cachedPowerPlans = null)
     {
         if (!_journal.CanRead)
             return true;
         try
         {
             var token = Handlers.PowerSchemes.TokenOf(_platform.Power.ReadDescription(plan.Scheme));
-            return _journal.InEffect().SelectMany(t => t.Entries)
-                .Any(e => e.Operation is PowerPlanOp made && made.Scheme == plan.Scheme
-                    && e.Snapshot.Deserialize<Handlers.PowerPlanSnapshot>(ZeroframeJson.Options)?.Token == token);
+            var loaded = cachedPowerPlans is not null ? cachedPowerPlans.Value : LoadPowerPlanTokens();
+            return loaded is null
+                || loaded.Value.UnreadableSchemes.Contains(plan.Scheme)
+                || loaded.Value.Tokens.Contains((plan.Scheme, token));
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
             return true;
+        }
+    }
+
+    private PowerPlanJournalTokens? LoadPowerPlanTokens()
+    {
+        if (!_journal.CanRead)
+            return null;
+        try
+        {
+            var tokens = new HashSet<(Guid Scheme, string? Token)>();
+            var unreadable = new HashSet<Guid>();
+            foreach (var entry in _journal.InEffect().SelectMany(t => t.Entries))
+            {
+                if (entry.Operation is not PowerPlanOp made)
+                    continue;
+                try
+                {
+                    tokens.Add((made.Scheme, entry.Snapshot.Deserialize<Handlers.PowerPlanSnapshot>(ZeroframeJson.Options)?.Token));
+                }
+                catch (JsonException)
+                {
+                    unreadable.Add(made.Scheme);
+                }
+            }
+            return new PowerPlanJournalTokens(tokens, unreadable);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return null;
         }
     }
 
@@ -406,7 +457,7 @@ public sealed partial class TweakEngine
             // The Default user's profile, once loaded, stays loaded for the whole run.
             using (_platform.Registry.Hold(RegHive.DefaultUser))
             {
-                var reports = tweaks.Select(t => Evaluate(t, options.NewUsers)).ToList();
+                var reports = EvaluateAll(tweaks, options.NewUsers).ToList();
                 void Report(int index, TweakStepStatus status, string? message, int changed = 0, bool rebootNeeded = false) =>
                     options.Progress?.Report(new TweakStep(batchId, index, reports.Count, reports[index].Tweak.Id, status, message, changed)
                     {
@@ -812,37 +863,29 @@ public sealed partial class TweakEngine
     /// Same-batch dependents automatically included in targeted Tweaks undo, each with a change still needing undo.
     /// Traverses catalog dependencies even through tweaks without entries. Whole-batch, Session and Probe undo add none.
     /// </summary>
-    public IReadOnlyList<string> DependentUndoIds(JournalBatch batch, IReadOnlySet<string>? requestedIds)
+    public IReadOnlyList<string> DependentUndoIds(JournalBatch batch, IReadOnlySet<string>? requestedIds) =>
+        requestedIds is null or { Count: 0 } ? [] : DependentUndoIds(Catalog, batch, requestedIds);
+
+    /// <summary>
+    /// Same-batch dependents automatically included in targeted Tweaks undo, each with a change still needing undo,
+    /// resolved from <paramref name="catalog"/>'s cached reverse dependency map.
+    /// </summary>
+    public static IReadOnlyList<string> DependentUndoIds(TweakCatalog catalog, JournalBatch batch, IReadOnlyCollection<string> tweakIds)
     {
-        if (batch.Kind != BatchKind.Tweaks || requestedIds is null || requestedIds.Count == 0)
+        if (batch.Kind != BatchKind.Tweaks || tweakIds.Count == 0)
             return [];
-        var dependentIds = TransitiveDependents(requestedIds);
+        var dependentIds = TransitiveDependents(catalog.Dependents, tweakIds);
         if (dependentIds.Count == 0)
             return [];
         return batch.Entries.Where(entry => entry.NeedsUndo && dependentIds.Contains(entry.TweakId))
             .Select(entry => entry.TweakId).Distinct(StringComparer.Ordinal).ToList();
     }
 
-    private static Dictionary<string, List<string>> ReverseDependencies(TweakCatalog catalog)
-    {
-        var dependents = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        foreach (var tweak in catalog.Tweaks)
-        {
-            foreach (var prerequisite in tweak.DependsOn)
-            {
-                if (!dependents.TryGetValue(prerequisite, out var ids))
-                    dependents.Add(prerequisite, ids = []);
-                ids.Add(tweak.Id);
-            }
-        }
-        return dependents;
-    }
-
-    private HashSet<string> TransitiveDependents(IEnumerable<string> requestedIds)
+    private static HashSet<string> TransitiveDependents(IReadOnlyDictionary<string, IReadOnlyList<string>> dependents,
+        IEnumerable<string> requestedIds)
     {
         var reached = new HashSet<string>(requestedIds, StringComparer.Ordinal);
         var pending = new Queue<string>(reached);
-        var dependents = _dependents ?? CatalogDependents.Value;
         while (pending.TryDequeue(out var id))
         {
             if (!dependents.TryGetValue(id, out var next))
@@ -873,11 +916,50 @@ public sealed partial class TweakEngine
             return entries;
         }
 
+        var dependentsMap = Catalog.Dependents;
+        var memo = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        HashSet<string> TransitiveFor(string root)
+        {
+            if (memo.TryGetValue(root, out var cached))
+                return cached;
+            var reached = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Queue<string>();
+            if (dependentsMap.TryGetValue(root, out var direct))
+            {
+                foreach (var d in direct)
+                {
+                    if (d != root && reached.Add(d))
+                        pending.Enqueue(d);
+                }
+            }
+            while (pending.TryDequeue(out var current))
+            {
+                if (memo.TryGetValue(current, out var sub))
+                {
+                    foreach (var d in sub)
+                    {
+                        if (d != root)
+                            reached.Add(d);
+                    }
+                    continue;
+                }
+                if (!dependentsMap.TryGetValue(current, out var next))
+                    continue;
+                foreach (var d in next)
+                {
+                    if (d != root && reached.Add(d))
+                        pending.Enqueue(d);
+                }
+            }
+            memo[root] = reached;
+            return reached;
+        }
+
         var dependencies = new Dictionary<string, IReadOnlyList<JournalEntry>>(StringComparer.Ordinal);
         foreach (var id in byId.Keys)
         {
             var selected = new List<JournalEntry>();
-            foreach (var dependent in TransitiveDependents([id]))
+            foreach (var dependent in TransitiveFor(id))
             {
                 if (byId.TryGetValue(dependent, out var changes))
                     selected.AddRange(changes);
@@ -1030,10 +1112,13 @@ public sealed partial class TweakEngine
     private void WriteBackup(JournalBatch batch, RegistryBackup.Snapshot snapshot, IReadOnlyDictionary<JournalEntry, RegistryWrites> writes,
         Action<string>? log)
     {
-        RegistryBackup.ChangeWrites? Writes(string tweakId, int opIndex) =>
-            batch.Entries.Where(e => e.TweakId == tweakId && e.OpIndex == opIndex)
-                .Select(e => writes.TryGetValue(e, out var w) ? new RegistryBackup.ChangeWrites(w, e.Status == EntryStatus.Applied) : null)
-                .FirstOrDefault(w => w is not null);
+        var byKey = new Dictionary<(string TweakId, int OpIndex), RegistryBackup.ChangeWrites>();
+        foreach (var entry in batch.Entries)
+        {
+            if (writes.TryGetValue(entry, out var w))
+                byKey.TryAdd((entry.TweakId, entry.OpIndex), new RegistryBackup.ChangeWrites(w, entry.Status == EntryStatus.Applied));
+        }
+        RegistryBackup.ChangeWrites? Writes(string tweakId, int opIndex) => byKey.GetValueOrDefault((tweakId, opIndex));
         try
         {
             if (snapshot.Text(batch.Id, Writes) is not { } text)
@@ -1059,9 +1144,17 @@ public sealed partial class TweakEngine
     private void UpdateBackup(JournalBatch batch, IReadOnlyDictionary<JournalEntry, RegistryWrites> undone, Action<string>? log)
     {
         var full = !batch.Entries.Any(e => e.NeedsUndo);
+        var byKey = new Dictionary<(string TweakId, int OpIndex), List<RegistryWrites>>();
+        foreach (var (entry, entryWrites) in undone)
+        {
+            var key = (entry.TweakId, entry.OpIndex);
+            if (!byKey.TryGetValue(key, out var list))
+                byKey.Add(key, list = []);
+            list.Add(entryWrites);
+        }
         // Put back exactly: a write the handler reported taken back, also when a later step of its change failed.
         bool PutBack(string tweakId, int opIndex, string target) =>
-            undone.Any(u => u.Key.TweakId == tweakId && u.Key.OpIndex == opIndex && u.Value.Undone(target));
+            byKey.TryGetValue((tweakId, opIndex), out var list) && list.Any(w => w.Undone(target));
         try
         {
             var file = _platform.Backups.Read(batch.Id, RegistryBackup.FileName);

@@ -18,14 +18,37 @@ import {
   within,
 } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { tweaks } from "@/bridge/fixtures"
 import type { TweakDetails } from "@/bridge/types"
 import { installDomHost } from "./dom-harness"
+import { makeTweak } from "./test-fixtures"
 
 const host = installDomHost()
 
+const detailsFixtures: Record<string, TweakDetails> = {
+  "ads.consumer-features": makeTweak("ads.consumer-features", {
+    title: "Consumer features policy",
+    category: "ads",
+    state: "notApplicable",
+    stateReason: "Requires Enterprise or Education",
+    profiles: ["debloat"],
+    sources: [
+      {
+        label: "Microsoft: Experience policy CSP",
+        url: "https://example.com/experience-policy",
+      },
+    ],
+  }),
+  "ads.consumer-features-user": makeTweak("ads.consumer-features-user", {
+    title: "Consumer features for this account",
+    category: "ads",
+    scope: "user",
+    state: "notApplied",
+    profiles: ["debloat"],
+  }),
+}
+
 function fixture(id: string): TweakDetails {
-  const tweak = tweaks.find((candidate) => candidate.id === id)
+  const tweak = detailsFixtures[id]
   if (!tweak) throw new Error(`Missing fictional tweak fixture: ${id}`)
   return tweak
 }
