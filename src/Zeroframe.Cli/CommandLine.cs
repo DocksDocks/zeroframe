@@ -31,7 +31,7 @@ internal sealed class CommandLine
 
     private static readonly HashSet<string> FlagOptions = new(StringComparer.Ordinal)
     {
-        "yes", "dry-run", "no-restore-point", "all", "reset", "restart", "new-users",
+        "yes", "dry-run", "no-restore-point", "all", "reset", "restart", "new-users", "stdio",
     };
 
     private readonly Dictionary<string, List<string>> _values = new(StringComparer.Ordinal);

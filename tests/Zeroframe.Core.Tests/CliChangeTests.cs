@@ -161,6 +161,7 @@ public sealed class CliChangeTests : IDisposable
         (["history"], 0, "No changes yet.", null),
         (["revert"], 2, "Usage: zeroframe revert <batch> [--tweak a,b]", null),
         (["export-profile"], 2, "Usage: zeroframe export-profile <file>", null),
+        (["host"], 2, "Usage: zeroframe host --stdio", null),
     ];
 
     public static TheoryData<int> VerbRunIndexes

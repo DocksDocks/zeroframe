@@ -48,6 +48,7 @@ internal static partial class Commands
           revert --all            Undo everything Zeroframe changed
           export-profile <file>   Save your selection to use on another PC
           status                  Admin rights, detected hardware and history
+          host --stdio            Run the NDJSON RPC host over standard I/O
 
         Another installed app is apps.package.<name>, with its name as Get-AppxPackage shows it.
         --yes skips the question before changing anything. --no-restore-point skips the restore point.
@@ -83,6 +84,7 @@ internal static partial class Commands
             ["history"] = History,
             ["revert"] = Revert,
             ["export-profile"] = ExportProfile,
+            ["host"] = (line, _) => HostStdioCommand.Run(line),
         };
 
     private static readonly HashSet<string> VerbKeys = Verbs.Keys.ToHashSet(StringComparer.Ordinal);

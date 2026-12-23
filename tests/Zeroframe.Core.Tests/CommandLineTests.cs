@@ -29,7 +29,7 @@ public class CommandLineTests
         string[] verbs =
         [
             "help", "--help", "-h", "/?", "status", "list", "show", "operations", "plan", "scan", "drivers", "nvidia", "checklist",
-            "apply", "setup", "select", "history", "revert", "export-profile",
+            "apply", "setup", "select", "history", "revert", "export-profile", "host",
         ];
 
         Assert.Equal(verbs.Order(StringComparer.Ordinal), Commands.Verbs.Keys.Order(StringComparer.Ordinal));
