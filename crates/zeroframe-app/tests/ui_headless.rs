@@ -1001,3 +1001,18 @@ fn fatal_error_screen_renders_and_shows_pinned_notice() {
     rt.frame(FRAME_DT);
     assert!(rt.find("notice-toast").is_none());
 }
+
+#[test]
+fn overview_shows_loading_badge_only_while_loading_initial() {
+    let mut rt = new_headless_runtime((1280.0, 820.0));
+    assert!(!rt.state.loading_initial);
+    assert!(!a11y_contains_text(&rt, "Loading…"));
+
+    rt.state.loading_initial = true;
+    pump(&mut rt);
+    assert!(a11y_contains_text(&rt, "Loading…"));
+
+    rt.state.loading_initial = false;
+    pump(&mut rt);
+    assert!(!a11y_contains_text(&rt, "Loading…"));
+}

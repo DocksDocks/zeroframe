@@ -246,6 +246,7 @@ pub struct AppState {
     pub loading_initial: bool,
     pub hydrate_remaining: usize,
     pub hydrate_pending: Arc<Mutex<BTreeSet<&'static str>>>,
+    pub hydrate_done: Arc<AtomicBool>,
     pub fatal_error: Option<String>,
     pub optimize_search: TextEdit,
     pub optimize_search_text: String,
@@ -342,6 +343,7 @@ impl AppState {
             loading_initial: true,
             hydrate_remaining: 0,
             hydrate_pending: Arc::new(Mutex::new(BTreeSet::new())),
+            hydrate_done: Arc::new(AtomicBool::new(false)),
             fatal_error: None,
             optimize_search: TextEdit::default(),
             optimize_search_text: String::new(),
@@ -404,6 +406,7 @@ impl AppState {
             Arc::new(Mutex::new(None)),
         );
         state.loading_initial = false;
+        state.hydrate_done.store(true, Ordering::Release);
         state.fatal_error = Some(error);
         state
     }
@@ -444,6 +447,7 @@ impl AppState {
             "scan",
         ];
         self.loading_initial = true;
+        self.hydrate_done.store(false, Ordering::Release);
         self.hydrate_remaining = STEPS.len();
         {
             let mut pending = self
@@ -589,6 +593,7 @@ impl AppState {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         self.loading_initial = false;
+        self.hydrate_done.store(true, Ordering::Release);
         self.mark_ui_ready_logged();
         self.sync_busy_flag();
     }
@@ -601,6 +606,7 @@ impl AppState {
         self.hydrate_remaining = self.hydrate_remaining.saturating_sub(1);
         if self.hydrate_remaining == 0 {
             self.loading_initial = false;
+            self.hydrate_done.store(true, Ordering::Release);
             if self.smoke
                 && let Some(ref l) = self.log
             {
@@ -3937,5 +3943,29 @@ mod tests {
                 .unwrap()
                 .left_out
         );
+    }
+
+    #[test]
+    fn hydrate_done_tracks_new_live_sync_and_fatal() {
+        let mut live = AppState::new_live(
+            Arc::new(MockBackend::demo()),
+            true,
+            true,
+            false,
+            true,
+            ThemeMode::Dark,
+            false,
+            None,
+            Arc::new(Mutex::new(None)),
+        );
+        assert!(!live.hydrate_done.load(Ordering::Acquire));
+
+        live.hydrate_sync();
+        assert!(!live.loading_initial);
+        assert!(live.hydrate_done.load(Ordering::Acquire));
+
+        let fatal = AppState::new_fatal("boom".into(), true, ThemeMode::Dark, None);
+        assert!(!fatal.loading_initial);
+        assert!(fatal.hydrate_done.load(Ordering::Acquire));
     }
 }

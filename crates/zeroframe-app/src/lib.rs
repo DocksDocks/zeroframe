@@ -20,14 +20,14 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rune::{
-    App, AppHandle, AppSpec, CloseResponse, ColorScheme, CpuFirst, QuitReason, QuitResponse,
-    Titlebar, Tx, WindowHandle,
+    App, AppHandle, AppSpec, CloseResponse, ColorScheme, CpuFirst, FrameEncoded, FrameOutcome,
+    QuitReason, QuitResponse, Titlebar, Tx, WindowHandle,
 };
 use zeroframe_core::api::{Backend, MockBackend};
 
@@ -298,6 +298,55 @@ struct PrewarmResult {
 type HydrateSignal = Arc<(Mutex<Option<Result<(), String>>>, Condvar)>;
 type FrameSignal = Arc<(Mutex<u64>, Condvar)>;
 
+#[allow(clippy::too_many_arguments)]
+fn maybe_complete_hydration_signal(
+    outcome: FrameOutcome,
+    hydrate_done: &AtomicBool,
+    any_frame_drawn: &AtomicBool,
+    ready_logged: &AtomicBool,
+    fatal_error_slot: &Mutex<Option<String>>,
+    hydrate_signal: &HydrateSignal,
+    log: &AppLog,
+    smoke: bool,
+    headless: bool,
+) {
+    if outcome == FrameOutcome::Drawn {
+        any_frame_drawn.store(true, Ordering::Release);
+    }
+    if outcome == FrameOutcome::Skipped {
+        return;
+    }
+    if !any_frame_drawn.load(Ordering::Acquire) || !hydrate_done.load(Ordering::Acquire) {
+        return;
+    }
+    let fatal_opt = fatal_error_slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(fatal) = fatal_opt {
+        if smoke {
+            let (lock, cv) = &**hydrate_signal;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_none() {
+                *guard = Some(Err(fatal));
+                cv.notify_all();
+            }
+        }
+        return;
+    }
+    if !ready_logged.swap(true, Ordering::AcqRel) {
+        if !headless {
+            log.log_ui_ready();
+        }
+        let (lock, cv) = &**hydrate_signal;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(Ok(()));
+            cv.notify_all();
+        }
+    }
+}
+
 /// GUI entry point invoked by `main.rs` when no CLI verb is passed.
 pub fn run_gui() -> ExitCode {
     platform::harden_dll_search_order();
@@ -393,6 +442,11 @@ pub fn run_gui() -> ExitCode {
     let backend_slot: Arc<Mutex<Option<Arc<dyn Backend>>>> = Arc::new(Mutex::new(None));
     let hydrate_signal: HydrateSignal = Arc::new((Mutex::new(None), Condvar::new()));
     let hydrate_pending: Arc<Mutex<BTreeSet<&'static str>>> = Arc::new(Mutex::new(BTreeSet::new()));
+    let hydrate_done = Arc::new(AtomicBool::new(false));
+    let fatal_error_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let any_frame_drawn = Arc::new(AtomicBool::new(false));
+    let ready_logged = Arc::new(AtomicBool::new(false));
+    let encoded_frames = Arc::new(AtomicU64::new(0));
     let frame_signal: FrameSignal = Arc::new((Mutex::new(0), Condvar::new()));
     let smoke_exit = Arc::new(AtomicU8::new(1));
     let smoke_finished = Arc::new(AtomicBool::new(false));
@@ -431,13 +485,43 @@ pub fn run_gui() -> ExitCode {
         });
     }
 
+    // Track UI readiness across both drawn and unchanged post-hydrate frames (since Rune skips
+    // `on_frame_drawn` when a hydrate update changes only off-screen elements on Overview).
+    let enc_log = app_log.clone();
+    let enc_hydrate_done = Arc::clone(&hydrate_done);
+    let enc_any_frame_drawn = Arc::clone(&any_frame_drawn);
+    let enc_ready_logged = Arc::clone(&ready_logged);
+    let enc_fatal_error_slot = Arc::clone(&fatal_error_slot);
+    let enc_hydrate_signal = Arc::clone(&hydrate_signal);
+    let enc_encoded_frames = Arc::clone(&encoded_frames);
+    let enc_smoke = opts.smoke;
+    let enc_headless = headless;
+
+    app = app.on_frame_encoded(move |frame: &FrameEncoded| {
+        enc_encoded_frames.fetch_add(1, Ordering::Relaxed);
+        maybe_complete_hydration_signal(
+            frame.outcome(),
+            &enc_hydrate_done,
+            &enc_any_frame_drawn,
+            &enc_ready_logged,
+            &enc_fatal_error_slot,
+            &enc_hydrate_signal,
+            &enc_log,
+            enc_smoke,
+            enc_headless,
+        );
+    });
+
     // Track UI readiness, shutdown block reason, DWM dark mode, and smoke frame steps.
     let drawn_log = app_log.clone();
     let drawn_hwnd = Arc::clone(&hwnd_slot);
     let drawn_busy_flag = Arc::clone(&busy_flag);
+    let drawn_hydrate_done = Arc::clone(&hydrate_done);
+    let drawn_any_frame_drawn = Arc::clone(&any_frame_drawn);
+    let drawn_fatal_error_slot = Arc::clone(&fatal_error_slot);
     let drawn_hydrate_signal = Arc::clone(&hydrate_signal);
     let drawn_frame_signal = Arc::clone(&frame_signal);
-    let drawn_ready_logged = Arc::new(AtomicBool::new(false));
+    let drawn_ready_logged = Arc::clone(&ready_logged);
     let drawn_last_dark = Arc::new(AtomicBool::new(initial_dark));
     let drawn_last_shutdown_block = Arc::new(AtomicBool::new(false));
     let drawn_smoke = opts.smoke;
@@ -477,28 +561,28 @@ pub fn run_gui() -> ExitCode {
             cv.notify_all();
         }
 
-        if !state.loading_initial {
-            if let Some(ref fatal) = state.fatal_error {
-                if drawn_smoke {
-                    let (lock, cv) = &*drawn_hydrate_signal;
-                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.is_none() {
-                        *guard = Some(Err(fatal.clone()));
-                        cv.notify_all();
-                    }
-                }
-            } else if !drawn_ready_logged.swap(true, Ordering::AcqRel) {
-                if !drawn_headless {
-                    drawn_log.log_ui_ready();
-                }
-                let (lock, cv) = &*drawn_hydrate_signal;
-                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                if guard.is_none() {
-                    *guard = Some(Ok(()));
-                    cv.notify_all();
-                }
+        if let Some(ref fatal) = state.fatal_error {
+            let mut slot = drawn_fatal_error_slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                *slot = Some(fatal.clone());
             }
         }
+        if !state.loading_initial {
+            drawn_hydrate_done.store(true, Ordering::Release);
+        }
+        maybe_complete_hydration_signal(
+            FrameOutcome::Drawn,
+            &drawn_hydrate_done,
+            &drawn_any_frame_drawn,
+            &drawn_ready_logged,
+            &drawn_fatal_error_slot,
+            &drawn_hydrate_signal,
+            &drawn_log,
+            drawn_smoke,
+            drawn_headless,
+        );
     });
 
     // Overlap backend initialization with native event-loop startup via `init_send`.
@@ -511,6 +595,8 @@ pub fn run_gui() -> ExitCode {
     let finish_single = Arc::clone(&single_instance_slot);
     let finish_busy = Arc::clone(&busy_flag);
     let finish_hydrate_pending = Arc::clone(&hydrate_pending);
+    let finish_hydrate_done = Arc::clone(&hydrate_done);
+    let finish_fatal_error = Arc::clone(&fatal_error_slot);
     let finish_smoke = opts.smoke;
     let finish_demo = opts.demo;
     let auto_check_updates = prefs.auto_check_updates;
@@ -575,14 +661,19 @@ pub fn run_gui() -> ExitCode {
                     );
                     st.busy_flag = finish_busy;
                     st.hydrate_pending = finish_hydrate_pending;
+                    st.hydrate_done = finish_hydrate_done;
                     st.set_app_handle(finish_handle);
                     st
                 }
             }
             Err(err_msg) => {
+                *finish_fatal_error.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(err_msg.clone());
+                finish_hydrate_done.store(true, Ordering::Release);
                 let mut st =
                     AppState::new_fatal(err_msg, initial_dark, theme_mode, Some(finish_log));
                 st.busy_flag = finish_busy;
+                st.hydrate_done = finish_hydrate_done;
                 st.app_handle = Some(finish_handle);
                 st
             }
@@ -597,6 +688,8 @@ pub fn run_gui() -> ExitCode {
         let ready_backend_slot = Arc::clone(&backend_slot);
         let ready_hydrate = Arc::clone(&hydrate_signal);
         let ready_hydrate_pending = Arc::clone(&hydrate_pending);
+        let ready_hydrate_done = Arc::clone(&hydrate_done);
+        let ready_encoded_frames = Arc::clone(&encoded_frames);
         let ready_frame = Arc::clone(&frame_signal);
         let ready_smoke_exit = Arc::clone(&smoke_exit);
         let ready_smoke_finished = Arc::clone(&smoke_finished);
@@ -646,6 +739,8 @@ pub fn run_gui() -> ExitCode {
                 let l = ready_log.clone();
                 let hyd = Arc::clone(&ready_hydrate);
                 let hyd_pending = Arc::clone(&ready_hydrate_pending);
+                let hyd_done = Arc::clone(&ready_hydrate_done);
+                let enc_frames = Arc::clone(&ready_encoded_frames);
                 let frm = Arc::clone(&ready_frame);
                 let exit_slot = Arc::clone(&ready_smoke_exit);
                 let fin_slot = Arc::clone(&ready_smoke_finished);
@@ -659,6 +754,8 @@ pub fn run_gui() -> ExitCode {
                             l,
                             hyd,
                             hyd_pending,
+                            hyd_done,
+                            enc_frames,
                             frm,
                             exit_slot,
                             fin_slot,
@@ -741,6 +838,8 @@ fn run_smoke_driver(
     log: AppLog,
     hydrate_signal: HydrateSignal,
     hydrate_pending: Arc<Mutex<BTreeSet<&'static str>>>,
+    hydrate_done: Arc<AtomicBool>,
+    encoded_frames: Arc<AtomicU64>,
     frame_signal: FrameSignal,
     smoke_exit: Arc<AtomicU8>,
     smoke_finished: Arc<AtomicBool>,
@@ -790,8 +889,10 @@ fn run_smoke_driver(
                 .copied()
                 .collect();
             let frames = *frame_signal.0.lock().unwrap_or_else(|e| e.into_inner());
+            let hyd_done = hydrate_done.load(Ordering::Acquire);
+            let encoded = encoded_frames.load(Ordering::Relaxed);
             let msg = format!(
-                "FAIL ui.hydrate: timed out waiting for initial hydrated frame (pending={pending:?}, frames={frames})"
+                "FAIL ui.hydrate: timed out waiting for initial hydrated frame (pending={pending:?}, hydrate_done={hyd_done}, frames={frames}, encoded_frames={encoded})"
             );
             log.error(&msg);
             lines.push(msg);
@@ -1016,5 +1117,122 @@ mod tests {
         assert!(!is_gui_invocation(&os(&["--dist", ""])));
         assert!(!is_gui_invocation(&os(&["--dist", "plan"])));
         assert!(!is_gui_invocation(&os(&["--dist=--help"])));
+    }
+
+    #[test]
+    fn hydration_signal_completes_on_unchanged_frame_after_initial_draw() {
+        let hydrate_done = AtomicBool::new(false);
+        let any_frame_drawn = AtomicBool::new(false);
+        let ready_logged = AtomicBool::new(false);
+        let fatal_error_slot = Mutex::new(None);
+        let hydrate_signal: HydrateSignal = Arc::new((Mutex::new(None), Condvar::new()));
+        let log = AppLog::init_at(std::path::PathBuf::new());
+
+        // (a) Before any Drawn frame, Unchanged does not signal even if hydrate_done is true.
+        hydrate_done.store(true, Ordering::Release);
+        maybe_complete_hydration_signal(
+            FrameOutcome::Unchanged,
+            &hydrate_done,
+            &any_frame_drawn,
+            &ready_logged,
+            &fatal_error_slot,
+            &hydrate_signal,
+            &log,
+            true,
+            true,
+        );
+        assert!(hydrate_signal.0.lock().unwrap().is_none());
+        assert!(!ready_logged.load(Ordering::Acquire));
+
+        // (b) After a Drawn frame with hydrate_done=false, nothing signals.
+        hydrate_done.store(false, Ordering::Release);
+        maybe_complete_hydration_signal(
+            FrameOutcome::Drawn,
+            &hydrate_done,
+            &any_frame_drawn,
+            &ready_logged,
+            &fatal_error_slot,
+            &hydrate_signal,
+            &log,
+            true,
+            true,
+        );
+        assert!(any_frame_drawn.load(Ordering::Acquire));
+        assert!(hydrate_signal.0.lock().unwrap().is_none());
+        assert!(!ready_logged.load(Ordering::Acquire));
+
+        // (c) Once hydrate_done=true, Skipped does not signal.
+        hydrate_done.store(true, Ordering::Release);
+        maybe_complete_hydration_signal(
+            FrameOutcome::Skipped,
+            &hydrate_done,
+            &any_frame_drawn,
+            &ready_logged,
+            &fatal_error_slot,
+            &hydrate_signal,
+            &log,
+            true,
+            true,
+        );
+        assert!(hydrate_signal.0.lock().unwrap().is_none());
+        assert!(!ready_logged.load(Ordering::Acquire));
+
+        // (d) Unchanged after an initial Drawn frame and hydrate_done=true signals Ok(()).
+        maybe_complete_hydration_signal(
+            FrameOutcome::Unchanged,
+            &hydrate_done,
+            &any_frame_drawn,
+            &ready_logged,
+            &fatal_error_slot,
+            &hydrate_signal,
+            &log,
+            true,
+            true,
+        );
+        assert_eq!(*hydrate_signal.0.lock().unwrap(), Some(Ok(())));
+        assert!(ready_logged.load(Ordering::Acquire));
+
+        // (e) Subsequent calls are idempotent.
+        maybe_complete_hydration_signal(
+            FrameOutcome::Drawn,
+            &hydrate_done,
+            &any_frame_drawn,
+            &ready_logged,
+            &fatal_error_slot,
+            &hydrate_signal,
+            &log,
+            true,
+            true,
+        );
+        assert_eq!(*hydrate_signal.0.lock().unwrap(), Some(Ok(())));
+        assert!(ready_logged.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn hydration_signal_reports_fatal_error_in_smoke_without_logging_ready() {
+        let hydrate_done = AtomicBool::new(true);
+        let any_frame_drawn = AtomicBool::new(false);
+        let ready_logged = AtomicBool::new(false);
+        let fatal_error_slot = Mutex::new(Some("backend init failed".to_owned()));
+        let hydrate_signal: HydrateSignal = Arc::new((Mutex::new(None), Condvar::new()));
+        let log = AppLog::init_at(std::path::PathBuf::new());
+
+        maybe_complete_hydration_signal(
+            FrameOutcome::Drawn,
+            &hydrate_done,
+            &any_frame_drawn,
+            &ready_logged,
+            &fatal_error_slot,
+            &hydrate_signal,
+            &log,
+            true,
+            true,
+        );
+
+        assert_eq!(
+            *hydrate_signal.0.lock().unwrap(),
+            Some(Err("backend init failed".to_owned()))
+        );
+        assert!(!ready_logged.load(Ordering::Acquire));
     }
 }
